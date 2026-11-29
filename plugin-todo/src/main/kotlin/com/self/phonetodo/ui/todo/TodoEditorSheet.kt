@@ -168,7 +168,9 @@ fun TodoEditorSheet(
     }
     val initialPlanTarget = remember(editingTodo, defaultPlanScope, defaultPlanTarget, todayKey) {
         editingTodo?.planTarget ?: if (editingTodo != null) {
-            PlannerEngine.planTargetForScope(initialPlanScope, todayKey)
+            editingTodo.reminder?.let { rem ->
+                PlannerEngine.localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))
+            } ?: PlannerEngine.planTargetForScope(initialPlanScope, todayKey)
         } else {
             defaultPlanTarget ?: PlannerEngine.planTargetForScope(defaultPlanScope, todayKey)
         }
@@ -176,12 +178,16 @@ fun TodoEditorSheet(
     val initialReminderEnabled = remember(editingTodo, defaultReminderOn) {
         if (editingTodo != null) editingTodo.reminder != null else defaultReminderOn
     }
-    val initialDate = remember(editingTodo) {
+    val initialDate = remember(editingTodo, initialPlanScope, initialPlanTarget) {
         editingTodo?.reminder?.let { rem ->
             Instant.ofEpochMilli(ReminderCalculator.displayEpochMs(rem))
                 .atZone(ReminderCalculator.safeZone(rem.timeZone))
                 .toLocalDate()
-        } ?: defaultZdt.toLocalDate()
+        } ?: if (initialPlanScope == PlanScope.DAY && !initialPlanTarget.isNullOrBlank()) {
+            PlannerEngine.parseDayKey(initialPlanTarget)
+        } else {
+            defaultZdt.toLocalDate()
+        }
     }
     val initialTime = remember(editingTodo) {
         editingTodo?.reminder?.let { rem ->
@@ -251,7 +257,7 @@ fun TodoEditorSheet(
         val t = ReminderCalculator.parseTime(rem.time)
         pickedHour = t.hour
         pickedMinute = t.minute
-        if (planScope == PlanScope.BACKLOG) {
+        if (planScope == PlanScope.BACKLOG || planScope == PlanScope.DAY) {
             planScope = PlanScope.DAY
             planTarget = rem.date
         }
@@ -850,7 +856,13 @@ fun TodoEditorSheet(
                                 selectedDate = pickedDate,
                                 selectedHour = pickedHour,
                                 selectedMinute = pickedMinute,
-                                onDateChanged = { pickedDate = it },
+                                onDateChanged = { newDate ->
+                                    pickedDate = newDate
+                                    if (planScope == PlanScope.BACKLOG || planScope == PlanScope.DAY) {
+                                        planScope = PlanScope.DAY
+                                        planTarget = PlannerEngine.formatDayKey(newDate)
+                                    }
+                                },
                                 onHourChanged = { pickedHour = it },
                                 onMinuteChanged = { pickedMinute = it },
                                 onInteract = ::hideKeyboard,

@@ -240,7 +240,7 @@ object PlannerEngine {
             if (remDay == targetDay) return true
             if (targetDay == today && !todo.done && ReminderCalculator.isFiredOrOverdue(rem, nowMs)) return true
         }
-        if (targetDay == today && !todo.done && todo.pinned && todo.planScope != PlanScope.BACKLOG) return true
+        if (targetDay == today && !todo.done && todo.pinned && todo.planScope == null && rem == null) return true
         if (todo.planScope == null && rem == null && localDayKeyOfMs(todo.createdAt) == targetDay) return true
         return false
     }

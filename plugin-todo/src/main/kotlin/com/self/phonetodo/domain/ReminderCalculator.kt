@@ -147,11 +147,11 @@ object ReminderCalculator {
             return isFiredOrOverdue(rem, now) || displayEpochMs(rem) <= endOfTodayMs
         }
         if (todo.planScope == PlanScope.BACKLOG) return false
-        if (todo.pinned) return true
         return when (todo.planScope) {
             PlanScope.DAY -> todo.planTarget == PlannerEngine.formatDayKey(today)
             PlanScope.WEEK, PlanScope.MONTH, PlanScope.BACKLOG -> false
             null -> {
+                if (todo.pinned) return true
                 val createdDate = Instant.ofEpochMilli(todo.createdAt).atZone(localZone).toLocalDate()
                 createdDate == today
             }

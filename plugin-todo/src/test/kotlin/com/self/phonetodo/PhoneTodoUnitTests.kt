@@ -882,4 +882,34 @@ class PhoneTodoUnitTests {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun tomorrowPlannedAndPinnedTodoDoesNotLeakIntoToday() {
+        val nowMs = ZonedDateTime.parse("2026-11-29T10:00:00+08:00").toInstant().toEpochMilli()
+        val todayKey = PlannerEngine.todayDayKey(nowMs)
+        val tomorrowKey = PlannerEngine.shiftDayKey(todayKey, 1)
+
+        val tomorrowPinned = Todo(
+            id = "t_tom_pin",
+            text = "明天交材料",
+            pinned = true,
+            planScope = PlanScope.DAY,
+            planTarget = tomorrowKey,
+            createdAt = nowMs,
+        )
+        assertFalse(PlannerEngine.matchesDayView(tomorrowPinned, todayKey, nowMs))
+        assertTrue(PlannerEngine.matchesDayView(tomorrowPinned, tomorrowKey, nowMs))
+        assertFalse(ReminderCalculator.isTodayOnlyTodo(tomorrowPinned, nowMs))
+
+        val weekPinned = Todo(
+            id = "t_wk_pin",
+            text = "本周重要目标",
+            pinned = true,
+            planScope = PlanScope.WEEK,
+            planTarget = PlannerEngine.weekKeyOfDay(todayKey),
+            createdAt = nowMs,
+        )
+        assertFalse(PlannerEngine.matchesDayView(weekPinned, todayKey, nowMs))
+        assertFalse(ReminderCalculator.isTodayOnlyTodo(weekPinned, nowMs))
+    }
 }
