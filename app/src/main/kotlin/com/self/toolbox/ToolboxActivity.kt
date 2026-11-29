@@ -27,7 +27,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
+import com.self.toolbox.coreui.ToolboxTheme
+import com.self.toolbox.coreui.isToolboxDarkTheme
+import com.self.toolbox.pluginapi.PluginActionBus
+import com.self.toolbox.pluginapi.PluginStorageSandbox
 import com.self.toolbox.pluginapi.ToolboxHostContext
+import com.self.toolbox.pluginapi.ToolboxServiceRegistry
 import com.self.toolbox.pluginapi.ToolboxThemeMode
 import kotlinx.coroutines.flow.StateFlow
 
@@ -45,11 +50,6 @@ class ToolboxActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val app = toolboxApp
-        val savedMissing = savedInstanceState == null
-        app.plugins.forEach { plugin ->
-            plugin.onActivityCreate(this, savedMissing)
-        }
-
         val claimedId = dispatchIntentToPlugins(intent)
         val enabledIds = app.enabledPlugins().map { it.id }
         val resolved = ToolboxRouter.resolveInitialRoute(
@@ -67,6 +67,10 @@ class ToolboxActivity : ComponentActivity() {
             override val themeMode: StateFlow<ToolboxThemeMode> = app.settingsStore.themeMode
             override val appVersionName: String = BuildConfig.VERSION_NAME
             override val appVersionCode: Int = BuildConfig.VERSION_CODE
+            override val services: ToolboxServiceRegistry = app.services
+            override val actionBus: PluginActionBus = app.actionBus
+
+            override fun storageFor(pluginId: String): PluginStorageSandbox = app.storageFor(pluginId)
 
             override fun openPluginSwitcher() {
                 showSwitcherSheet = true
@@ -115,17 +119,30 @@ class ToolboxActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        toolboxApp.enabledPlugins().forEach { it.onActivityResume(this) }
+        // Only resume already-activated plugins — unopened plugins stay asleep!
+        toolboxApp.enabledPlugins().forEach { plugin ->
+            if (plugin.isActivated) {
+                plugin.onActivityResume(this)
+            }
+        }
     }
 
     override fun onPause() {
         super.onPause()
-        toolboxApp.enabledPlugins().forEach { it.onActivityPause(this) }
+        toolboxApp.enabledPlugins().forEach { plugin ->
+            if (plugin.isActivated) {
+                plugin.onActivityPause(this)
+            }
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        toolboxApp.plugins.forEach { it.onActivityDestroy(this) }
+        toolboxApp.plugins.forEach { plugin ->
+            if (plugin.isActivated) {
+                plugin.onActivityDestroy(this)
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -142,9 +159,9 @@ class ToolboxActivity : ComponentActivity() {
 
     private fun dispatchIntentToPlugins(intent: Intent?): String? {
         if (intent == null) return null
-        val enabled = toolboxApp.enabledPlugins()
-        for (plugin in enabled) {
-            if (plugin.handleIntent(intent)) {
+        val app = toolboxApp
+        for (plugin in app.enabledPlugins()) {
+            if (plugin.handleIntent(app, intent)) {
                 return plugin.id
             }
         }
@@ -180,7 +197,6 @@ private fun ToolboxAppHost(
         }
     }
 
-    // If the currently open plugin was disabled in Settings, fall back cleanly to Hub
     LaunchedEffect(route, settings.disabledPluginIds) {
         if (route is ResolvedRoute.Plugin && !settings.isPluginEnabled(route.pluginId)) {
             onOpenHub()
@@ -195,7 +211,6 @@ private fun ToolboxAppHost(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Active Plugin or Minimalist Hub
         AnimatedContent(
             targetState = route,
             transitionSpec = {
@@ -220,7 +235,6 @@ private fun ToolboxAppHost(
             }
         }
 
-        // Quick-Switcher Sheet & Toolbox Settings overlay (rendered in unified ToolboxTheme)
         ToolboxTheme(themeMode = settings.themeMode) {
             PluginSwitcherSheet(
                 visible = showSwitcher,

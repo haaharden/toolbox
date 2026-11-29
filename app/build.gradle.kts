@@ -79,6 +79,10 @@ kotlin {
 
 dependencies {
   implementation(project(":core-plugin-api"))
+  implementation(project(":core-ui"))
+
+  // Adding a brand-new plugin to Toolbox only requires adding 1 line below
+  // (plus `include(":plugin-xxx")` in settings.gradle.kts) — zero Kotlin edits in :app!
   implementation(project(":plugin-zai"))
   implementation(project(":plugin-todo"))
 

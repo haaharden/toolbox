@@ -1,4 +1,5 @@
 pluginManagement {
+  includeBuild("build-logic")
   repositories {
     google()
     mavenCentral()
@@ -16,6 +17,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "Toolbox"
 include(":core-plugin-api")
+include(":core-ui")
 include(":plugin-zai")
 include(":plugin-todo")
 include(":app")

@@ -71,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.self.toolbox.coreui.ToolboxSettingsGroup
 import com.self.toolbox.pluginapi.ToolboxPlugin
 import com.self.toolbox.pluginapi.ToolboxStartDestination
 import com.self.toolbox.pluginapi.ToolboxThemeMode
@@ -569,12 +570,13 @@ fun ToolboxSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             // 1. Plugin Manager
-            SettingsGroup(
+            ToolboxSettingsGroup(
                 title = "插件管理",
-                caption = "插件之间完全解耦；停用后将隐藏入口并停止对应后台服务",
+                caption = "插件自动发现、按需懒加载且互不耦合；停用后将隐藏入口、移除快捷方式并卸载协同能力",
             ) {
                 allPlugins.forEachIndexed { index, plugin ->
                     val enabled = settings.isPluginEnabled(plugin.id)
+                    val actionCount = plugin.actions.size
                     if (index > 0) {
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant,
@@ -609,8 +611,13 @@ fun ToolboxSettingsScreen(
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            val detailLine = if (actionCount > 0 && enabled) {
+                                "${plugin.subtitle} · 开放 $actionCount 项协同动作"
+                            } else {
+                                plugin.subtitle
+                            }
                             Text(
-                                text = plugin.subtitle,
+                                text = detailLine,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -627,7 +634,7 @@ fun ToolboxSettingsScreen(
             }
 
             // 2. Startup behavior
-            SettingsGroup(
+            ToolboxSettingsGroup(
                 title = "启动行为",
                 caption = "决定每次点开 Toolbox 图标时默认落到哪里",
             ) {
@@ -731,7 +738,7 @@ fun ToolboxSettingsScreen(
             }
 
             // 3. Unified Appearance
-            SettingsGroup(
+            ToolboxSettingsGroup(
                 title = "统一外观",
                 caption = "所有插件自动同步这里的浅色 / 深色主题",
             ) {
@@ -784,7 +791,7 @@ fun ToolboxSettingsScreen(
             }
 
             // 4. Unified Toolbox Updater
-            SettingsGroup(
+            ToolboxSettingsGroup(
                 title = "Toolbox 更新",
                 caption = "统一检查并安装 Toolbox 新版本，覆盖升级保留全部数据",
             ) {
@@ -956,39 +963,6 @@ fun ToolboxSettingsScreen(
             }
 
             Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun SettingsGroup(
-    title: String,
-    caption: String,
-    content: @Composable () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(modifier = Modifier.padding(horizontal = 4.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = caption,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                content()
-            }
         }
     }
 }

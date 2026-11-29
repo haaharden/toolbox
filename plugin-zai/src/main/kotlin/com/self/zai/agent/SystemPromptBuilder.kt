@@ -1,5 +1,6 @@
 package com.self.zai.agent
 
+import com.self.toolbox.pluginapi.PluginActionSpec
 import com.self.zai.model.AppSettings
 import com.self.zai.phone.PhoneToolCatalog
 
@@ -9,10 +10,15 @@ import com.self.zai.phone.PhoneToolCatalog
  * 2. Optional user custom system prompt ([AppSettings.userSystemPrompt])
  * 3. Progressive-disclosure catalog of enabled Skills (only names & descriptions; full body loaded via `read_skill`)
  * 4. Concise MCP tool integration note when remote MCP servers are enabled
+ * 5. Dynamic Toolbox plugin capabilities discovered via `PluginActionBus` (zero coupling to sibling plugins)
  */
 object SystemPromptBuilder {
 
-    fun build(settings: AppSettings, supportsImages: Boolean): String = buildString {
+    fun build(
+        settings: AppSettings,
+        supportsImages: Boolean,
+        toolboxActions: List<PluginActionSpec> = emptyList(),
+    ): String = buildString {
         append(PhoneToolCatalog.buildSystemPrompt(supportsImages).trimEnd())
 
         val customPrompt = settings.userSystemPrompt.trim()
@@ -43,6 +49,21 @@ object SystemPromptBuilder {
             append("以下远程 MCP 工具已注册并可直接调用：$serverList。外部 MCP 工具无需切离当前应用，可与手机操控工具组合完成复杂任务。")
         }
 
+        if (toolboxActions.isNotEmpty()) {
+            append("\n\n## 已启用的 Toolbox 内置插件能力\n")
+            append("以下工具由当前已启用的本地 Toolbox 插件直接提供，调用它们无需切离当前界面，也不需要模拟点击屏幕：\n")
+            for (action in toolboxActions) {
+                append("- `")
+                append(ToolboxActionToolProvider.TOOLBOX_PREFIX)
+                append(action.id)
+                append("`（")
+                append(action.title)
+                append("）：")
+                append(action.description.replace("\n", " ").trim())
+                append('\n')
+            }
+        }
+
         if (settings.webSearchEnabled) {
             append("\n\n## 联网搜索\n")
             append("已内置 `web_search(query, max_results?)` 联网搜索与 `fetch_url(url, max_chars?)` 网页正文提取工具。查询最新资讯、文档、天气、价格或核实事实时请直接调用，无需打开手机浏览器；引用结论时请附带关键来源。")
@@ -50,10 +71,14 @@ object SystemPromptBuilder {
     }
 
     /**
-     * Deterministic fingerprint covering prompt + enabled skills + enabled MCP tools + web search + compaction config
-     * so Pi session configuration auto-refreshes whenever any capability changes.
+     * Deterministic fingerprint covering prompt + enabled skills + enabled MCP tools + web search
+     * + dynamic Toolbox plugin actions so Pi session configuration auto-refreshes whenever any capability changes.
      */
-    fun configFingerprint(settings: AppSettings, supportsImages: Boolean): String {
+    fun configFingerprint(
+        settings: AppSettings,
+        supportsImages: Boolean,
+        toolboxActionsFingerprint: String = "",
+    ): String {
         val sb = StringBuilder()
         sb.append(supportsImages).append('|')
         sb.append(settings.webSearchEnabled).append('|')
@@ -73,6 +98,7 @@ object SystemPromptBuilder {
             }
             sb.append(';')
         }
+        sb.append('|').append(toolboxActionsFingerprint)
         return sb.toString()
     }
 }

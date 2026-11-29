@@ -31,6 +31,7 @@ import com.self.phonetodo.data.UsageRepository
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.PhoneTodoComponentNames
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
+import com.self.toolbox.pluginapi.findToolboxService
 
 private data class WidgetTodoRow(
     val title: String,
@@ -40,10 +41,10 @@ private data class WidgetTodoRow(
 class PhoneTodoWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val host = context.applicationContext as PhoneTodoRuntimeHost
+        val host = context.findToolboxService<PhoneTodoRuntimeHost>()
         val now = System.currentTimeMillis()
-        val overview = host.refreshUsageOverview(now)
-        val allPending = ReminderCalculator.sortPendingTodos(host.activePendingTodos())
+        val overview = host?.refreshUsageOverview(now) ?: com.self.phonetodo.model.UsageOverview()
+        val allPending = ReminderCalculator.sortPendingTodos(host?.activePendingTodos().orEmpty())
         val todayTodos = allPending.filter { ReminderCalculator.isTodayTodo(it, now) }
         val rows = todayTodos.take(4).map { t ->
             val urgent = ReminderCalculator.isPastCarryover(t, now) ||

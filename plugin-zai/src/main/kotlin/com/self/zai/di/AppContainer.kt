@@ -2,6 +2,8 @@ package com.self.zai.di
 
 import android.app.KeyguardManager
 import android.content.Context
+import com.self.toolbox.pluginapi.PluginActionBus
+import com.self.toolbox.pluginapi.ToolboxHostApp
 import com.self.zai.agent.AgentCoordinator
 import com.self.zai.agent.AgentToolDispatcher
 import com.self.zai.agent.AndroidAppReturnNavigator
@@ -46,7 +48,10 @@ interface ZaiContainerProvider {
  * Pure manual DI composition root for Zai.
  * Strict acyclic DAG construction with zero reflection, zero back-references, and zero embedded business logic.
  */
-class AppContainer(context: Context) {
+class AppContainer(
+    context: Context,
+    actionBus: PluginActionBus? = (context.applicationContext as? ToolboxHostApp)?.actionBus,
+) {
 
     private val appContext = context.applicationContext
 
@@ -147,6 +152,7 @@ class AppContainer(context: Context) {
         phoneController = phoneController,
         mcpClient = mcpClient,
         webSearchClient = webSearchClient,
+        actionBus = actionBus,
         onNonPhoneToolActivity = { label -> runEventBus.emitNonPhoneToolActivity(label) },
     )
 

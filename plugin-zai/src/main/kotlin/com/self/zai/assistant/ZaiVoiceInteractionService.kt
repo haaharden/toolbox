@@ -13,6 +13,7 @@ import android.speech.SpeechRecognizer
 import android.view.View
 import com.self.zai.R
 import com.self.zai.agent.AssistantSessionBridge
+import com.self.toolbox.pluginapi.findToolboxService
 import com.self.zai.di.ZaiContainerProvider
 import com.self.zai.model.CapturedScreenContext
 import com.self.zai.phone.ZaiAccessibilityService
@@ -40,7 +41,7 @@ class ZaiVoiceInteractionSessionService : VoiceInteractionSessionService() {
 
 class ZaiVoiceInteractionSession(context: Context) : VoiceInteractionSession(context) {
 
-    private fun container() = (context.applicationContext as? ZaiContainerProvider)?.container
+    private fun container() = context.findToolboxService<ZaiContainerProvider>()?.container
 
     override fun onCreate() {
         super.onCreate()

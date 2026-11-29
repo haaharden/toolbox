@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import com.self.toolbox.pluginapi.findToolboxService
 import com.self.zai.di.ZaiContainerProvider
 import com.self.zai.model.CapturedScreenContext
 import com.self.zai.phone.ZaiAccessibilityService
@@ -27,7 +28,7 @@ class ZaiAssistTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val container = (applicationContext as? ZaiContainerProvider)?.container
+        val container = findToolboxService<ZaiContainerProvider>()?.container
         val bridge = container?.assistantSessionBridge
         if (bridge?.shouldToggleDismissOnReinvoke() == true) {
             bridge.requestDismissOverlay()

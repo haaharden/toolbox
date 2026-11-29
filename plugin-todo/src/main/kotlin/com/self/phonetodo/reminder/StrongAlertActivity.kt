@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
 import com.self.phonetodo.model.ThemeMode
+import com.self.toolbox.pluginapi.findToolboxService
 import com.self.phonetodo.ui.theme.DialAmberDark
 import com.self.phonetodo.ui.theme.ObsidianGround
 import com.self.phonetodo.ui.theme.ObsidianSurface
@@ -130,7 +131,7 @@ class StrongAlertActivity : ComponentActivity() {
                                         val currentNotifId = notifIdState
                                         StrongAlertAudioController.stop(currentId)
                                         StrongAlertOverlayController.dismiss(currentId)
-                                        val host = application as? PhoneTodoRuntimeHost
+                                        val host = findToolboxService<PhoneTodoRuntimeHost>()
                                         if (currentId.isNotBlank() && !currentId.startsWith("test_reminder_")) {
                                             host?.snoozeReminder(currentId, 10L)
                                         }
@@ -152,7 +153,7 @@ class StrongAlertActivity : ComponentActivity() {
                                         val currentNotifId = notifIdState
                                         StrongAlertAudioController.stop(currentId)
                                         StrongAlertOverlayController.dismiss(currentId)
-                                        val host = application as? PhoneTodoRuntimeHost
+                                        val host = findToolboxService<PhoneTodoRuntimeHost>()
                                         if (currentId.isNotBlank() && !currentId.startsWith("test_reminder_")) {
                                             val existing = host?.findActiveTodo(currentId)
                                             if (existing != null && !existing.done) {

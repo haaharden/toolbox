@@ -7,7 +7,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -50,7 +50,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
@@ -114,9 +113,13 @@ import com.self.phonetodo.ui.todo.TodoScreen
 import com.self.phonetodo.update.AppUpdater
 import com.self.phonetodo.update.ReleaseUpdateInfo
 import com.self.phonetodo.widget.PhoneTodoWidget
+import com.self.toolbox.coreui.ToolboxSwitcherButton
+import com.self.toolbox.pluginapi.PluginAction
+import com.self.toolbox.pluginapi.PluginShortcut
 import com.self.toolbox.pluginapi.PluginSummary
 import com.self.toolbox.pluginapi.ToolboxHostContext
 import com.self.toolbox.pluginapi.ToolboxPlugin
+import com.self.toolbox.pluginapi.ToolboxServiceRegistry
 import com.self.toolbox.pluginapi.ToolboxThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -138,8 +141,10 @@ private data class UndoBannerState(
 )
 
 /**
- * Decoupled Toolbox plugin encapsulating Phone ToDo (4-horizon planning, habits,
- * memos with tidy reminder, usage rhythm, GitHub sync, reminders & Glance widget).
+ * Fully self-contained, lazily-activated Toolbox plugin for 4-horizon planning,
+ * habits, memos with tidy reminders, usage rhythm, GitHub sync & Glance widget.
+ *
+ * Discovered automatically via `META-INF/services/com.self.toolbox.pluginapi.ToolboxPlugin`.
  */
 class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
 
@@ -148,6 +153,30 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     override val subtitle: String = "四维规划、习惯打卡与碎碎念"
     override val icon = Icons.Rounded.CheckCircleOutline
     override val accentColor: Color = Color(0xFF2EA88D)
+    override val order: Int = 20
+
+    override val shortcuts: List<PluginShortcut> = listOf(
+        PluginShortcut(
+            id = "open_todo_today",
+            shortLabel = "今日规划",
+            longLabel = "查看今日规划与待办",
+            extras = mapOf(
+                "toolbox_plugin" to PLUGIN_ID,
+                PhoneTodoComponentNames.EXTRA_OPEN_TAB to "today",
+            ),
+        ),
+        PluginShortcut(
+            id = "open_todo_memos",
+            shortLabel = "记碎碎念",
+            longLabel = "快速记录一条碎碎念",
+            extras = mapOf(
+                "toolbox_plugin" to PLUGIN_ID,
+                PhoneTodoComponentNames.EXTRA_OPEN_TAB to "memos",
+            ),
+        ),
+    )
+
+    override val actions: List<PluginAction> by lazy { createTodoPluginActions(this) }
 
     private val pluginScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -155,10 +184,13 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     private var appRef: Application? = null
 
     @Volatile
-    private var initialized: Boolean = false
+    private var activatedFlag: Boolean = false
 
     @Volatile
     private var enabledFlag: Boolean = true
+
+    override val isActivated: Boolean
+        get() = activatedFlag
 
     lateinit var settingsRepository: SettingsRepository
         private set
@@ -179,12 +211,33 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     private var requestedTabState by mutableStateOf<MainTab?>(null)
     private var requestedTodoIdState by mutableStateOf<String?>(null)
     private var resumeTickState by mutableIntStateOf(0)
-    private var notifPermLauncher: ActivityResultLauncher<String>? = null
+
+    internal fun requireTodoRepository(): TodoRepository {
+        val app = appRef ?: error("TodoPlugin has no Application bound")
+        onActivate(app)
+        return todoRepository
+    }
+
+    internal fun requireSettingsRepository(): SettingsRepository {
+        val app = appRef ?: error("TodoPlugin has no Application bound")
+        onActivate(app)
+        return settingsRepository
+    }
+
+    override fun onRegisterServices(app: Application, registry: ToolboxServiceRegistry) {
+        appRef = app
+        enabledFlag = true
+        // Zero-cost lazy registration: Reminders / Widgets / ForegroundService activate Todo ONLY when triggered
+        registry.registerLazy(PhoneTodoRuntimeHost::class.java, id) {
+            onActivate(app)
+            this
+        }
+    }
 
     @Synchronized
-    fun ensureInitialized(app: Application) {
-        if (initialized) return
+    override fun onActivate(app: Application) {
         appRef = app
+        if (activatedFlag) return
         NotificationHelper.ensureChannels(app)
 
         settingsRepository = SettingsRepository(app)
@@ -209,49 +262,33 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             }
         }
 
-        // Auto-migrate stale legacy update repo slug so checking updates stays on Toolbox
         if (settingsRepository.settings.value.githubUpdateRepo == "haaharden/phone-todo") {
             settingsRepository.update { it.copy(githubUpdateRepo = "haaharden/toolbox") }
         }
 
         reminderScheduler.syncAll(fireMissed = true)
         usageRepository.refresh()
-        initialized = true
+        activatedFlag = true
     }
 
-    override fun onApplicationCreate(app: Application) {
-        enabledFlag = true
-        ensureInitialized(app)
-    }
-
-    override fun onEnabledChanged(app: Application, enabled: Boolean) {
+    override fun onEnabledChanged(app: Application, enabled: Boolean, registry: ToolboxServiceRegistry) {
+        appRef = app
         enabledFlag = enabled
         if (enabled) {
-            ensureInitialized(app)
+            onRegisterServices(app, registry)
+            onActivate(app)
             reminderScheduler.syncAll(fireMissed = false)
             if (settingsRepository.settings.value.keepAliveServiceEnabled) {
                 PhoneTodoForegroundService.start(app)
             }
         } else {
+            registry.unregisterOwnedBy(id)
             PhoneTodoForegroundService.stop(app)
         }
     }
 
-    override fun onActivityCreate(activity: ComponentActivity, savedInstanceStateMissing: Boolean) {
-        ensureInitialized(activity.application)
-        notifPermLauncher = activity.registerForActivityResult(
-            ActivityResultContracts.RequestPermission(),
-        ) {
-            if (enabledFlag) ensureMonitorServiceRunning(activity)
-        }
-        hasOverlayPermState = XiaomiPermissionHelper.hasOverlayPermission(activity)
-        if (enabledFlag) {
-            ensureMonitorServiceRunning(activity)
-        }
-    }
-
     override fun onActivityResume(activity: ComponentActivity) {
-        if (!initialized || !enabledFlag) return
+        if (!activatedFlag || !enabledFlag) return
         hasOverlayPermState = XiaomiPermissionHelper.hasOverlayPermission(activity)
         resumeTickState++
         usageRepository.refresh()
@@ -261,18 +298,14 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         ensureMonitorServiceRunning(activity)
     }
 
-    override fun onActivityDestroy(activity: ComponentActivity) {
-        notifPermLauncher = null
-    }
-
     private fun ensureMonitorServiceRunning(activity: ComponentActivity) {
-        if (!initialized || !enabledFlag) return
+        if (!activatedFlag || !enabledFlag) return
         if (settingsRepository.settings.value.keepAliveServiceEnabled) {
             PhoneTodoForegroundService.start(activity)
         }
     }
 
-    override fun handleIntent(intent: Intent): Boolean {
+    override fun handleIntent(app: Application, intent: Intent): Boolean {
         var matched = false
         val tabExtra = intent.getStringExtra(PhoneTodoComponentNames.EXTRA_OPEN_TAB)
             ?: intent.getStringExtra(LEGACY_EXTRA_OPEN_TAB)
@@ -300,55 +333,58 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         if (intent.getStringExtra("toolbox_plugin") == id) {
             matched = true
         }
+        if (matched) {
+            onActivate(app)
+        }
         return matched
     }
 
     // --- PhoneTodoRuntimeHost delegation ---
 
     override fun findActiveTodo(todoId: String): Todo? =
-        if (initialized) todoRepository.data.value.activeTodos().firstOrNull { it.id == todoId } else null
+        if (activatedFlag) todoRepository.data.value.activeTodos().firstOrNull { it.id == todoId } else null
 
     override fun toggleTodoDone(todoId: String) {
-        if (initialized) todoRepository.toggleTodoDone(todoId)
+        if (activatedFlag) todoRepository.toggleTodoDone(todoId)
     }
 
     override fun snoozeReminder(todoId: String, minutes: Long) {
-        if (initialized) todoRepository.snoozeReminder(todoId, minutes)
+        if (activatedFlag) todoRepository.snoozeReminder(todoId, minutes)
     }
 
     override fun advanceReminderAfterFired(todoId: String, firedAt: Long) {
-        if (initialized) todoRepository.advanceReminderAfterFired(todoId, firedAt)
+        if (activatedFlag) todoRepository.advanceReminderAfterFired(todoId, firedAt)
     }
 
     override fun syncReminders(fireMissed: Boolean) {
-        if (initialized && enabledFlag) reminderScheduler.syncAll(fireMissed = fireMissed)
+        if (activatedFlag && enabledFlag) reminderScheduler.syncAll(fireMissed = fireMissed)
     }
 
     override fun isKeepAliveServiceEnabled(): Boolean =
-        initialized && enabledFlag && settingsRepository.settings.value.keepAliveServiceEnabled
+        activatedFlag && enabledFlag && settingsRepository.settings.value.keepAliveServiceEnabled
 
     override fun onScreenOff() {
-        if (!initialized || !enabledFlag) return
+        if (!activatedFlag || !enabledFlag) return
         usageRepository.recordScreenOff()
         unlockBannerController.dismissAnimated()
         refreshWidgetAsync()
     }
 
     override fun onPhoneUnlocked(nowMs: Long) {
-        if (!initialized || !enabledFlag) return
+        if (!activatedFlag || !enabledFlag) return
         usageRepository.recordUnlock(nowMs)
         unlockBannerController.onPhoneUnlocked(forcePreview = false)
         refreshWidgetAsync()
     }
 
     override fun ensureUsageActiveIfInteractive(interactiveAndUnlocked: Boolean) {
-        if (initialized && enabledFlag) {
+        if (activatedFlag && enabledFlag) {
             usageRepository.ensureActiveSessionIfInteractive(interactiveAndUnlocked)
         }
     }
 
     override fun onPeriodicTick() {
-        if (!initialized || !enabledFlag) return
+        if (!activatedFlag || !enabledFlag) return
         usageRepository.refresh()
         reminderScheduler.syncAll(fireMissed = true)
         checkMemoTidyReminder()
@@ -356,7 +392,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
 
     fun checkMemoTidyReminder(nowMs: Long = System.currentTimeMillis()) {
         val app = appRef ?: return
-        if (!initialized || !enabledFlag) return
+        if (!activatedFlag || !enabledFlag) return
         val s = settingsRepository.settings.value
         val data = todoRepository.data.value
         val today = PlannerEngine.todayDayKey(nowMs)
@@ -376,13 +412,13 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     }
 
     override fun refreshUsageOverview(nowMs: Long): UsageOverview =
-        if (initialized) usageRepository.refresh(nowMs) else UsageOverview()
+        if (activatedFlag) usageRepository.refresh(nowMs) else UsageOverview()
 
     override fun activePendingTodos(): List<Todo> =
-        if (initialized) todoRepository.data.value.activeTodos().filter { !it.done } else emptyList()
+        if (activatedFlag) todoRepository.data.value.activeTodos().filter { !it.done } else emptyList()
 
     fun scheduleDebouncedSync() {
-        if (!initialized) return
+        if (!activatedFlag) return
         syncDebounceJob?.cancel()
         syncDebounceJob = pluginScope.launch {
             delay(3_000L)
@@ -391,7 +427,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     }
 
     fun syncIfStale(minIntervalMs: Long = 60_000L) {
-        if (!initialized || !enabledFlag) return
+        if (!activatedFlag || !enabledFlag) return
         val s = settingsRepository.settings.value
         if (!s.githubSyncEnabled) return
         val last = s.lastSyncAt ?: 0L
@@ -410,7 +446,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
 
     @Composable
     override fun rememberSummary(): PluginSummary {
-        if (!initialized) return PluginSummary(statusText = subtitle)
+        if (!activatedFlag) return PluginSummary(statusText = subtitle)
         val data by todoRepository.data.collectAsState()
         val settings by settingsRepository.settings.collectAsState()
         val nowMs = System.currentTimeMillis()
@@ -447,14 +483,23 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
 
     @Composable
     override fun Content(host: ToolboxHostContext, activity: ComponentActivity) {
-        ensureInitialized(activity.application)
+        onActivate(activity.application)
 
-        // Request POST_NOTIFICATIONS cleanly once user enters Todo plugin if not yet granted
+        val notifPermLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission(),
+        ) {
+            if (enabledFlag) ensureMonitorServiceRunning(activity)
+        }
+
         LaunchedEffect(Unit) {
+            hasOverlayPermState = XiaomiPermissionHelper.hasOverlayPermission(activity)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 !XiaomiPermissionHelper.hasNotificationPermission(activity)
             ) {
-                notifPermLauncher?.launch(Manifest.permission.POST_NOTIFICATIONS)
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (enabledFlag) {
+                ensureMonitorServiceRunning(activity)
             }
         }
 
@@ -648,34 +693,18 @@ private fun TodoPluginRoot(
                 }
                 .statusBarsPadding(),
         ) {
-            // Editorial Top Header with subtle top-left Toolbox Quick-Switcher trigger
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 14.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            TodoHaptics.tap(view)
-                            host.openPluginSwitcher()
-                        },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.GridView,
-                            contentDescription = "切换插件",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
+                ToolboxSwitcherButton(
+                    onClick = {
+                        TodoHaptics.tap(view)
+                        host.openPluginSwitcher()
+                    },
+                )
 
                 Spacer(Modifier.width(12.dp))
 

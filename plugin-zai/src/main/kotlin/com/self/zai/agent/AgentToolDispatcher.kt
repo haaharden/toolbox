@@ -1,5 +1,7 @@
 package com.self.zai.agent
 
+import com.self.toolbox.pluginapi.PluginActionBus
+import com.self.toolbox.pluginapi.PluginActionSpec
 import com.self.zai.data.CredentialVault
 import com.self.zai.data.SessionRepository
 import com.self.zai.mcp.McpToolClient
@@ -33,20 +35,29 @@ class AgentToolDispatcher(
         phoneController: PhoneController,
         mcpClient: McpToolClient,
         webSearchClient: WebSearchClient = HttpWebSearchClient(),
+        actionBus: PluginActionBus? = null,
         onNonPhoneToolActivity: (label: String) -> Unit = {},
     ) : this(
         phoneProvider = PhoneToolProvider(phoneController),
         webProvider = WebToolProvider(repository, credentialVault, webSearchClient, onNonPhoneToolActivity),
         providers = emptyList(),
     ) {
-        // Re-composed cleanly via helper below using all standard namespaces
+        toolboxProvider = ToolboxActionToolProvider(actionBus, onNonPhoneToolActivity)
+        // Re-composed cleanly via helper below using all standard namespaces + dynamic Toolbox plugin actions
         activeProviders = listOf(
             phoneProvider,
             SkillToolProvider(repository, onNonPhoneToolActivity),
             webProvider,
             McpToolProvider(repository, credentialVault, mcpClient, onNonPhoneToolActivity),
+            toolboxProvider!!,
         )
     }
+
+    private var toolboxProvider: ToolboxActionToolProvider? = null
+
+    fun enabledToolboxActions(): List<PluginActionSpec> = toolboxProvider?.enabledActions().orEmpty()
+
+    fun toolboxActionsFingerprint(): String = toolboxProvider?.actionsFingerprint().orEmpty()
 
     private var activeProviders: List<AgentToolProvider> =
         if (providers.isNotEmpty()) providers else listOf(phoneProvider, webProvider)
@@ -62,6 +73,7 @@ class AgentToolDispatcher(
 
     fun isPhoneTool(toolName: String): Boolean {
         val provider = providerFor(toolName) ?: return !toolName.startsWith(MCP_PREFIX) &&
+            !toolName.startsWith(ToolboxActionToolProvider.TOOLBOX_PREFIX) &&
             toolName != READ_SKILL_TOOL &&
             toolName != WEB_SEARCH_TOOL &&
             toolName != FETCH_URL_TOOL

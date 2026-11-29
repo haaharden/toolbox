@@ -4,12 +4,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
+import com.self.toolbox.pluginapi.findToolboxService
 import kotlin.math.abs
 
 class ReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        val host = context.applicationContext as? PhoneTodoRuntimeHost ?: return
+        val host = context.findToolboxService<PhoneTodoRuntimeHost>() ?: return
         when (intent.action) {
             ACTION_TEST_STRONG_ALERT -> {
                 StrongAlertAudioController.acquireCpuWakeLockBriefly(context)

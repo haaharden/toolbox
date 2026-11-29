@@ -1,4 +1,4 @@
-package com.self.toolbox
+package com.self.toolbox.coreui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme

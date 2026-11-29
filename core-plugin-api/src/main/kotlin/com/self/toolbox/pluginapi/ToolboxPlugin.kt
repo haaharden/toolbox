@@ -22,7 +22,7 @@ enum class ToolboxStartDestination {
 }
 
 /**
- * Live 1-line status shown on the Toolbox Hub card and in the Quick-Switcher drawer.
+ * Live 1-line status shown on the Toolbox Hub card and in the Quick-Switcher sheet.
  */
 data class PluginSummary(
     val statusText: String,
@@ -32,13 +32,18 @@ data class PluginSummary(
 
 /**
  * Host capabilities exposed to every decoupled plugin.
- * Plugins depend ONLY on `:core-plugin-api` and never import `:app` or sibling plugins.
+ * Plugins depend ONLY on `:core-plugin-api` (+ optionally `:core-ui`) and never import `:app` or sibling plugins.
  */
 interface ToolboxHostContext {
     val application: Application
     val themeMode: StateFlow<ToolboxThemeMode>
     val appVersionName: String
     val appVersionCode: Int
+    val services: ToolboxServiceRegistry
+    val actionBus: PluginActionBus
+
+    /** Returns an isolated storage sandbox scoped to [pluginId]. */
+    fun storageFor(pluginId: String): PluginStorageSandbox
 
     /** Opens the minimalist plugin quick-switcher sheet. */
     fun openPluginSwitcher()
@@ -57,7 +62,10 @@ interface ToolboxHostContext {
 }
 
 /**
- * Standard contract for any decoupled Toolbox plugin (:plugin-zai, :plugin-todo, :plugin-xxx).
+ * Standard contract for any decoupled Toolbox plugin (`:plugin-zai`, `:plugin-todo`, `:plugin-xxx`).
+ *
+ * Plugins are auto-discovered by `:app` via `ServiceLoader` (`META-INF/services/com.self.toolbox.pluginapi.ToolboxPlugin`)
+ * and lazily activated on first use — zero host code changes needed to add new plugins.
  */
 interface ToolboxPlugin {
     val id: String
@@ -65,33 +73,51 @@ interface ToolboxPlugin {
     val subtitle: String
     val icon: ImageVector
     val accentColor: Color
+
+    /** Display order in Hub / Switcher (lower appears earlier). */
+    val order: Int get() = 100
     val defaultEnabled: Boolean get() = true
 
-    /** Called once during Application.onCreate if enabled. */
-    fun onApplicationCreate(app: Application) {}
+    /** Dynamic launcher shortcuts published automatically while this plugin is enabled. */
+    val shortcuts: List<PluginShortcut> get() = emptyList()
 
-    /** Called when user toggles this plugin ON/OFF in Toolbox Plugin Manager. */
-    fun onEnabledChanged(app: Application, enabled: Boolean) {}
+    /** Cross-plugin actions exposed onto [PluginActionBus] (auto-discovered by AI / automations). */
+    val actions: List<PluginAction> get() = emptyList()
+
+    /** True once [onActivate] has completed. */
+    val isActivated: Boolean get() = false
 
     /**
-     * Called during host Activity.onCreate (before STARTED) so plugins can register
-     * ActivityResultContracts cleanly.
+     * Lightweight registration hook called during `Application.onCreate` for enabled plugins.
+     * Should ONLY register lazy service providers into [registry] (avoid heavy I/O or WebView init).
      */
-    fun onActivityCreate(activity: ComponentActivity, savedInstanceStateMissing: Boolean) {}
+    fun onRegisterServices(app: Application, registry: ToolboxServiceRegistry) {}
 
+    /**
+     * Heavy runtime activation called LAZILY on first open, first intent match,
+     * first [PluginAction] execution, or first lazy service lookup. Must be idempotent.
+     */
+    fun onActivate(app: Application) {}
+
+    /** Called when the user toggles this plugin ON/OFF in Toolbox Plugin Manager. */
+    fun onEnabledChanged(app: Application, enabled: Boolean, registry: ToolboxServiceRegistry) {}
+
+    /**
+     * Called when the host Activity creates/resumes/pauses/destroys.
+     * Note: [onActivityResume] and [onActivityPause] are only delivered to active/activated plugins
+     * so unopened plugins stay completely asleep.
+     */
     fun onActivityResume(activity: ComponentActivity) {}
-
     fun onActivityPause(activity: ComponentActivity) {}
-
     fun onActivityDestroy(activity: ComponentActivity) {}
 
     /**
-     * Inspects an incoming Intent (notification tap, widget tap, share sheet, shortcut).
-     * Returns true if this plugin handles the Intent and should become active.
+     * Inspects an incoming Intent (notification tap, widget tap, share sheet, dynamic shortcut).
+     * Returns true if this plugin claims the Intent and should become active.
      */
-    fun handleIntent(intent: Intent): Boolean = false
+    fun handleIntent(app: Application, intent: Intent): Boolean = false
 
-    /** Composable 1-line summary for Toolbox Hub & Quick-Switcher. */
+    /** Composable 1-line summary for Toolbox Hub & Quick-Switcher. Safe to call before activation! */
     @Composable
     fun rememberSummary(): PluginSummary = PluginSummary(statusText = subtitle)
 

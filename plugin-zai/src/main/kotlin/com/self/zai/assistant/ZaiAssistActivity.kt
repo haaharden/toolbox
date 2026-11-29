@@ -22,6 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.self.zai.di.AppContainer
+import com.self.toolbox.pluginapi.findToolboxService
+import com.self.toolbox.pluginapi.requireToolboxService
 import com.self.zai.di.ZaiContainerProvider
 import com.self.zai.model.CapturedScreenContext
 import com.self.zai.model.MessageRole
@@ -88,7 +90,10 @@ class ZaiAssistActivity : ComponentActivity() {
         enableEdgeToEdge()
         registerSystemDismissReceiver()
 
-        val container = (application as ZaiContainerProvider).container
+        val container = findToolboxService<ZaiContainerProvider>()?.container ?: run {
+            finish()
+            return
+        }
         val bridge = container.assistantSessionBridge
         container.deviceHealthCoordinator.ensureHealthyOnForeground()
         val settings = container.sessionRepository.settings.value
@@ -262,7 +267,7 @@ class ZaiAssistActivity : ComponentActivity() {
     }
 
     private fun containerOrNull(): AppContainer? =
-        (application as? ZaiContainerProvider)?.container
+        findToolboxService<ZaiContainerProvider>()?.container
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

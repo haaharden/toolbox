@@ -221,7 +221,11 @@ class AgentCoordinator(
             ?: return Result.failure(IllegalStateException("请先配置可用模型"))
         val thinking = modelSelection.sessionThinkingLevel(session, model)
         val currentSettings = repository.settings.value
-        val capabilityFingerprint = SystemPromptBuilder.configFingerprint(currentSettings, model.supportsImages)
+        val capabilityFingerprint = SystemPromptBuilder.configFingerprint(
+            currentSettings,
+            model.supportsImages,
+            toolDispatcher.toolboxActionsFingerprint(),
+        )
         val configKey = "${model.providerId}/${model.id}/$thinking/$capabilityFingerprint"
         if (configuredSessions[session.id] != configKey) {
             runtime.configureSession(
@@ -229,7 +233,11 @@ class AgentCoordinator(
                 providerId = model.providerId,
                 modelId = model.id,
                 thinkingLevel = thinking,
-                systemPrompt = SystemPromptBuilder.build(currentSettings, model.supportsImages),
+                systemPrompt = SystemPromptBuilder.build(
+                    currentSettings,
+                    model.supportsImages,
+                    toolDispatcher.enabledToolboxActions(),
+                ),
                 toolSpecsJson = toolDispatcher.buildToolSpecs(currentSettings, includeVisionTools = model.supportsImages),
                 savedMessagesJson = session.piTranscriptJson,
                 compactionMode = currentSettings.compactionMode.toWire(),
@@ -391,7 +399,11 @@ class AgentCoordinator(
         phoneController.resetRunCounters()
         phoneController.currentModelSupportsImages = model.supportsImages
 
-        val capabilityFingerprint = SystemPromptBuilder.configFingerprint(currentSettings, model.supportsImages)
+        val capabilityFingerprint = SystemPromptBuilder.configFingerprint(
+            currentSettings,
+            model.supportsImages,
+            toolDispatcher.toolboxActionsFingerprint(),
+        )
         val configKey = "${model.providerId}/${model.id}/$thinking/$capabilityFingerprint"
         if (configuredSessions[sessionId] != configKey) {
             runtime.configureSession(
@@ -399,7 +411,11 @@ class AgentCoordinator(
                 providerId = model.providerId,
                 modelId = model.id,
                 thinkingLevel = thinking,
-                systemPrompt = SystemPromptBuilder.build(currentSettings, model.supportsImages),
+                systemPrompt = SystemPromptBuilder.build(
+                    currentSettings,
+                    model.supportsImages,
+                    toolDispatcher.enabledToolboxActions(),
+                ),
                 toolSpecsJson = toolDispatcher.buildToolSpecs(currentSettings, includeVisionTools = model.supportsImages),
                 savedMessagesJson = session.piTranscriptJson,
                 compactionMode = currentSettings.compactionMode.toWire(),

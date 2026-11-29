@@ -16,6 +16,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
+import com.self.toolbox.pluginapi.findToolboxService
 
 /**
  * High-contrast floating alarm alert card rendered via TYPE_APPLICATION_OVERLAY as a resilient
@@ -149,7 +150,7 @@ object StrongAlertOverlayController {
                 }
                 setOnClickListener {
                     StrongAlertAudioController.stop(todoId)
-                    val host = appCtx as? PhoneTodoRuntimeHost
+                    val host = appCtx.findToolboxService<PhoneTodoRuntimeHost>()
                     if (todoId.isNotBlank() && !todoId.startsWith("test_reminder_")) {
                         host?.snoozeReminder(todoId, 10L)
                     }
@@ -167,7 +168,7 @@ object StrongAlertOverlayController {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
                     StrongAlertAudioController.stop(todoId)
-                    val host = appCtx as? PhoneTodoRuntimeHost
+                    val host = appCtx.findToolboxService<PhoneTodoRuntimeHost>()
                     if (todoId.isNotBlank() && !todoId.startsWith("test_reminder_")) {
                         val existing = host?.findActiveTodo(todoId)
                         if (existing != null && !existing.done) {

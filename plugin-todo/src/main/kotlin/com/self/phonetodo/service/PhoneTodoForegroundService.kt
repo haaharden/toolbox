@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
+import com.self.toolbox.pluginapi.findToolboxService
 import com.self.phonetodo.reminder.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +42,7 @@ class PhoneTodoForegroundService : Service() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val host = applicationContext as? PhoneTodoRuntimeHost ?: return
+            val host = findToolboxService<PhoneTodoRuntimeHost>() ?: return
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     awaitingUnlock = true
@@ -94,7 +95,7 @@ class PhoneTodoForegroundService : Service() {
         super.onCreate()
         _isRunning.value = true
         NotificationHelper.ensureChannels(this)
-        val host = applicationContext as? PhoneTodoRuntimeHost
+        val host = findToolboxService<PhoneTodoRuntimeHost>()
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
@@ -138,7 +139,7 @@ class PhoneTodoForegroundService : Service() {
         scope.launch {
             while (isActive) {
                 delay(60_000L)
-                (applicationContext as? PhoneTodoRuntimeHost)?.onPeriodicTick()
+                findToolboxService<PhoneTodoRuntimeHost>()?.onPeriodicTick()
             }
         }
     }

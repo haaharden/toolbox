@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.self.zai.R
+import com.self.toolbox.pluginapi.findToolboxService
 import com.self.zai.model.AgentStopHandler
 import com.self.zai.model.ZaiComponentNames
 
@@ -35,7 +36,7 @@ class ZaiAgentService : Service() {
         instance = this
         when (intent?.action) {
             ACTION_STOP_TASK -> {
-                (application as? AgentStopHandler)?.stopActiveRun()
+                findToolboxService<AgentStopHandler>()?.stopActiveRun()
                 stopSelf()
                 return START_NOT_STICKY
             }

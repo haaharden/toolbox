@@ -31,9 +31,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import com.self.toolbox.pluginapi.PluginShortcut
 import com.self.toolbox.pluginapi.PluginSummary
 import com.self.toolbox.pluginapi.ToolboxHostContext
 import com.self.toolbox.pluginapi.ToolboxPlugin
+import com.self.toolbox.pluginapi.ToolboxServiceRegistry
 import com.self.toolbox.pluginapi.ToolboxThemeMode
 import com.self.zai.di.AppContainer
 import com.self.zai.di.ZaiContainerProvider
@@ -68,16 +70,41 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
     override val subtitle: String = "个人 AI 对话与手机自动化操控"
     override val icon = Icons.Rounded.AutoAwesome
     override val accentColor: Color = Color(0xFF34C7A8)
+    override val order: Int = 10
+
+    override val shortcuts: List<PluginShortcut> = listOf(
+        PluginShortcut(
+            id = "open_zai",
+            shortLabel = "Zai 助手",
+            longLabel = "打开 Zai 个人助手",
+            extras = mapOf("toolbox_plugin" to PLUGIN_ID),
+        ),
+    )
 
     private lateinit var appRef: Application
     private lateinit var appContainer: AppContainer
     private var inputHost: MainComposerInputHost? = null
+    private var pendingShareIntent: Intent? = null
+
+    override val isActivated: Boolean
+        get() = ::appContainer.isInitialized
 
     override val container: AppContainer
         get() = appContainer
 
+    override fun onRegisterServices(app: Application, registry: ToolboxServiceRegistry) {
+        appRef = app
+        registry.registerLazy(ZaiContainerProvider::class.java, id) {
+            onActivate(app)
+            this
+        }
+        registry.registerLazy(AgentStopHandler::class.java, id) {
+            this
+        }
+    }
+
     @Synchronized
-    fun ensureInitialized(app: Application) {
+    override fun onActivate(app: Application) {
         if (::appContainer.isInitialized) return
         appRef = app
         appContainer = AppContainer(app)
@@ -87,29 +114,18 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
         appContainer.startRuntime()
     }
 
-    override fun onApplicationCreate(app: Application) {
-        ensureInitialized(app)
-    }
-
-    override fun onEnabledChanged(app: Application, enabled: Boolean) {
+    override fun onEnabledChanged(app: Application, enabled: Boolean, registry: ToolboxServiceRegistry) {
         if (enabled) {
-            ensureInitialized(app)
+            onRegisterServices(app, registry)
         } else {
             stopActiveRun()
+            registry.unregisterOwnedBy(id)
         }
     }
 
     override fun stopActiveRun() {
         if (::appContainer.isInitialized) {
             appContainer.agentCoordinator.stopActiveRun()
-        }
-    }
-
-    override fun onActivityCreate(activity: ComponentActivity, savedInstanceStateMissing: Boolean) {
-        ensureInitialized(activity.application)
-        inputHost = MainComposerInputHost(activity)
-        if (savedInstanceStateMissing) {
-            inputHost?.handleShareIntent(activity.intent)
         }
     }
 
@@ -131,16 +147,24 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
         inputHost = null
     }
 
-    override fun handleIntent(intent: Intent): Boolean {
+    override fun handleIntent(app: Application, intent: Intent): Boolean {
         val action = intent.action
         if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
-            inputHost?.handleShareIntent(intent)
+            onActivate(app)
+            val currentHost = inputHost
+            if (currentHost != null) {
+                currentHost.handleShareIntent(intent)
+            } else {
+                pendingShareIntent = Intent(intent)
+            }
             return true
         }
         if (intent.getBooleanExtra(ZaiComponentNames.EXTRA_FROM_ASSISTANT, false)) {
+            onActivate(app)
             return true
         }
         if (intent.getStringExtra("toolbox_plugin") == id) {
+            onActivate(app)
             return true
         }
         return false
@@ -163,6 +187,8 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
 
     @Composable
     override fun Content(host: ToolboxHostContext, activity: ComponentActivity) {
+        onActivate(activity.application)
+
         val hostTheme by host.themeMode.collectAsState()
         val mappedTheme = when (hostTheme) {
             ToolboxThemeMode.SYSTEM -> ThemeMode.SYSTEM
@@ -170,7 +196,14 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
             ToolboxThemeMode.DARK -> ThemeMode.DARK
             ToolboxThemeMode.AMOLED -> ThemeMode.AMOLED
         }
-        val activeInputHost = inputHost ?: remember(activity) { MainComposerInputHost(activity) }
+        val activeInputHost = remember(activity) {
+            inputHost ?: MainComposerInputHost(activity).also { inputHost = it }
+        }
+        LaunchedEffect(activeInputHost, pendingShareIntent) {
+            val queued = pendingShareIntent ?: return@LaunchedEffect
+            pendingShareIntent = null
+            activeInputHost.handleShareIntent(queued)
+        }
 
         ZaiTheme(themeMode = mappedTheme) {
             ZaiPluginRoot(

@@ -32,7 +32,8 @@ class MainComposerInputHost(private val activity: ComponentActivity) {
 
     private var pendingCameraFile: File? = null
 
-    private val audioPermLauncher = activity.registerForActivityResult(
+    private val audioPermLauncher = activity.activityResultRegistry.register(
+        "zai_audio_perm",
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
@@ -42,7 +43,8 @@ class MainComposerInputHost(private val activity: ComponentActivity) {
         }
     }
 
-    private val pickImagesLauncher = activity.registerForActivityResult(
+    private val pickImagesLauncher = activity.activityResultRegistry.register(
+        "zai_pick_images",
         ActivityResultContracts.PickMultipleVisualMedia(AttachmentManager.MAX_ATTACHMENTS_PER_MESSAGE),
     ) { uris ->
         if (uris.isNotEmpty()) {
@@ -50,7 +52,8 @@ class MainComposerInputHost(private val activity: ComponentActivity) {
         }
     }
 
-    private val pickFilesLauncher = activity.registerForActivityResult(
+    private val pickFilesLauncher = activity.activityResultRegistry.register(
+        "zai_pick_files",
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) {
@@ -58,14 +61,15 @@ class MainComposerInputHost(private val activity: ComponentActivity) {
         }
     }
 
-    private val takePhotoLauncher = activity.registerForActivityResult(
+    private val takePhotoLauncher = activity.activityResultRegistry.register(
+        "zai_take_photo",
         ActivityResultContracts.TakePicture(),
     ) { captured ->
         val file = pendingCameraFile
         pendingCameraFile = null
         if (!captured || file == null || !file.exists() || file.length() == 0L) {
             runCatching { file?.delete() }
-            return@registerForActivityResult
+            return@register
         }
         importIncomingUris(
             uris = listOf(Uri.fromFile(file)),
@@ -209,6 +213,10 @@ class MainComposerInputHost(private val activity: ComponentActivity) {
     fun release() {
         voiceControllerState.value?.release()
         voiceControllerState.value = null
+        runCatching { audioPermLauncher.unregister() }
+        runCatching { pickImagesLauncher.unregister() }
+        runCatching { pickFilesLauncher.unregister() }
+        runCatching { takePhotoLauncher.unregister() }
     }
 
     private fun ensureVoiceController(): VoiceSpeechController {

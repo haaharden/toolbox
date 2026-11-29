@@ -3,6 +3,7 @@ package com.self.zai.assistant
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.self.toolbox.pluginapi.findToolboxService
 import com.self.zai.di.ZaiContainerProvider
 
 /**
@@ -19,7 +20,7 @@ class ZaiBootAndUpgradeReceiver : BroadcastReceiver() {
         ) {
             return
         }
-        val host = context.applicationContext as? ZaiContainerProvider ?: return
+        val host = context.findToolboxService<ZaiContainerProvider>() ?: return
         host.container.deviceHealthCoordinator.onBootOrUpgrade()
     }
 }

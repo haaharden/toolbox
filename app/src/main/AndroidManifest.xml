@@ -11,7 +11,7 @@
         android:theme="@style/Theme.Zai"
         android:usesCleartextTraffic="true">
 
-        <!-- Host Activity for Toolbox & all decoupled plugins -->
+        <!-- Host Activity for Toolbox & all auto-discovered plugins -->
         <activity
             android:name="com.self.toolbox.ToolboxActivity"
             android:exported="true"
@@ -47,7 +47,7 @@
         <!--
             Keep the launcher entrypoint under `com.self.zai.MainActivity` so overwriting an
             existing Zai installation preserves home-screen icon placement cleanly, showing only
-            one "Toolbox" launcher icon with Zai's icon and App Shortcuts.
+            one "Toolbox" launcher icon. Dynamic shortcuts are published by enabled plugins.
         -->
         <activity-alias
             android:name="com.self.zai.MainActivity"
@@ -61,9 +61,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
         </activity-alias>
 
         <provider

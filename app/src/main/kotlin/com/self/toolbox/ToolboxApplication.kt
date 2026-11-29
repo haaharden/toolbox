@@ -1,51 +1,68 @@
 package com.self.toolbox
 
 import android.app.Application
-import com.self.phonetodo.TodoPlugin
-import com.self.phonetodo.model.PhoneTodoRuntimeHost
-import com.self.phonetodo.model.Todo
-import com.self.phonetodo.model.UsageOverview
+import com.self.toolbox.pluginapi.PluginActionBus
+import com.self.toolbox.pluginapi.PluginStorageSandbox
+import com.self.toolbox.pluginapi.ToolboxHostApp
 import com.self.toolbox.pluginapi.ToolboxPlugin
-import com.self.zai.ZaiPlugin
-import com.self.zai.di.AppContainer
-import com.self.zai.di.ZaiContainerProvider
-import com.self.zai.model.AgentStopHandler
+import com.self.toolbox.pluginapi.ToolboxServiceRegistry
+import java.util.ServiceLoader
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Unified Toolbox Application shell.
+ * Pure zero-coupling Toolbox Application shell.
  *
- * Adding a new decoupled plugin in the future requires ONLY:
- * 1. Creating a `:plugin-xxx` Gradle module implementing `ToolboxPlugin`
- * 2. Adding one line to `plugins` below.
+ * Notice what is NOT here:
+ * - ZERO imports of any concrete plugin (`:plugin-zai`, `:plugin-todo`, etc.)
+ * - ZERO plugin-specific interface delegations
+ * - ZERO eager heavy initialization (each plugin registers lazy service providers in < 0.1 ms)
+ *
+ * Plugins are auto-discovered via `ServiceLoader<ToolboxPlugin>` (`META-INF/services`).
  */
-class ToolboxApplication :
-    Application(),
-    ZaiContainerProvider,
-    AgentStopHandler,
-    PhoneTodoRuntimeHost {
+class ToolboxApplication : Application(), ToolboxHostApp {
 
     lateinit var settingsStore: ToolboxSettingsStore
         private set
 
-    val zaiPlugin: ZaiPlugin = ZaiPlugin()
-    val todoPlugin: TodoPlugin = TodoPlugin()
+    lateinit var plugins: List<ToolboxPlugin>
+        private set
 
-    /** Ordered plugin registry — single source of truth for Hub, Switcher, and Settings. */
-    val plugins: List<ToolboxPlugin> = listOf(
-        zaiPlugin,
-        todoPlugin,
-    )
+    private val sandboxes = ConcurrentHashMap<String, PluginStorageSandbox>()
+
+    override val services: ToolboxServiceRegistry by lazy {
+        DefaultToolboxServiceRegistry(
+            isPluginEnabled = { pluginId -> settingsStore.settings.value.isPluginEnabled(pluginId) },
+        )
+    }
+
+    override val actionBus: PluginActionBus by lazy {
+        DefaultPluginActionBus(
+            appProvider = { this },
+            pluginsProvider = { plugins },
+            isPluginEnabled = { pluginId -> settingsStore.settings.value.isPluginEnabled(pluginId) },
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()
         settingsStore = ToolboxSettingsStore(this)
+        plugins = discoverPlugins()
+
         val settings = settingsStore.settings.value
         plugins.forEach { plugin ->
             if (settings.isPluginEnabled(plugin.id)) {
-                plugin.onApplicationCreate(this)
+                // Lightweight lazy registration only — heavy runtimes boot on first use!
+                plugin.onRegisterServices(this, services)
             }
         }
+        DynamicShortcutSync.publish(this, enabledPlugins())
     }
+
+    private fun discoverPlugins(): List<ToolboxPlugin> =
+        ServiceLoader.load(ToolboxPlugin::class.java, classLoader)
+            .toList()
+            .distinctBy { it.id }
+            .sortedWith(compareBy<ToolboxPlugin> { it.order }.thenBy { it.id })
 
     fun enabledPlugins(): List<ToolboxPlugin> {
         val settings = settingsStore.settings.value
@@ -60,42 +77,10 @@ class ToolboxApplication :
             val nextDisabled = if (enabled) cur.disabledPluginIds - pluginId else cur.disabledPluginIds + pluginId
             cur.copy(disabledPluginIds = nextDisabled)
         }
-        plugin.onEnabledChanged(this, enabled)
+        plugin.onEnabledChanged(this, enabled, services)
+        DynamicShortcutSync.publish(this, enabledPlugins())
     }
 
-    // --- ZaiContainerProvider & AgentStopHandler delegation ---
-
-    override val container: AppContainer
-        get() {
-            zaiPlugin.ensureInitialized(this)
-            return zaiPlugin.container
-        }
-
-    override fun stopActiveRun() {
-        zaiPlugin.stopActiveRun()
-    }
-
-    // --- PhoneTodoRuntimeHost delegation ---
-
-    private fun readyTodo(): TodoPlugin {
-        todoPlugin.ensureInitialized(this)
-        return todoPlugin
-    }
-
-    override fun findActiveTodo(todoId: String): Todo? = readyTodo().findActiveTodo(todoId)
-    override fun toggleTodoDone(todoId: String) = readyTodo().toggleTodoDone(todoId)
-    override fun snoozeReminder(todoId: String, minutes: Long) = readyTodo().snoozeReminder(todoId, minutes)
-    override fun advanceReminderAfterFired(todoId: String, firedAt: Long) =
-        readyTodo().advanceReminderAfterFired(todoId, firedAt)
-
-    override fun syncReminders(fireMissed: Boolean) = readyTodo().syncReminders(fireMissed)
-    override fun isKeepAliveServiceEnabled(): Boolean = readyTodo().isKeepAliveServiceEnabled()
-    override fun onScreenOff() = readyTodo().onScreenOff()
-    override fun onPhoneUnlocked(nowMs: Long) = readyTodo().onPhoneUnlocked(nowMs)
-    override fun ensureUsageActiveIfInteractive(interactiveAndUnlocked: Boolean) =
-        readyTodo().ensureUsageActiveIfInteractive(interactiveAndUnlocked)
-
-    override fun onPeriodicTick() = readyTodo().onPeriodicTick()
-    override fun refreshUsageOverview(nowMs: Long): UsageOverview = readyTodo().refreshUsageOverview(nowMs)
-    override fun activePendingTodos(): List<Todo> = readyTodo().activePendingTodos()
+    override fun storageFor(pluginId: String): PluginStorageSandbox =
+        sandboxes.getOrPut(pluginId) { DefaultPluginStorageSandbox(this, pluginId) }
 }
