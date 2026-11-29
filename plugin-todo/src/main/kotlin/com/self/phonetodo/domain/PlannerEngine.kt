@@ -1,0 +1,520 @@
+package com.self.phonetodo.domain
+
+import com.self.phonetodo.model.Habit
+import com.self.phonetodo.model.HabitFrequencyKind
+import com.self.phonetodo.model.Memo
+import com.self.phonetodo.model.PlanScope
+import com.self.phonetodo.model.Todo
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import java.time.temporal.IsoFields
+
+data class PeriodHeaderText(
+    val title: String,
+    val subtitle: String,
+)
+
+data class WeekDateRange(
+    val startDay: String,
+    val endDay: String,
+    val thursdayDay: String,
+)
+
+data class ViewRows(
+    val topLevel: List<Todo>,
+    val childrenByParent: Map<String, List<Todo>>,
+    val parentById: Map<String, Todo>,
+)
+
+data class HabitStatusChip(
+    val text: String,
+    val met: Boolean,
+)
+
+data class HabitDaySummary(
+    val scheduled: List<Habit>,
+    val completedCount: Int,
+    val totalCount: Int,
+)
+
+data class MemoTidyStatus(
+    val activeCount: Int,
+    val threshold: Int,
+    val maxDays: Int,
+    val elapsedDays: Int,
+    val overThreshold: Boolean,
+    val overDays: Boolean,
+    val needsTidy: Boolean,
+    val snoozedToday: Boolean,
+    val bannerTitle: String,
+    val bannerSubtitle: String,
+)
+
+/**
+ * Pure domain engine for 4-horizon planning (Backlog / Month / Week / Day),
+ * 2-level subtask roll-up & deduplication, and daily / weekday / flexible-weekly habits.
+ * Mirrors DeskTodo's `planner.ts` 1:1.
+ */
+object PlannerEngine {
+
+    private val WEEKDAY_NAMES = arrayOf("日", "一", "二", "三", "四", "五", "六")
+
+    // -------------------------------------------------------------------------
+    // Day / ISO Week / Month period keys & navigation
+    // -------------------------------------------------------------------------
+
+    fun formatDayKey(date: LocalDate): String =
+        "%04d-%02d-%02d".format(date.year, date.monthValue, date.dayOfMonth)
+
+    fun todayDayKey(nowMs: Long = System.currentTimeMillis()): String =
+        formatDayKey(Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate())
+
+    fun localDayKeyOfMs(epochMs: Long): String =
+        formatDayKey(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate())
+
+    fun parseDayKey(dayKey: String): LocalDate =
+        runCatching { LocalDate.parse(dayKey) }.getOrElse { LocalDate.now() }
+
+    fun shiftDayKey(dayKey: String, deltaDays: Long): String =
+        formatDayKey(parseDayKey(dayKey).plusDays(deltaDays))
+
+    fun weekdayOfDayKey(dayKey: String): Int =
+        ReminderCalculator.toDeskWeekday(parseDayKey(dayKey).dayOfWeek)
+
+    fun weekKeyOfDay(dayKey: String): String {
+        val date = parseDayKey(dayKey)
+        val isoYear = date.get(IsoFields.WEEK_BASED_YEAR)
+        val isoWeek = date.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
+        return "%04d-W%02d".format(isoYear, isoWeek)
+    }
+
+    fun weekDateRange(weekKey: String): WeekDateRange {
+        val m = Regex("""^(\d{4})-W(\d{2})$""").matchEntire(weekKey)
+        if (m == null) return weekDateRange(weekKeyOfDay(todayDayKey()))
+        val isoYear = m.groupValues[1].toInt()
+        val weekNo = m.groupValues[2].toInt()
+        val jan4 = LocalDate.of(isoYear, 1, 4)
+        val week1Mon = jan4.minusDays((jan4.dayOfWeek.value - 1).toLong())
+        val mon = week1Mon.plusWeeks((weekNo - 1).toLong())
+        val thu = mon.plusDays(3)
+        val sun = mon.plusDays(6)
+        return WeekDateRange(
+            startDay = formatDayKey(mon),
+            endDay = formatDayKey(sun),
+            thursdayDay = formatDayKey(thu),
+        )
+    }
+
+    fun shiftWeekKey(weekKey: String, deltaWeeks: Long): String {
+        val range = weekDateRange(weekKey)
+        return weekKeyOfDay(shiftDayKey(range.startDay, deltaWeeks * 7L))
+    }
+
+    fun monthKeyOfDay(dayKey: String): String =
+        if (dayKey.length >= 7) dayKey.substring(0, 7) else todayDayKey().substring(0, 7)
+
+    /** ISO week belongs uniquely to the month containing its Thursday (≥4 days in that month). */
+    fun monthKeyOfWeek(weekKey: String): String = monthKeyOfDay(weekDateRange(weekKey).thursdayDay)
+
+    fun shiftMonthKey(monthKey: String, deltaMonths: Long): String {
+        val ym = runCatching { YearMonth.parse(monthKey) }.getOrElse { YearMonth.now() }
+        val next = ym.plusMonths(deltaMonths)
+        return "%04d-%02d".format(next.year, next.monthValue)
+    }
+
+    fun daysOfWeek(weekKey: String): List<String> {
+        val mon = parseDayKey(weekDateRange(weekKey).startDay)
+        return (0L..6L).map { formatDayKey(mon.plusDays(it)) }
+    }
+
+    // -------------------------------------------------------------------------
+    // Headers & badges
+    // -------------------------------------------------------------------------
+
+    fun formatDayHeader(dayKey: String, todayKey: String): PeriodHeaderText {
+        val date = parseDayKey(dayKey)
+        val today = parseDayKey(todayKey)
+        val wd = WEEKDAY_NAMES[ReminderCalculator.toDeskWeekday(date.dayOfWeek)]
+        val full = "${date.monthValue}月${date.dayOfMonth}日  周$wd"
+        val diff = ChronoUnit.DAYS.between(today, date)
+        return when (diff) {
+            0L -> PeriodHeaderText("今天", full)
+            1L -> PeriodHeaderText("明天", full)
+            2L -> PeriodHeaderText("后天", full)
+            -1L -> PeriodHeaderText("昨天", full)
+            else -> {
+                val yr = if (date.year != today.year) "${date.year}年" else ""
+                PeriodHeaderText("$yr${date.monthValue}月${date.dayOfMonth}日", "周$wd")
+            }
+        }
+    }
+
+    fun formatWeekHeader(weekKey: String, todayKey: String): PeriodHeaderText {
+        val curW = weekKeyOfDay(todayKey)
+        val nextW = shiftWeekKey(curW, 1)
+        val prevW = shiftWeekKey(curW, -1)
+        val range = weekDateRange(weekKey)
+        val s = parseDayKey(range.startDay)
+        val e = parseDayKey(range.endDay)
+        val rangeLabel = "${s.monthValue}/${s.dayOfMonth} – ${e.monthValue}/${e.dayOfMonth}"
+        val weekNo = weekKey.substringAfter("-W").toIntOrNull() ?: 1
+        return when (weekKey) {
+            curW -> PeriodHeaderText("本周", rangeLabel)
+            nextW -> PeriodHeaderText("下周", rangeLabel)
+            prevW -> PeriodHeaderText("上周", rangeLabel)
+            else -> PeriodHeaderText("第 $weekNo 周", rangeLabel)
+        }
+    }
+
+    fun formatMonthHeader(monthKey: String, todayKey: String): PeriodHeaderText {
+        val curM = monthKeyOfDay(todayKey)
+        val nextM = shiftMonthKey(curM, 1)
+        val prevM = shiftMonthKey(curM, -1)
+        val ym = runCatching { YearMonth.parse(monthKey) }.getOrElse { YearMonth.now() }
+        val full = "${ym.year}年${ym.monthValue}月"
+        return when (monthKey) {
+            curM -> PeriodHeaderText("本月", full)
+            nextM -> PeriodHeaderText("下月", full)
+            prevM -> PeriodHeaderText("上月", full)
+            else -> PeriodHeaderText("${ym.monthValue}月", "${ym.year}年")
+        }
+    }
+
+    fun planBadgeLabel(todo: Todo, todayKey: String): String? {
+        val scope = todo.planScope ?: return null
+        val target = todo.planTarget
+        return when (scope) {
+            PlanScope.BACKLOG -> null
+            PlanScope.DAY -> {
+                if (target.isNullOrBlank()) return null
+                val d = parseDayKey(target)
+                val t = parseDayKey(todayKey)
+                val diff = ChronoUnit.DAYS.between(t, d)
+                when {
+                    diff == 0L -> "今天"
+                    diff == 1L -> "明天"
+                    diff == -1L -> "昨天"
+                    weekKeyOfDay(target) == weekKeyOfDay(todayKey) -> "周${WEEKDAY_NAMES[weekdayOfDayKey(target)]}"
+                    else -> "${d.monthValue}/${d.dayOfMonth}"
+                }
+            }
+            PlanScope.WEEK -> {
+                if (target.isNullOrBlank()) return null
+                val curW = weekKeyOfDay(todayKey)
+                when (target) {
+                    curW -> "本周"
+                    shiftWeekKey(curW, 1) -> "下周"
+                    shiftWeekKey(curW, -1) -> "上周"
+                    else -> "第${target.substringAfter("-W").toIntOrNull() ?: 1}周"
+                }
+            }
+            PlanScope.MONTH -> {
+                if (target.isNullOrBlank()) return null
+                val curM = monthKeyOfDay(todayKey)
+                when (target) {
+                    curM -> "本月"
+                    shiftMonthKey(curM, 1) -> "下月"
+                    shiftMonthKey(curM, -1) -> "上月"
+                    else -> "${target.substringAfter("-").toIntOrNull() ?: 1}月"
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // View matching (roll-up overview enabled!) & rollover queries
+    // -------------------------------------------------------------------------
+
+    fun matchesDayView(todo: Todo, targetDay: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (todo.deletedAt != null) return false
+        val today = todayDayKey(nowMs)
+        if (targetDay == today && !todo.done && ReminderCalculator.isPastCarryover(todo, nowMs)) return false
+
+        if (todo.planScope == PlanScope.DAY && todo.planTarget == targetDay) return true
+        val rem = todo.reminder
+        if (rem != null) {
+            val remDay = localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))
+            if (remDay == targetDay) return true
+            if (targetDay == today && !todo.done && ReminderCalculator.isFiredOrOverdue(rem, nowMs)) return true
+        }
+        if (targetDay == today && !todo.done && todo.pinned && todo.planScope != PlanScope.BACKLOG) return true
+        if (todo.planScope == null && rem == null && localDayKeyOfMs(todo.createdAt) == targetDay) return true
+        return false
+    }
+
+    fun matchesWeekView(todo: Todo, targetWeek: String): Boolean {
+        if (todo.deletedAt != null) return false
+        if (todo.planScope == PlanScope.WEEK && todo.planTarget == targetWeek) return true
+        if (todo.planScope == PlanScope.DAY && !todo.planTarget.isNullOrBlank() && weekKeyOfDay(todo.planTarget) == targetWeek) return true
+        val rem = todo.reminder
+        if (rem != null && weekKeyOfDay(localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))) == targetWeek) return true
+        if (todo.planScope == null && rem == null && weekKeyOfDay(localDayKeyOfMs(todo.createdAt)) == targetWeek) return true
+        return false
+    }
+
+    fun matchesMonthView(todo: Todo, targetMonth: String): Boolean {
+        if (todo.deletedAt != null) return false
+        if (todo.planScope == PlanScope.MONTH && todo.planTarget == targetMonth) return true
+        if (todo.planScope == PlanScope.WEEK && !todo.planTarget.isNullOrBlank() && monthKeyOfWeek(todo.planTarget) == targetMonth) return true
+        if (todo.planScope == PlanScope.DAY && !todo.planTarget.isNullOrBlank() && monthKeyOfDay(todo.planTarget) == targetMonth) return true
+        val rem = todo.reminder
+        if (rem != null && monthKeyOfDay(localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))) == targetMonth) return true
+        if (todo.planScope == null && rem == null && monthKeyOfDay(localDayKeyOfMs(todo.createdAt)) == targetMonth) return true
+        return false
+    }
+
+    fun pastWeekRollovers(todos: List<Todo>, currentWeek: String): List<Todo> =
+        ReminderCalculator.sortPendingTodos(
+            todos.filter {
+                it.deletedAt == null && !it.done && it.planScope == PlanScope.WEEK &&
+                    !it.planTarget.isNullOrBlank() && it.planTarget < currentWeek
+            },
+        )
+
+    fun pastMonthRollovers(todos: List<Todo>, currentMonth: String): List<Todo> =
+        ReminderCalculator.sortPendingTodos(
+            todos.filter {
+                it.deletedAt == null && !it.done && it.planScope == PlanScope.MONTH &&
+                    !it.planTarget.isNullOrBlank() && it.planTarget < currentMonth
+            },
+        )
+
+    fun buildViewRows(allActiveTodos: List<Todo>, matchedTodos: List<Todo>): ViewRows {
+        val parentById = LinkedHashMap<String, Todo>()
+        val childrenByParent = LinkedHashMap<String, MutableList<Todo>>()
+
+        for (t in allActiveTodos) {
+            val pid = t.parentId
+            if (pid == null) {
+                parentById[t.id] = t
+            } else {
+                childrenByParent.getOrPut(pid) { mutableListOf() }.add(t)
+            }
+        }
+        val sortedChildren = childrenByParent.mapValues { (_, list) ->
+            list.sortedWith(compareBy<Todo> { it.done }.thenBy { it.createdAt })
+        }
+
+        val matchedTopIds = matchedTodos.asSequence().filter { it.parentId == null }.map { it.id }.toHashSet()
+        val topLevelRaw = matchedTodos.filter { t ->
+            t.parentId == null || t.parentId !in matchedTopIds
+        }
+
+        val pendingTop = ReminderCalculator.sortPendingTodos(topLevelRaw.filter { !it.done })
+        val doneTop = topLevelRaw.filter { it.done }.sortedByDescending { it.doneAt ?: it.updatedAt }
+        return ViewRows(
+            topLevel = pendingTop + doneTop,
+            childrenByParent = sortedChildren,
+            parentById = parentById,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Habits (Daily / Specific Weekdays / Flexible Weekly Count)
+    // -------------------------------------------------------------------------
+
+    fun isHabitScheduledOnDay(habit: Habit, dayKey: String): Boolean {
+        if (habit.deletedAt != null || habit.archived) return false
+        return when (habit.frequencyKind) {
+            HabitFrequencyKind.DAILY -> true
+            HabitFrequencyKind.WEEKDAYS -> {
+                if (habit.weekdays.isEmpty()) true else weekdayOfDayKey(dayKey) in habit.weekdays
+            }
+            HabitFrequencyKind.WEEKLY_COUNT -> true
+        }
+    }
+
+    fun isHabitDoneOnDay(habit: Habit, dayKey: String): Boolean = dayKey in habit.completedDates
+
+    fun habitWeeklyCompletedCount(habit: Habit, weekKey: String): Int {
+        val weekDays = daysOfWeek(weekKey).toHashSet()
+        return habit.completedDates.count { it in weekDays }
+    }
+
+    fun habitStreak(habit: Habit, referenceDayKey: String): Int {
+        if (habit.frequencyKind == HabitFrequencyKind.WEEKLY_COUNT) {
+            return habitWeeklyStreak(habit, weekKeyOfDay(referenceDayKey))
+        }
+        val doneSet = habit.completedDates.toHashSet()
+        var cursor = referenceDayKey
+        var streak = 0
+        if (cursor in doneSet) {
+            streak = 1
+            cursor = shiftDayKey(cursor, -1)
+        } else {
+            cursor = shiftDayKey(cursor, -1)
+        }
+        repeat(365) {
+            if (!isHabitScheduledOnDay(habit, cursor)) {
+                cursor = shiftDayKey(cursor, -1)
+                return@repeat
+            }
+            if (cursor in doneSet) {
+                streak++
+                cursor = shiftDayKey(cursor, -1)
+            } else {
+                return streak
+            }
+        }
+        return streak
+    }
+
+    fun habitWeeklyStreak(habit: Habit, referenceWeekKey: String): Int {
+        val target = habit.weeklyTarget.coerceAtLeast(1)
+        var cursor = referenceWeekKey
+        var streak = 0
+        if (habitWeeklyCompletedCount(habit, cursor) >= target) {
+            streak = 1
+            cursor = shiftWeekKey(cursor, -1)
+        } else {
+            cursor = shiftWeekKey(cursor, -1)
+        }
+        repeat(52) {
+            if (habitWeeklyCompletedCount(habit, cursor) >= target) {
+                streak++
+                cursor = shiftWeekKey(cursor, -1)
+            } else {
+                return streak
+            }
+        }
+        return streak
+    }
+
+    fun describeHabitFrequency(habit: Habit): String = when (habit.frequencyKind) {
+        HabitFrequencyKind.DAILY -> "每天"
+        HabitFrequencyKind.WEEKDAYS -> {
+            val sorted = ReminderCalculator.normalizeWeekdays(habit.weekdays)
+            when {
+                sorted.isEmpty() || sorted.size == 7 -> "每天"
+                sorted == listOf(1, 2, 3, 4, 5) -> "工作日"
+                sorted == listOf(6, 0) -> "周末"
+                else -> "周${sorted.joinToString("、") { WEEKDAY_NAMES[it] }}"
+            }
+        }
+        HabitFrequencyKind.WEEKLY_COUNT -> "每周 ${habit.weeklyTarget.coerceAtLeast(1)} 次"
+    }
+
+    fun habitStatusChip(habit: Habit, dayKey: String): HabitStatusChip {
+        val doneToday = isHabitDoneOnDay(habit, dayKey)
+        if (habit.frequencyKind == HabitFrequencyKind.WEEKLY_COUNT) {
+            val done = habitWeeklyCompletedCount(habit, weekKeyOfDay(dayKey))
+            val target = habit.weeklyTarget.coerceAtLeast(1)
+            return HabitStatusChip(text = "本周 $done/$target", met = done >= target)
+        }
+        val streak = habitStreak(habit, dayKey)
+        return if (streak > 0) {
+            HabitStatusChip(text = "连打 ${streak}天", met = doneToday)
+        } else {
+            HabitStatusChip(text = describeHabitFrequency(habit), met = doneToday)
+        }
+    }
+
+    fun habitDaySummary(habits: List<Habit>, dayKey: String): HabitDaySummary {
+        val wk = weekKeyOfDay(dayKey)
+        val scheduled = habits.filter { isHabitScheduledOnDay(it, dayKey) }
+        val completed = scheduled.count { h ->
+            if (h.frequencyKind == HabitFrequencyKind.WEEKLY_COUNT) {
+                isHabitDoneOnDay(h, dayKey) || habitWeeklyCompletedCount(h, wk) >= h.weeklyTarget.coerceAtLeast(1)
+            } else {
+                isHabitDoneOnDay(h, dayKey)
+            }
+        }
+        return HabitDaySummary(
+            scheduled = scheduled,
+            completedCount = completed,
+            totalCount = scheduled.size,
+        )
+    }
+
+    fun planTargetForScope(scope: PlanScope, todayKey: String): String? = when (scope) {
+        PlanScope.BACKLOG -> null
+        PlanScope.DAY -> todayKey
+        PlanScope.WEEK -> weekKeyOfDay(todayKey)
+        PlanScope.MONTH -> monthKeyOfDay(todayKey)
+    }
+
+    // -------------------------------------------------------------------------
+    // Memo tidy evaluation & friendly relative timestamps
+    // -------------------------------------------------------------------------
+
+    fun evaluateMemoTidy(
+        activeMemos: List<Memo>,
+        memoLastTidiedAt: Long?,
+        enabled: Boolean,
+        threshold: Int,
+        maxDays: Int,
+        lastRemindedDay: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): MemoTidyStatus {
+        val safeThreshold = threshold.coerceIn(5, 100)
+        val safeMaxDays = maxDays.coerceIn(0, 60)
+        val count = activeMemos.size
+        val today = todayDayKey(nowMs)
+        val snoozedToday = lastRemindedDay == today
+
+        if (!enabled || count == 0) {
+            return MemoTidyStatus(
+                activeCount = count,
+                threshold = safeThreshold,
+                maxDays = safeMaxDays,
+                elapsedDays = 0,
+                overThreshold = false,
+                overDays = false,
+                needsTidy = false,
+                snoozedToday = snoozedToday,
+                bannerTitle = "",
+                bannerSubtitle = "",
+            )
+        }
+
+        val oldest = activeMemos.minOfOrNull { it.createdAt } ?: nowMs
+        val baseline = memoLastTidiedAt ?: oldest
+        val elapsedDays = ((nowMs - baseline).coerceAtLeast(0L) / 86_400_000L).toInt()
+        val overThreshold = count >= safeThreshold
+        val overDays = safeMaxDays > 0 && elapsedDays >= safeMaxDays
+        val needsTidy = overThreshold || overDays
+
+        val (title, subtitle) = when {
+            overThreshold -> "未收纳碎碎念已达 $count 条" to
+                "已超过你设置的 $safeThreshold 条上限，逐条收纳归档或转成待办吧"
+            overDays -> "已有 $elapsedDays 天未收纳碎碎念" to
+                "当前有 $count 条未收纳记录（最长每 $safeMaxDays 天提醒一次）"
+            else -> "" to ""
+        }
+
+        return MemoTidyStatus(
+            activeCount = count,
+            threshold = safeThreshold,
+            maxDays = safeMaxDays,
+            elapsedDays = elapsedDays,
+            overThreshold = overThreshold,
+            overDays = overDays,
+            needsTidy = needsTidy,
+            snoozedToday = snoozedToday,
+            bannerTitle = title,
+            bannerSubtitle = subtitle,
+        )
+    }
+
+    fun formatMemoTime(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        val diffMs = (nowMs - epochMs).coerceAtLeast(0L)
+        val mins = diffMs / 60_000L
+        if (mins < 1L) return "刚刚"
+        if (mins < 60L) return "${mins}分钟前"
+        val zone = ZoneId.systemDefault()
+        val zdt = Instant.ofEpochMilli(epochMs).atZone(zone)
+        val nowZdt = Instant.ofEpochMilli(nowMs).atZone(zone)
+        val hm = "%02d:%02d".format(zdt.hour, zdt.minute)
+        val targetDay = formatDayKey(zdt.toLocalDate())
+        val today = formatDayKey(nowZdt.toLocalDate())
+        return when {
+            targetDay == today -> "今天 $hm"
+            targetDay == shiftDayKey(today, -1) -> "昨天 $hm"
+            zdt.year == nowZdt.year -> "${zdt.monthValue}月${zdt.dayOfMonth}日 $hm"
+            else -> "${zdt.year}/${zdt.monthValue}/${zdt.dayOfMonth} $hm"
+        }
+    }
+}

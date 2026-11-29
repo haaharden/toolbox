@@ -1,0 +1,30 @@
+package com.self.phonetodo.model
+
+/**
+ * Pure domain contracts and manifest component identifiers shared across `phone-todo` layers
+ * so `reminder`, `overlay`, `service`, `widget`, `data`, and `ui` never create circular dependencies.
+ */
+object PhoneTodoComponentNames {
+    const val MAIN_ACTIVITY = "com.self.toolbox.ToolboxActivity"
+    const val EXTRA_OPEN_TAB = "open_tab"
+    const val EXTRA_TODO_ID = "todo_id"
+}
+
+/**
+ * Application runtime host contract implemented by `PhoneTodoApp`.
+ * Receivers, Services, Activities, and Widgets interact with this interface instead of importing root `PhoneTodoApp`.
+ */
+interface PhoneTodoRuntimeHost {
+    fun findActiveTodo(todoId: String): Todo?
+    fun toggleTodoDone(todoId: String)
+    fun snoozeReminder(todoId: String, minutes: Long)
+    fun advanceReminderAfterFired(todoId: String, firedAt: Long)
+    fun syncReminders(fireMissed: Boolean = false)
+    fun isKeepAliveServiceEnabled(): Boolean
+    fun onScreenOff()
+    fun onPhoneUnlocked(nowMs: Long)
+    fun ensureUsageActiveIfInteractive(interactiveAndUnlocked: Boolean)
+    fun onPeriodicTick()
+    fun refreshUsageOverview(nowMs: Long): UsageOverview
+    fun activePendingTodos(): List<Todo>
+}

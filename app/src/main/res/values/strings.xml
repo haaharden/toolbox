@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Toolbox</string>
+    <string name="shortcut_zai_short">Zai 助手</string>
+    <string name="shortcut_zai_long">打开 Zai 个人助手</string>
+    <string name="shortcut_todo_short">今日规划</string>
+    <string name="shortcut_todo_long">查看今日规划与待办</string>
+    <string name="shortcut_memo_short">记碎碎念</string>
+    <string name="shortcut_memo_long">快速记录一条碎碎念</string>
+</resources>
