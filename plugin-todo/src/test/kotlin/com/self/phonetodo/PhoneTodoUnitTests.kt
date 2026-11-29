@@ -911,5 +911,26 @@ class PhoneTodoUnitTests {
         )
         assertFalse(PlannerEngine.matchesDayView(weekPinned, todayKey, nowMs))
         assertFalse(ReminderCalculator.isTodayOnlyTodo(weekPinned, nowMs))
+
+        // Exact regression for a todo with stale planTarget=today (Sun W48) whose active reminder is tomorrow 08:20 (Mon W49)
+        val tomorrowRem = ReminderCalculator.buildReminder(
+            date = java.time.LocalDate.of(2026, 11, 30),
+            hour = 8,
+            minute = 20,
+            tz = "Asia/Shanghai",
+            repeat = Repeat(RepeatKind.DAILY, 1),
+        )
+        val stalePlanTomorrowRem = Todo(
+            id = "t_stale_rem",
+            text = "规划好事情和时间",
+            planScope = PlanScope.DAY,
+            planTarget = todayKey,
+            reminder = tomorrowRem,
+            createdAt = nowMs,
+        )
+        assertFalse(PlannerEngine.matchesDayView(stalePlanTomorrowRem, todayKey, nowMs))
+        assertTrue(PlannerEngine.matchesDayView(stalePlanTomorrowRem, tomorrowKey, nowMs))
+        assertFalse(PlannerEngine.matchesWeekView(stalePlanTomorrowRem, PlannerEngine.weekKeyOfDay(todayKey)))
+        assertTrue(PlannerEngine.matchesWeekView(stalePlanTomorrowRem, PlannerEngine.weekKeyOfDay(tomorrowKey)))
     }
 }

@@ -233,25 +233,31 @@ object PlannerEngine {
         val today = todayDayKey(nowMs)
         if (targetDay == today && !todo.done && ReminderCalculator.isPastCarryover(todo, nowMs)) return false
 
-        if (todo.planScope == PlanScope.DAY && todo.planTarget == targetDay) return true
         val rem = todo.reminder
         if (rem != null) {
             val remDay = localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))
             if (remDay == targetDay) return true
             if (targetDay == today && !todo.done && ReminderCalculator.isFiredOrOverdue(rem, nowMs)) return true
+            if (todo.done && todo.doneAt != null && localDayKeyOfMs(todo.doneAt) == targetDay) return true
+            // When a todo has an active timed reminder (e.g. tomorrow 08:20), do NOT let a stale
+            // planTarget leak it into another day's list.
+            return false
         }
-        if (targetDay == today && !todo.done && todo.pinned && todo.planScope == null && rem == null) return true
-        if (todo.planScope == null && rem == null && localDayKeyOfMs(todo.createdAt) == targetDay) return true
+        if (todo.planScope == PlanScope.DAY && todo.planTarget == targetDay) return true
+        if (targetDay == today && !todo.done && todo.pinned && todo.planScope == null) return true
+        if (todo.planScope == null && localDayKeyOfMs(todo.createdAt) == targetDay) return true
         return false
     }
 
     fun matchesWeekView(todo: Todo, targetWeek: String): Boolean {
         if (todo.deletedAt != null) return false
         if (todo.planScope == PlanScope.WEEK && todo.planTarget == targetWeek) return true
-        if (todo.planScope == PlanScope.DAY && !todo.planTarget.isNullOrBlank() && weekKeyOfDay(todo.planTarget) == targetWeek) return true
         val rem = todo.reminder
-        if (rem != null && weekKeyOfDay(localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))) == targetWeek) return true
-        if (todo.planScope == null && rem == null && weekKeyOfDay(localDayKeyOfMs(todo.createdAt)) == targetWeek) return true
+        if (rem != null) {
+            return weekKeyOfDay(localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))) == targetWeek
+        }
+        if (todo.planScope == PlanScope.DAY && !todo.planTarget.isNullOrBlank() && weekKeyOfDay(todo.planTarget) == targetWeek) return true
+        if (todo.planScope == null && weekKeyOfDay(localDayKeyOfMs(todo.createdAt)) == targetWeek) return true
         return false
     }
 
@@ -259,10 +265,12 @@ object PlannerEngine {
         if (todo.deletedAt != null) return false
         if (todo.planScope == PlanScope.MONTH && todo.planTarget == targetMonth) return true
         if (todo.planScope == PlanScope.WEEK && !todo.planTarget.isNullOrBlank() && monthKeyOfWeek(todo.planTarget) == targetMonth) return true
-        if (todo.planScope == PlanScope.DAY && !todo.planTarget.isNullOrBlank() && monthKeyOfDay(todo.planTarget) == targetMonth) return true
         val rem = todo.reminder
-        if (rem != null && monthKeyOfDay(localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))) == targetMonth) return true
-        if (todo.planScope == null && rem == null && monthKeyOfDay(localDayKeyOfMs(todo.createdAt)) == targetMonth) return true
+        if (rem != null) {
+            return monthKeyOfDay(localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))) == targetMonth
+        }
+        if (todo.planScope == PlanScope.DAY && !todo.planTarget.isNullOrBlank() && monthKeyOfDay(todo.planTarget) == targetMonth) return true
+        if (todo.planScope == null && monthKeyOfDay(localDayKeyOfMs(todo.createdAt)) == targetMonth) return true
         return false
     }
 

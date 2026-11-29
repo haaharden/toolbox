@@ -11,6 +11,7 @@ import com.self.phonetodo.model.Reminder
 import com.self.phonetodo.model.RepeatKind
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
+import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.domain.SyncMerger
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -263,6 +264,19 @@ class TodoRepository internal constructor(private val dataDir: File) {
         )
     }
 
+    private fun alignReminderForReschedule(rem: Reminder?, scope: PlanScope, finalTarget: String?, now: Long): Reminder? {
+        if (rem == null) return null
+        if (rem.repeat.kind == RepeatKind.NONE && rem.lastFiredAt != null) {
+            return null
+        }
+        if (scope == PlanScope.DAY && !finalTarget.isNullOrBlank() && rem.repeat.kind == RepeatKind.NONE) {
+            val newDate = PlannerEngine.parseDayKey(finalTarget)
+            val time = ReminderCalculator.parseTime(rem.time)
+            return ReminderCalculator.buildReminder(newDate, time.hour, time.minute, rem.timeZone, rem.repeat)
+        }
+        return rem
+    }
+
     fun setTodoPlan(todoId: String, scope: PlanScope, target: String?) {
         val now = System.currentTimeMillis()
         val finalTarget = if (scope == PlanScope.BACKLOG) null else target
@@ -270,12 +284,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
             current.copy(
                 todos = current.todos.map { t ->
                     if (t.id == todoId && t.deletedAt == null) {
-                        val cleanedRem = if (t.reminder != null && t.reminder.repeat.kind == RepeatKind.NONE && t.reminder.lastFiredAt != null) {
-                            null
-                        } else {
-                            t.reminder
-                        }
-                        t.copy(planScope = scope, planTarget = finalTarget, reminder = cleanedRem, updatedAt = now)
+                        val updatedRem = alignReminderForReschedule(t.reminder, scope, finalTarget, now)
+                        t.copy(planScope = scope, planTarget = finalTarget, reminder = updatedRem, updatedAt = now)
                     } else {
                         t
                     }
@@ -294,12 +304,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 todos = current.todos.map { t ->
                     if (t.deletedAt == null && t.id in todoIds) {
                         count++
-                        val cleanedRem = if (t.reminder != null && t.reminder.repeat.kind == RepeatKind.NONE && t.reminder.lastFiredAt != null) {
-                            null
-                        } else {
-                            t.reminder
-                        }
-                        t.copy(planScope = scope, planTarget = finalTarget, reminder = cleanedRem, updatedAt = now)
+                        val updatedRem = alignReminderForReschedule(t.reminder, scope, finalTarget, now)
+                        t.copy(planScope = scope, planTarget = finalTarget, reminder = updatedRem, updatedAt = now)
                     } else {
                         t
                     }
@@ -350,9 +356,15 @@ class TodoRepository internal constructor(private val dataDir: File) {
             var updatedTodos = current.todos.map { todo ->
                 if (todo.id != todoId) return@map todo
                 if (isRecurringAdvance && advancedNext != null) {
+                    val nextPlanTarget = if (todo.planScope == PlanScope.DAY) {
+                        PlannerEngine.localDayKeyOfMs(advancedNext)
+                    } else {
+                        todo.planTarget
+                    }
                     todo.copy(
                         done = false,
                         doneAt = null,
+                        planTarget = nextPlanTarget,
                         reminder = rem.copy(nextAt = advancedNext, lastFiredAt = null),
                         updatedAt = now,
                     )
@@ -789,7 +801,13 @@ class TodoRepository internal constructor(private val dataDir: File) {
                         minutes,
                         ReminderCalculator.systemTimeZone(),
                     )
+                    val nextPlanTarget = if (todo.planScope == PlanScope.DAY) {
+                        PlannerEngine.localDayKeyOfMs(snoozedAt)
+                    } else {
+                        todo.planTarget
+                    }
                     todo.copy(
+                        planTarget = nextPlanTarget,
                         reminder = rem.copy(nextAt = snoozedAt, lastFiredAt = null),
                         updatedAt = now,
                     )
