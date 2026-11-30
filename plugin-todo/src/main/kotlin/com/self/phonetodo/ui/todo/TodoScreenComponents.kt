@@ -68,6 +68,7 @@ import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.AppSettings
 import com.self.phonetodo.model.Habit
+import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.UsageOverview
 import com.self.phonetodo.ui.components.AnimatedTodoCheckbox
@@ -76,17 +77,20 @@ import com.self.phonetodo.ui.components.TodoMotion
 import com.self.phonetodo.ui.components.applePress
 
 /**
- * 4-Horizon Segmented Bar matching DeskTodo's exact visual rhythm:
- * 今日 | 本周 | 本月 | 待办
+ * Clean 2-tab Segmented Bar for decoupled Todo execution views:
+ * 今日 | 所有
  */
 @Composable
-internal fun HorizonSegmentedBar(
+internal fun TodoSegmentedBar(
     selectedPage: Int,
-    counts: List<Int>,
+    todayCount: Int,
+    allCount: Int,
     onSelectPage: (Int) -> Unit,
 ) {
     val view = LocalView.current
-    val labels = remember { listOf("今日", "本周", "本月", "待办") }
+    val tabs = remember(todayCount, allCount) {
+        listOf("今日" to todayCount, "所有" to allCount)
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -99,18 +103,17 @@ internal fun HorizonSegmentedBar(
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            labels.forEachIndexed { idx, label ->
+            tabs.forEachIndexed { idx, (label, count) ->
                 val selected = selectedPage == idx
-                val count = counts.getOrElse(idx) { 0 }
                 val bg by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
                     animationSpec = tween(160),
-                    label = "horizonTabBg",
+                    label = "todoTabBg",
                 )
                 val fg by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     animationSpec = tween(160),
-                    label = "horizonTabFg",
+                    label = "todoTabFg",
                 )
                 Surface(
                     shape = RoundedCornerShape(11.dp),
@@ -129,7 +132,7 @@ internal fun HorizonSegmentedBar(
                         ),
                 ) {
                     Row(
-                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -140,7 +143,7 @@ internal fun HorizonSegmentedBar(
                             color = fg,
                         )
                         if (count > 0 || selected) {
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = "$count",
                                 style = MaterialTheme.typography.labelSmall,
@@ -485,10 +488,12 @@ internal fun TodoPaperSheet(
     todayKey: String = PlannerEngine.todayDayKey(nowMillis),
     childrenByParent: Map<String, List<Todo>> = emptyMap(),
     parentById: Map<String, Todo> = emptyMap(),
+    planById: Map<String, Plan> = emptyMap(),
     expandedParentIds: Set<String> = emptySet(),
     onToggleExpandParent: ((String) -> Unit)? = null,
     onAddSubtask: ((String, String) -> Unit)? = null,
     onQuickReschedule: ((Todo) -> Unit)? = null,
+    onOpenPlan: ((String) -> Unit)? = null,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val errorTint = MaterialTheme.colorScheme.error
@@ -557,12 +562,14 @@ internal fun TodoPaperSheet(
                 todos.forEachIndexed { index, todo ->
                     val subs = if (todo.parentId == null) childrenByParent[todo.id].orEmpty() else emptyList()
                     val parentName = todo.parentId?.let { parentById[it]?.text }
+                    val linkedPlan = todo.planId?.let { planById[it] }
                     val isExpanded = todo.parentId == null && todo.id in expandedParentIds
 
                     TodoPaperRow(
                         todo = todo,
                         categoryName = if (showCategoryName) todo.categoryId?.let { categoryNameMap[it] } else null,
                         parentName = parentName,
+                        linkedPlan = linkedPlan,
                         planBadge = if (showPlanBadge && !todo.done) PlannerEngine.planBadgeLabel(todo, todayKey) else null,
                         subtasks = subs,
                         isExpanded = isExpanded,
@@ -570,6 +577,9 @@ internal fun TodoPaperSheet(
                         todayKey = todayKey,
                         onToggle = { onToggleTodo(todo.id) },
                         onClick = { onEditTodo(todo) },
+                        onOpenPlan = linkedPlan?.let { lp ->
+                            onOpenPlan?.let { open -> { open(lp.id) } }
+                        },
                         onToggleExpand = if (subs.isNotEmpty() && onToggleExpandParent != null) {
                             { onToggleExpandParent(todo.id) }
                         } else {
@@ -750,11 +760,13 @@ internal fun WatchDialTelemetryStrip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TodoPaperRow(
     todo: Todo,
     categoryName: String?,
     parentName: String?,
+    linkedPlan: Plan? = null,
     planBadge: String?,
     subtasks: List<Todo>,
     isExpanded: Boolean,
@@ -762,6 +774,7 @@ internal fun TodoPaperRow(
     todayKey: String,
     onToggle: () -> Unit,
     onClick: () -> Unit,
+    onOpenPlan: (() -> Unit)? = null,
     onToggleExpand: (() -> Unit)?,
     onQuickReschedule: (() -> Unit)?,
     onToggleSubtask: (String) -> Unit,
@@ -865,11 +878,45 @@ internal fun TodoPaperRow(
                     }
                 }
 
-                if (parentName != null || planBadge != null || reminder != null || pastUnscheduledText != null || !categoryName.isNullOrBlank()) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                if (parentName != null || linkedPlan != null || planBadge != null || reminder != null || pastUnscheduledText != null || !categoryName.isNullOrBlank()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        if (linkedPlan != null) {
+                            val pAccent = habitAccentColor(linkedPlan.color, MaterialTheme.colorScheme.primary)
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = pAccent.copy(alpha = 0.13f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = onOpenPlan != null) {
+                                        TodoHaptics.tick(view)
+                                        onOpenPlan?.invoke()
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(pAccent),
+                                    )
+                                    Text(
+                                        text = linkedPlan.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = pAccent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                         if (parentName != null) {
                             Text(
                                 text = "↳ $parentName",
@@ -877,7 +924,6 @@ internal fun TodoPaperRow(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                         if (planBadge != null) {

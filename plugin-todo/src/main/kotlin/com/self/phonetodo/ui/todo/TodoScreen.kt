@@ -55,6 +55,7 @@ import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.AppSettings
 import com.self.phonetodo.model.Category
 import com.self.phonetodo.model.Habit
+import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanScope
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
@@ -62,6 +63,13 @@ import com.self.phonetodo.model.UsageOverview
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
 import kotlinx.coroutines.launch
+
+private enum class AllTodoFilter(val label: String) {
+    ALL("全部"),
+    UNSCHEDULED("未排期"),
+    SCHEDULED("已排期"),
+    FROM_PLAN("来自规划"),
+}
 
 @Composable
 fun TodoScreen(
@@ -74,7 +82,7 @@ fun TodoScreen(
     isTopScreen: Boolean,
     selectedCategoryFilter: String?,
     onSelectCategoryFilter: (String?) -> Unit,
-    onPlanContextChanged: (scope: PlanScope, target: String?, isToday: Boolean) -> Unit,
+    onTodoContextChanged: (isAllView: Boolean, viewedDay: String, isToday: Boolean) -> Unit,
     onToggleTodo: (String) -> Unit,
     onEditTodo: (Todo) -> Unit,
     onQuickReschedule: (Todo) -> Unit,
@@ -82,6 +90,8 @@ fun TodoScreen(
     onAddSubtask: (String, String) -> Unit,
     onToggleHabitCheck: (String, String) -> Unit,
     onOpenHabits: () -> Unit,
+    onOpenPlan: (String) -> Unit,
+    onSwitchToPlansTab: () -> Unit,
     onAddCategory: (String) -> Unit,
     onToggleShowDone: () -> Unit,
     onOpenStats: () -> Unit,
@@ -90,19 +100,15 @@ fun TodoScreen(
 ) {
     val view = LocalView.current
     val todayKey = remember(nowMillis) { PlannerEngine.todayDayKey(nowMillis) }
-    val curWeekKey = remember(todayKey) { PlannerEngine.weekKeyOfDay(todayKey) }
-    val curMonthKey = remember(todayKey) { PlannerEngine.monthKeyOfDay(todayKey) }
 
     var viewedDay by remember { mutableStateOf(todayKey) }
-    var viewedWeek by remember { mutableStateOf(curWeekKey) }
-    var viewedMonth by remember { mutableStateOf(curMonthKey) }
-    var backlogOnlyMode by remember { mutableStateOf(true) }
+    var allFilter by remember { mutableStateOf(AllTodoFilter.ALL) }
     var habitsCollapsed by remember { mutableStateOf(false) }
     var expandedParentIds by remember { mutableStateOf(setOf<String>()) }
     var showNewCatDialog by remember { mutableStateOf(false) }
     var newCatName by remember { mutableStateOf("") }
 
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
     val scope = rememberCoroutineScope()
     var lastHapticPage by remember { mutableStateOf(0) }
 
@@ -113,14 +119,12 @@ fun TodoScreen(
         }
     }
 
-    // Report active planning context to MainActivity so FAB '+' defaults to the current viewed horizon & period!
-    LaunchedEffect(pagerState.currentPage, viewedDay, viewedWeek, viewedMonth, todayKey) {
-        when (pagerState.currentPage) {
-            0 -> onPlanContextChanged(PlanScope.DAY, viewedDay, viewedDay == todayKey)
-            1 -> onPlanContextChanged(PlanScope.WEEK, viewedWeek, false)
-            2 -> onPlanContextChanged(PlanScope.MONTH, viewedMonth, false)
-            else -> onPlanContextChanged(PlanScope.BACKLOG, null, false)
-        }
+    LaunchedEffect(pagerState.currentPage, viewedDay, todayKey) {
+        onTodoContextChanged(
+            pagerState.currentPage == 1,
+            viewedDay,
+            viewedDay == todayKey,
+        )
     }
 
     BackHandler(enabled = isTopScreen && !showNewCatDialog && pagerState.currentPage != 0) {
@@ -130,25 +134,20 @@ fun TodoScreen(
     val activeCategories = remember(todoData) { todoData.activeCategories() }
     val categoryNameMap = remember(activeCategories) { activeCategories.associate { it.id to it.name } }
     val activeTodos = remember(todoData) { todoData.activeTodos() }
+    val activePlans = remember(todoData) { todoData.activePlans() }
+    val planById = remember(activePlans) { activePlans.associateBy { it.id } }
     val activeHabits = remember(todoData) { todoData.activeHabits().filter { !it.archived } }
     val allPending = remember(activeTodos) { ReminderCalculator.sortPendingTodos(activeTodos.filter { !it.done }) }
 
-    // Counts for 4-horizon tabs
-    val todayCarryover = remember(allPending, nowMillis) { allPending.filter { ReminderCalculator.isPastCarryover(it, nowMillis) } }
+    val todayCarryover = remember(allPending, nowMillis) {
+        allPending.filter { ReminderCalculator.isPastCarryover(it, nowMillis) }
+    }
     val todayPendingCount = remember(activeTodos, todayCarryover, todayKey, nowMillis) {
         val matched = activeTodos.filter { !it.done && PlannerEngine.matchesDayView(it, todayKey, nowMillis) }
         todayCarryover.size + PlannerEngine.buildViewRows(activeTodos, matched).topLevel.size
     }
-    val curWeekPendingCount = remember(activeTodos, curWeekKey) {
-        val matched = activeTodos.filter { !it.done && PlannerEngine.matchesWeekView(it, curWeekKey) }
-        PlannerEngine.buildViewRows(activeTodos, matched).topLevel.size
-    }
-    val curMonthPendingCount = remember(activeTodos, curMonthKey) {
-        val matched = activeTodos.filter { !it.done && PlannerEngine.matchesMonthView(it, curMonthKey) }
-        PlannerEngine.buildViewRows(activeTodos, matched).topLevel.size
-    }
-    val backlogPendingCount = remember(activeTodos) {
-        activeTodos.count { !it.done && it.parentId == null && it.planScope == PlanScope.BACKLOG }
+    val allTopPendingCount = remember(activeTodos) {
+        activeTodos.count { !it.done && it.parentId == null }
     }
 
     fun toggleExpand(id: String) {
@@ -161,11 +160,11 @@ fun TodoScreen(
             .padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 1. Compact Watch-Dial Telemetry Strip
+        // 1. Compact Watch-Dial Telemetry Strip (taps through to Usage Rhythm Stats)
         WatchDialTelemetryStrip(
             overview = usageOverview,
             settings = settings,
-            pendingCount = allPending.size,
+            pendingCount = allTopPendingCount,
             onClick = onOpenStats,
         )
 
@@ -206,14 +205,15 @@ fun TodoScreen(
             }
         }
 
-        // 3. Unified 4-Horizon Segmented Bar (今日 | 本周 | 本月 | 待办)
-        HorizonSegmentedBar(
+        // 3. Clean 2-tab Segmented Bar (今日 | 所有)
+        TodoSegmentedBar(
             selectedPage = pagerState.currentPage,
-            counts = listOf(todayPendingCount, curWeekPendingCount, curMonthPendingCount, backlogPendingCount),
+            todayCount = todayPendingCount,
+            allCount = allTopPendingCount,
             onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
         )
 
-        // 4. Swipeable 4-Horizon Pager
+        // 4. Swipeable 2-Page Pager (今日 / 所有)
         val bgColor = MaterialTheme.colorScheme.background
         Box(
             modifier = Modifier
@@ -227,7 +227,7 @@ fun TodoScreen(
                 verticalAlignment = Alignment.Top,
             ) { page ->
                 when (page) {
-                    0 -> DayHorizonPage(
+                    0 -> TodayTodosPage(
                         viewedDay = viewedDay,
                         todayKey = todayKey,
                         nowMillis = nowMillis,
@@ -236,6 +236,7 @@ fun TodoScreen(
                         activeHabits = activeHabits,
                         habitsCollapsed = habitsCollapsed,
                         categoryNameMap = categoryNameMap,
+                        planById = planById,
                         expandedParentIds = expandedParentIds,
                         onShiftDay = { delta -> viewedDay = PlannerEngine.shiftDayKey(viewedDay, delta) },
                         onResetToday = { viewedDay = todayKey },
@@ -245,66 +246,38 @@ fun TodoScreen(
                         onToggleTodo = onToggleTodo,
                         onEditTodo = onEditTodo,
                         onQuickReschedule = onQuickReschedule,
+                        onOpenPlan = onOpenPlan,
                         onBatchSetPlan = onBatchSetPlan,
                         onToggleExpandParent = ::toggleExpand,
                         onAddSubtask = onAddSubtask,
-                        onSwitchToWeek = { scope.launch { pagerState.animateScrollToPage(1) } },
+                        onEmptyAction = {
+                            if (activePlans.isNotEmpty()) {
+                                onSwitchToPlansTab()
+                            } else {
+                                scope.launch { pagerState.animateScrollToPage(1) }
+                            }
+                        },
+                        emptyActionLabel = if (activePlans.isNotEmpty()) "去规划挑下一步" else "去所有待办看看",
                     )
 
-                    1 -> WeekHorizonPage(
-                        viewedWeek = viewedWeek,
-                        curWeekKey = curWeekKey,
-                        todayKey = todayKey,
-                        nowMillis = nowMillis,
-                        activeTodos = activeTodos,
-                        categoryNameMap = categoryNameMap,
-                        expandedParentIds = expandedParentIds,
-                        onShiftWeek = { delta -> viewedWeek = PlannerEngine.shiftWeekKey(viewedWeek, delta) },
-                        onResetWeek = { viewedWeek = curWeekKey },
-                        onToggleTodo = onToggleTodo,
-                        onEditTodo = onEditTodo,
-                        onQuickReschedule = onQuickReschedule,
-                        onBatchSetPlan = onBatchSetPlan,
-                        onToggleExpandParent = ::toggleExpand,
-                        onAddSubtask = onAddSubtask,
-                        onSwitchToMonth = { scope.launch { pagerState.animateScrollToPage(2) } },
-                    )
-
-                    2 -> MonthHorizonPage(
-                        viewedMonth = viewedMonth,
-                        curMonthKey = curMonthKey,
-                        todayKey = todayKey,
-                        nowMillis = nowMillis,
-                        activeTodos = activeTodos,
-                        categoryNameMap = categoryNameMap,
-                        expandedParentIds = expandedParentIds,
-                        onShiftMonth = { delta -> viewedMonth = PlannerEngine.shiftMonthKey(viewedMonth, delta) },
-                        onResetMonth = { viewedMonth = curMonthKey },
-                        onToggleTodo = onToggleTodo,
-                        onEditTodo = onEditTodo,
-                        onQuickReschedule = onQuickReschedule,
-                        onBatchSetPlan = onBatchSetPlan,
-                        onToggleExpandParent = ::toggleExpand,
-                        onAddSubtask = onAddSubtask,
-                        onSwitchToBacklog = { scope.launch { pagerState.animateScrollToPage(3) } },
-                    )
-
-                    else -> BacklogHorizonPage(
+                    else -> AllTodosPage(
                         activeTodos = activeTodos,
                         activeCategories = activeCategories,
                         categoryNameMap = categoryNameMap,
-                        backlogOnlyMode = backlogOnlyMode,
+                        planById = planById,
+                        allFilter = allFilter,
                         selectedCategoryFilter = selectedCategoryFilter,
                         showDone = settings.showDone,
                         nowMillis = nowMillis,
                         todayKey = todayKey,
                         expandedParentIds = expandedParentIds,
-                        onToggleBacklogMode = { backlogOnlyMode = it },
+                        onSelectAllFilter = { allFilter = it },
                         onSelectCategoryFilter = onSelectCategoryFilter,
                         onOpenNewCategory = { showNewCatDialog = true },
                         onToggleTodo = onToggleTodo,
                         onEditTodo = onEditTodo,
                         onQuickReschedule = onQuickReschedule,
+                        onOpenPlan = onOpenPlan,
                         onToggleExpandParent = ::toggleExpand,
                         onAddSubtask = onAddSubtask,
                         onToggleShowDone = {
@@ -357,7 +330,7 @@ fun TodoScreen(
 }
 
 @Composable
-private fun DayHorizonPage(
+private fun TodayTodosPage(
     viewedDay: String,
     todayKey: String,
     nowMillis: Long,
@@ -366,6 +339,7 @@ private fun DayHorizonPage(
     activeHabits: List<Habit>,
     habitsCollapsed: Boolean,
     categoryNameMap: Map<String, String>,
+    planById: Map<String, Plan>,
     expandedParentIds: Set<String>,
     onShiftDay: (Long) -> Unit,
     onResetToday: () -> Unit,
@@ -375,10 +349,12 @@ private fun DayHorizonPage(
     onToggleTodo: (String) -> Unit,
     onEditTodo: (Todo) -> Unit,
     onQuickReschedule: (Todo) -> Unit,
+    onOpenPlan: (String) -> Unit,
     onBatchSetPlan: (Set<String>, PlanScope, String?, String) -> Unit,
     onToggleExpandParent: (String) -> Unit,
     onAddSubtask: (String, String) -> Unit,
-    onSwitchToWeek: () -> Unit,
+    onEmptyAction: () -> Unit,
+    emptyActionLabel: String,
 ) {
     val isToday = viewedDay == todayKey
     val header = remember(viewedDay, todayKey) { PlannerEngine.formatDayHeader(viewedDay, todayKey) }
@@ -437,9 +413,9 @@ private fun DayHorizonPage(
                         onPrimaryAction = {
                             onBatchSetPlan(carryover.map { it.id }.toSet(), PlanScope.DAY, todayKey, "已顺延到今天")
                         },
-                        secondaryActionLabel = "退回待办",
+                        secondaryActionLabel = "移出今日",
                         onSecondaryAction = {
-                            onBatchSetPlan(carryover.map { it.id }.toSet(), PlanScope.BACKLOG, null, "已退回待办池")
+                            onBatchSetPlan(carryover.map { it.id }.toSet(), PlanScope.BACKLOG, null, "已移至所有待办")
                         },
                     )
                     TodoPaperSheet(
@@ -457,10 +433,12 @@ private fun DayHorizonPage(
                         todayKey = todayKey,
                         childrenByParent = pendingRows.childrenByParent,
                         parentById = pendingRows.parentById,
+                        planById = planById,
                         expandedParentIds = expandedParentIds,
                         onToggleExpandParent = onToggleExpandParent,
                         onAddSubtask = onAddSubtask,
                         onQuickReschedule = onQuickReschedule,
+                        onOpenPlan = onOpenPlan,
                     )
                 }
             }
@@ -486,7 +464,7 @@ private fun DayHorizonPage(
                         )
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            text = "今日计划",
+                            text = "今日待办",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.Medium,
@@ -505,23 +483,25 @@ private fun DayHorizonPage(
                     categoryNameMap = categoryNameMap,
                     nowMillis = nowMillis,
                     showCategoryName = true,
-                    emptyTitle = if (isToday) "今日计划已清空" else "${header.title}暂无排期",
+                    emptyTitle = if (isToday) "今日待办已清空" else "${header.title}暂无待办",
                     emptySubtitle = if (isToday) {
-                        "轻触右下角加号写下今日计划，或切到「本周」挑选任务推到今天。"
+                        "点右下角加号记下今天要做的事，或去「规划」把下一步行动推到今天。"
                     } else {
-                        "轻触右下角加号即可提前安排到 ${header.title}。"
+                        "点右下角加号即可安排到 ${header.title}。"
                     },
-                    emptyActionLabel = if (isToday) "去本周挑任务" else null,
-                    onEmptyAction = onSwitchToWeek,
+                    emptyActionLabel = if (isToday) emptyActionLabel else null,
+                    onEmptyAction = onEmptyAction,
                     onToggleTodo = onToggleTodo,
                     onEditTodo = onEditTodo,
                     todayKey = todayKey,
                     childrenByParent = pendingRows.childrenByParent,
                     parentById = pendingRows.parentById,
+                    planById = planById,
                     expandedParentIds = expandedParentIds,
                     onToggleExpandParent = onToggleExpandParent,
                     onAddSubtask = onAddSubtask,
                     onQuickReschedule = onQuickReschedule,
+                    onOpenPlan = onOpenPlan,
                 )
             }
         }
@@ -533,11 +513,13 @@ private fun DayHorizonPage(
                     expanded = showDayDone,
                     todos = doneRows.topLevel,
                     categoryNameMap = categoryNameMap,
+                    planById = planById,
                     nowMillis = nowMillis,
                     todayKey = todayKey,
                     onToggleExpand = { showDayDone = !showDayDone },
                     onToggleTodo = onToggleTodo,
                     onEditTodo = onEditTodo,
+                    onOpenPlan = onOpenPlan,
                 )
             }
         }
@@ -545,313 +527,37 @@ private fun DayHorizonPage(
 }
 
 @Composable
-private fun WeekHorizonPage(
-    viewedWeek: String,
-    curWeekKey: String,
-    todayKey: String,
-    nowMillis: Long,
-    activeTodos: List<Todo>,
-    categoryNameMap: Map<String, String>,
-    expandedParentIds: Set<String>,
-    onShiftWeek: (Long) -> Unit,
-    onResetWeek: () -> Unit,
-    onToggleTodo: (String) -> Unit,
-    onEditTodo: (Todo) -> Unit,
-    onQuickReschedule: (Todo) -> Unit,
-    onBatchSetPlan: (Set<String>, PlanScope, String?, String) -> Unit,
-    onToggleExpandParent: (String) -> Unit,
-    onAddSubtask: (String, String) -> Unit,
-    onSwitchToMonth: () -> Unit,
-) {
-    val isCurrent = viewedWeek == curWeekKey
-    val header = remember(viewedWeek, todayKey) { PlannerEngine.formatWeekHeader(viewedWeek, todayKey) }
-    val rollovers = remember(activeTodos, viewedWeek, curWeekKey) {
-        if (viewedWeek == curWeekKey) PlannerEngine.pastWeekRollovers(activeTodos, curWeekKey) else emptyList()
-    }
-    val matched = remember(activeTodos, viewedWeek) {
-        activeTodos.filter { PlannerEngine.matchesWeekView(it, viewedWeek) }
-    }
-    val pendingRows = remember(activeTodos, matched) {
-        PlannerEngine.buildViewRows(activeTodos, matched.filter { !it.done })
-    }
-    val doneRows = remember(activeTodos, matched) {
-        PlannerEngine.buildViewRows(activeTodos, matched.filter { it.done })
-    }
-    var showWeekDone by remember(viewedWeek) { mutableStateOf(false) }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 2.dp, bottom = 116.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "week_nav") {
-            PeriodNavigatorBar(
-                title = header.title,
-                subtitle = header.subtitle,
-                showReset = !isCurrent,
-                resetLabel = "回本周",
-                onPrev = { onShiftWeek(-1) },
-                onNext = { onShiftWeek(1) },
-                onReset = onResetWeek,
-            )
-        }
-
-        val total = pendingRows.topLevel.size + doneRows.topLevel.size
-        if (total > 0) {
-            item(key = "week_progress") {
-                HorizonProgressCard(label = "${header.title}推进", done = doneRows.topLevel.size, total = total)
-            }
-        }
-
-        if (rollovers.isNotEmpty()) {
-            item(key = "week_rollover") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ZoneBulkHeader(
-                        title = "上周未完成",
-                        count = rollovers.size,
-                        dotColor = MaterialTheme.colorScheme.secondary,
-                        titleColor = MaterialTheme.colorScheme.secondary,
-                        primaryActionLabel = "全转本周",
-                        onPrimaryAction = {
-                            onBatchSetPlan(rollovers.map { it.id }.toSet(), PlanScope.WEEK, curWeekKey, "已转入本周")
-                        },
-                        secondaryActionLabel = "退回待办",
-                        onSecondaryAction = {
-                            onBatchSetPlan(rollovers.map { it.id }.toSet(), PlanScope.BACKLOG, null, "已退回待办池")
-                        },
-                    )
-                    TodoPaperSheet(
-                        todos = rollovers,
-                        categoryNameMap = categoryNameMap,
-                        nowMillis = nowMillis,
-                        showCategoryName = true,
-                        emptyTitle = "",
-                        emptySubtitle = "",
-                        emptyActionLabel = null,
-                        onEmptyAction = {},
-                        onToggleTodo = onToggleTodo,
-                        onEditTodo = onEditTodo,
-                        isRolloverZone = true,
-                        showPlanBadge = true,
-                        todayKey = todayKey,
-                        childrenByParent = pendingRows.childrenByParent,
-                        parentById = pendingRows.parentById,
-                        expandedParentIds = expandedParentIds,
-                        onToggleExpandParent = onToggleExpandParent,
-                        onAddSubtask = onAddSubtask,
-                        onQuickReschedule = onQuickReschedule,
-                    )
-                }
-            }
-        }
-
-        item(key = "week_main") {
-            TodoPaperSheet(
-                todos = pendingRows.topLevel,
-                categoryNameMap = categoryNameMap,
-                nowMillis = nowMillis,
-                showCategoryName = true,
-                emptyTitle = "${header.title}暂无待办",
-                emptySubtitle = "点右下角加号直接排入${header.title}，或去「本月」把目标拆解推进本周。",
-                emptyActionLabel = "去本月挑任务",
-                onEmptyAction = onSwitchToMonth,
-                onToggleTodo = onToggleTodo,
-                onEditTodo = onEditTodo,
-                showPlanBadge = true,
-                todayKey = todayKey,
-                childrenByParent = pendingRows.childrenByParent,
-                parentById = pendingRows.parentById,
-                expandedParentIds = expandedParentIds,
-                onToggleExpandParent = onToggleExpandParent,
-                onAddSubtask = onAddSubtask,
-                onQuickReschedule = onQuickReschedule,
-            )
-        }
-
-        if (doneRows.topLevel.isNotEmpty()) {
-            item(key = "week_done") {
-                CollapsibleDoneBlock(
-                    label = "${header.title}已完成  ${doneRows.topLevel.size}",
-                    expanded = showWeekDone,
-                    todos = doneRows.topLevel,
-                    categoryNameMap = categoryNameMap,
-                    nowMillis = nowMillis,
-                    todayKey = todayKey,
-                    onToggleExpand = { showWeekDone = !showWeekDone },
-                    onToggleTodo = onToggleTodo,
-                    onEditTodo = onEditTodo,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MonthHorizonPage(
-    viewedMonth: String,
-    curMonthKey: String,
-    todayKey: String,
-    nowMillis: Long,
-    activeTodos: List<Todo>,
-    categoryNameMap: Map<String, String>,
-    expandedParentIds: Set<String>,
-    onShiftMonth: (Long) -> Unit,
-    onResetMonth: () -> Unit,
-    onToggleTodo: (String) -> Unit,
-    onEditTodo: (Todo) -> Unit,
-    onQuickReschedule: (Todo) -> Unit,
-    onBatchSetPlan: (Set<String>, PlanScope, String?, String) -> Unit,
-    onToggleExpandParent: (String) -> Unit,
-    onAddSubtask: (String, String) -> Unit,
-    onSwitchToBacklog: () -> Unit,
-) {
-    val isCurrent = viewedMonth == curMonthKey
-    val header = remember(viewedMonth, todayKey) { PlannerEngine.formatMonthHeader(viewedMonth, todayKey) }
-    val rollovers = remember(activeTodos, viewedMonth, curMonthKey) {
-        if (viewedMonth == curMonthKey) PlannerEngine.pastMonthRollovers(activeTodos, curMonthKey) else emptyList()
-    }
-    val matched = remember(activeTodos, viewedMonth) {
-        activeTodos.filter { PlannerEngine.matchesMonthView(it, viewedMonth) }
-    }
-    val pendingRows = remember(activeTodos, matched) {
-        PlannerEngine.buildViewRows(activeTodos, matched.filter { !it.done })
-    }
-    val doneRows = remember(activeTodos, matched) {
-        PlannerEngine.buildViewRows(activeTodos, matched.filter { it.done })
-    }
-    var showMonthDone by remember(viewedMonth) { mutableStateOf(false) }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 2.dp, bottom = 116.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "month_nav") {
-            PeriodNavigatorBar(
-                title = header.title,
-                subtitle = header.subtitle,
-                showReset = !isCurrent,
-                resetLabel = "回本月",
-                onPrev = { onShiftMonth(-1) },
-                onNext = { onShiftMonth(1) },
-                onReset = onResetMonth,
-            )
-        }
-
-        val total = pendingRows.topLevel.size + doneRows.topLevel.size
-        if (total > 0) {
-            item(key = "month_progress") {
-                HorizonProgressCard(label = "${header.title}推进", done = doneRows.topLevel.size, total = total)
-            }
-        }
-
-        if (rollovers.isNotEmpty()) {
-            item(key = "month_rollover") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ZoneBulkHeader(
-                        title = "上月未完成",
-                        count = rollovers.size,
-                        dotColor = MaterialTheme.colorScheme.secondary,
-                        titleColor = MaterialTheme.colorScheme.secondary,
-                        primaryActionLabel = "全转本月",
-                        onPrimaryAction = {
-                            onBatchSetPlan(rollovers.map { it.id }.toSet(), PlanScope.MONTH, curMonthKey, "已转入本月")
-                        },
-                        secondaryActionLabel = "退回待办",
-                        onSecondaryAction = {
-                            onBatchSetPlan(rollovers.map { it.id }.toSet(), PlanScope.BACKLOG, null, "已退回待办池")
-                        },
-                    )
-                    TodoPaperSheet(
-                        todos = rollovers,
-                        categoryNameMap = categoryNameMap,
-                        nowMillis = nowMillis,
-                        showCategoryName = true,
-                        emptyTitle = "",
-                        emptySubtitle = "",
-                        emptyActionLabel = null,
-                        onEmptyAction = {},
-                        onToggleTodo = onToggleTodo,
-                        onEditTodo = onEditTodo,
-                        isRolloverZone = true,
-                        showPlanBadge = true,
-                        todayKey = todayKey,
-                        childrenByParent = pendingRows.childrenByParent,
-                        parentById = pendingRows.parentById,
-                        expandedParentIds = expandedParentIds,
-                        onToggleExpandParent = onToggleExpandParent,
-                        onAddSubtask = onAddSubtask,
-                        onQuickReschedule = onQuickReschedule,
-                    )
-                }
-            }
-        }
-
-        item(key = "month_main") {
-            TodoPaperSheet(
-                todos = pendingRows.topLevel,
-                categoryNameMap = categoryNameMap,
-                nowMillis = nowMillis,
-                showCategoryName = true,
-                emptyTitle = "${header.title}暂无规划",
-                emptySubtitle = "记录本月重要事项，点进详情或展开即可拆分子任务并分配到每周/每天。",
-                emptyActionLabel = "去待办池看看",
-                onEmptyAction = onSwitchToBacklog,
-                onToggleTodo = onToggleTodo,
-                onEditTodo = onEditTodo,
-                showPlanBadge = true,
-                todayKey = todayKey,
-                childrenByParent = pendingRows.childrenByParent,
-                parentById = pendingRows.parentById,
-                expandedParentIds = expandedParentIds,
-                onToggleExpandParent = onToggleExpandParent,
-                onAddSubtask = onAddSubtask,
-                onQuickReschedule = onQuickReschedule,
-            )
-        }
-
-        if (doneRows.topLevel.isNotEmpty()) {
-            item(key = "month_done") {
-                CollapsibleDoneBlock(
-                    label = "${header.title}已完成  ${doneRows.topLevel.size}",
-                    expanded = showMonthDone,
-                    todos = doneRows.topLevel,
-                    categoryNameMap = categoryNameMap,
-                    nowMillis = nowMillis,
-                    todayKey = todayKey,
-                    onToggleExpand = { showMonthDone = !showMonthDone },
-                    onToggleTodo = onToggleTodo,
-                    onEditTodo = onEditTodo,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BacklogHorizonPage(
+private fun AllTodosPage(
     activeTodos: List<Todo>,
     activeCategories: List<Category>,
     categoryNameMap: Map<String, String>,
-    backlogOnlyMode: Boolean,
+    planById: Map<String, Plan>,
+    allFilter: AllTodoFilter,
     selectedCategoryFilter: String?,
     showDone: Boolean,
     nowMillis: Long,
     todayKey: String,
     expandedParentIds: Set<String>,
-    onToggleBacklogMode: (Boolean) -> Unit,
+    onSelectAllFilter: (AllTodoFilter) -> Unit,
     onSelectCategoryFilter: (String?) -> Unit,
     onOpenNewCategory: () -> Unit,
     onToggleTodo: (String) -> Unit,
     onEditTodo: (Todo) -> Unit,
     onQuickReschedule: (Todo) -> Unit,
+    onOpenPlan: (String) -> Unit,
     onToggleExpandParent: (String) -> Unit,
     onAddSubtask: (String, String) -> Unit,
     onToggleShowDone: () -> Unit,
 ) {
-    val filtered = remember(activeTodos, backlogOnlyMode, selectedCategoryFilter) {
+    val filtered = remember(activeTodos, allFilter, selectedCategoryFilter, planById) {
         activeTodos.filter { t ->
-            if (backlogOnlyMode && t.planScope != PlanScope.BACKLOG) return@filter false
+            val matchesScopeFilter = when (allFilter) {
+                AllTodoFilter.ALL -> true
+                AllTodoFilter.UNSCHEDULED -> t.reminder == null && (t.planScope == PlanScope.BACKLOG || (t.planScope == null && t.planTarget == null))
+                AllTodoFilter.SCHEDULED -> t.reminder != null || (t.planScope == PlanScope.DAY && !t.planTarget.isNullOrBlank())
+                AllTodoFilter.FROM_PLAN -> t.planId != null && t.planId in planById
+            }
+            if (!matchesScopeFilter) return@filter false
             when (selectedCategoryFilter) {
                 null -> true
                 "__inbox__" -> t.categoryId == null
@@ -871,12 +577,19 @@ private fun BacklogHorizonPage(
         contentPadding = PaddingValues(top = 4.dp, bottom = 116.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Backlog vs All switch + Categories
-        item(key = "backlog_filters") {
+        item(key = "all_filters") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CategoryPill(label = "未排期", selected = backlogOnlyMode, onClick = { onToggleBacklogMode(true) })
-                    CategoryPill(label = "全部待办", selected = !backlogOnlyMode, onClick = { onToggleBacklogMode(false) })
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(AllTodoFilter.entries, key = { it.name }) { filter ->
+                        CategoryPill(
+                            label = filter.label,
+                            selected = allFilter == filter,
+                            onClick = { onSelectAllFilter(filter) },
+                        )
+                    }
                 }
 
                 LazyRow(
@@ -909,41 +622,50 @@ private fun BacklogHorizonPage(
             }
         }
 
-        item(key = "backlog_sheet") {
+        item(key = "all_sheet") {
             TodoPaperSheet(
                 todos = pendingRows.topLevel,
                 categoryNameMap = categoryNameMap,
                 nowMillis = nowMillis,
                 showCategoryName = selectedCategoryFilter == null,
-                emptyTitle = if (backlogOnlyMode) "待办池为空" else "暂无未完成待办",
-                emptySubtitle = "随手记下以后要做的事，不会污染今日，随时点右侧日历图标排进本周/本月/今日。",
+                emptyTitle = when (allFilter) {
+                    AllTodoFilter.FROM_PLAN -> "暂无关联规划的待办"
+                    AllTodoFilter.UNSCHEDULED -> "暂无未排期事项"
+                    AllTodoFilter.SCHEDULED -> "暂无已排期事项"
+                    AllTodoFilter.ALL -> "暂无未完成待办"
+                },
+                emptySubtitle = "随手记下要做的事；未定日期不会催办，随时点右侧日历图标安排到今天或某一天。",
                 emptyActionLabel = null,
                 onEmptyAction = {},
                 onToggleTodo = onToggleTodo,
                 onEditTodo = onEditTodo,
-                showPlanBadge = !backlogOnlyMode,
+                showPlanBadge = true,
                 todayKey = todayKey,
                 childrenByParent = pendingRows.childrenByParent,
                 parentById = pendingRows.parentById,
+                planById = planById,
                 expandedParentIds = expandedParentIds,
                 onToggleExpandParent = onToggleExpandParent,
                 onAddSubtask = onAddSubtask,
                 onQuickReschedule = onQuickReschedule,
+                onOpenPlan = onOpenPlan,
             )
         }
 
         if (done.isNotEmpty()) {
-            item(key = "backlog_done") {
+            item(key = "all_done") {
                 CollapsibleDoneBlock(
                     label = "已完成  ${done.size}",
                     expanded = showDone,
                     todos = done.take(60),
                     categoryNameMap = categoryNameMap,
+                    planById = planById,
                     nowMillis = nowMillis,
                     todayKey = todayKey,
                     onToggleExpand = onToggleShowDone,
                     onToggleTodo = onToggleTodo,
                     onEditTodo = onEditTodo,
+                    onOpenPlan = onOpenPlan,
                 )
             }
         }
@@ -1019,11 +741,13 @@ private fun CollapsibleDoneBlock(
     expanded: Boolean,
     todos: List<Todo>,
     categoryNameMap: Map<String, String>,
+    planById: Map<String, Plan>,
     nowMillis: Long,
     todayKey: String,
     onToggleExpand: () -> Unit,
     onToggleTodo: (String) -> Unit,
     onEditTodo: (Todo) -> Unit,
+    onOpenPlan: (String) -> Unit,
 ) {
     Column(
         modifier = Modifier.animateContentSize(animationSpec = TodoMotion.SpringSizeSmooth),
@@ -1064,6 +788,8 @@ private fun CollapsibleDoneBlock(
                 onEditTodo = onEditTodo,
                 dimSurface = true,
                 todayKey = todayKey,
+                planById = planById,
+                onOpenPlan = onOpenPlan,
             )
         }
     }

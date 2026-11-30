@@ -92,7 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.model.Category
+import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanScope
+import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.model.Reminder
 import com.self.phonetodo.model.Repeat
 import com.self.phonetodo.model.RepeatKind
@@ -119,7 +121,9 @@ import java.time.Instant
 fun TodoEditorSheet(
     editingTodo: Todo?,
     categories: List<Category>,
+    plans: List<Plan> = emptyList(),
     defaultCategoryId: String?,
+    defaultPlanId: String? = null,
     defaultTimeZone: String,
     defaultPlanScope: PlanScope = PlanScope.DAY,
     defaultPlanTarget: String? = PlannerEngine.todayDayKey(),
@@ -138,6 +142,7 @@ fun TodoEditorSheet(
         pinned: Boolean,
         planScope: PlanScope,
         planTarget: String?,
+        planId: String?,
         autoSaved: Boolean,
     ) -> Unit,
     onDelete: (() -> Unit)? = null,
@@ -163,16 +168,28 @@ fun TodoEditorSheet(
 
     val initialText = remember(editingTodo) { editingTodo?.text.orEmpty() }
     val initialCatId = remember(editingTodo, defaultCategoryId) { editingTodo?.categoryId ?: defaultCategoryId }
+    val initialPlanId = remember(editingTodo, defaultPlanId) { editingTodo?.planId ?: defaultPlanId }
     val initialPlanScope = remember(editingTodo, defaultPlanScope) {
-        editingTodo?.planScope ?: if (editingTodo != null) PlanScope.DAY else defaultPlanScope
+        when (editingTodo?.planScope) {
+            PlanScope.DAY -> PlanScope.DAY
+            PlanScope.BACKLOG, PlanScope.WEEK, PlanScope.MONTH -> PlanScope.BACKLOG
+            null -> if (editingTodo != null) {
+                if (editingTodo.reminder != null) PlanScope.DAY else PlanScope.BACKLOG
+            } else {
+                if (defaultPlanScope == PlanScope.DAY) PlanScope.DAY else PlanScope.BACKLOG
+            }
+        }
     }
-    val initialPlanTarget = remember(editingTodo, defaultPlanScope, defaultPlanTarget, todayKey) {
-        editingTodo?.planTarget ?: if (editingTodo != null) {
-            editingTodo.reminder?.let { rem ->
-                PlannerEngine.localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))
-            } ?: PlannerEngine.planTargetForScope(initialPlanScope, todayKey)
+    val initialPlanTarget = remember(editingTodo, initialPlanScope, defaultPlanTarget, todayKey) {
+        if (initialPlanScope != PlanScope.DAY) {
+            null
         } else {
-            defaultPlanTarget ?: PlannerEngine.planTargetForScope(defaultPlanScope, todayKey)
+            editingTodo?.planTarget?.takeIf { editingTodo.planScope == PlanScope.DAY && it.isNotBlank() }
+                ?: editingTodo?.reminder?.let { rem ->
+                    PlannerEngine.localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))
+                }
+                ?: defaultPlanTarget
+                ?: todayKey
         }
     }
     val initialReminderEnabled = remember(editingTodo, defaultReminderOn) {
@@ -209,6 +226,7 @@ fun TodoEditorSheet(
     val textScrollState = rememberScrollState()
     val text = textFieldState.text.toString()
     var categoryId by remember(editingTodo, defaultCategoryId) { mutableStateOf(initialCatId) }
+    var linkedPlanId by remember(editingTodo, defaultPlanId) { mutableStateOf(initialPlanId) }
     var planScope by remember(editingTodo, defaultPlanScope) { mutableStateOf(initialPlanScope) }
     var planTarget by remember(editingTodo, defaultPlanTarget) { mutableStateOf(initialPlanTarget) }
     var newSubtaskDraft by remember(editingTodo?.id) { mutableStateOf("") }
@@ -235,6 +253,7 @@ fun TodoEditorSheet(
 
     val hasChanges = text.trim() != initialText.trim() ||
         categoryId != initialCatId ||
+        linkedPlanId != initialPlanId ||
         planScope != initialPlanScope ||
         planTarget != initialPlanTarget ||
         reminderFieldsChanged ||
@@ -295,7 +314,7 @@ fun TodoEditorSheet(
         val finalRem = if (shouldAutoSave) buildFinalReminder() else null
         closeWithAnimation {
             if (shouldAutoSave) {
-                onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, true)
+                onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, linkedPlanId, true)
             } else {
                 onDismiss()
             }
@@ -513,7 +532,8 @@ fun TodoEditorSheet(
                         ),
                     )
 
-                    // Planning Horizon & Ahead-Target Card
+                    // Execution Date Card (Decoupled from personal Plans: either unscheduled or a specific day)
+                    val tomorrowKey = remember(todayKey) { PlannerEngine.shiftDayKey(todayKey, 1) }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
@@ -525,7 +545,7 @@ fun TodoEditorSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "规划周期",
+                                text = "执行日期",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -533,41 +553,49 @@ fun TodoEditorSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                listOf(
-                                    PlanScope.BACKLOG to "待办池",
-                                    PlanScope.DAY to "日规划",
-                                    PlanScope.WEEK to "周规划",
-                                    PlanScope.MONTH to "月规划",
-                                ).forEach { (sc, label) ->
-                                    FilterChip(
-                                        selected = planScope == sc,
-                                        onClick = {
-                                            hideKeyboard()
-                                            planScope = sc
-                                            planTarget = PlannerEngine.planTargetForScope(sc, todayKey)
-                                        },
-                                        label = { Text(label) },
-                                    )
-                                }
+                                FilterChip(
+                                    selected = planScope == PlanScope.BACKLOG,
+                                    onClick = {
+                                        hideKeyboard()
+                                        planScope = PlanScope.BACKLOG
+                                        planTarget = null
+                                    },
+                                    label = { Text("不限日期") },
+                                )
+                                FilterChip(
+                                    selected = planScope == PlanScope.DAY && planTarget == todayKey,
+                                    onClick = {
+                                        hideKeyboard()
+                                        planScope = PlanScope.DAY
+                                        planTarget = todayKey
+                                    },
+                                    label = { Text("今天") },
+                                )
+                                FilterChip(
+                                    selected = planScope == PlanScope.DAY && planTarget == tomorrowKey,
+                                    onClick = {
+                                        hideKeyboard()
+                                        planScope = PlanScope.DAY
+                                        planTarget = tomorrowKey
+                                    },
+                                    label = { Text("明天") },
+                                )
+                                FilterChip(
+                                    selected = planScope == PlanScope.DAY && planTarget != todayKey && planTarget != tomorrowKey,
+                                    onClick = {
+                                        hideKeyboard()
+                                        planScope = PlanScope.DAY
+                                        if (planTarget.isNullOrBlank() || planTarget == todayKey || planTarget == tomorrowKey) {
+                                            planTarget = PlannerEngine.shiftDayKey(todayKey, 2)
+                                        }
+                                    },
+                                    label = { Text("指定日期") },
+                                )
                             }
 
-                            if (planScope != PlanScope.BACKLOG) {
-                                val targetStr = planTarget ?: PlannerEngine.planTargetForScope(planScope, todayKey).orEmpty()
-                                val targetLabel = when (planScope) {
-                                    PlanScope.DAY -> {
-                                        val h = PlannerEngine.formatDayHeader(targetStr, todayKey)
-                                        "${h.title} · ${h.subtitle}"
-                                    }
-                                    PlanScope.WEEK -> {
-                                        val h = PlannerEngine.formatWeekHeader(targetStr, todayKey)
-                                        "${h.title} · ${h.subtitle}"
-                                    }
-                                    PlanScope.MONTH -> {
-                                        val h = PlannerEngine.formatMonthHeader(targetStr, todayKey)
-                                        "${h.title} · ${h.subtitle}"
-                                    }
-                                    PlanScope.BACKLOG -> ""
-                                }
+                            if (planScope == PlanScope.DAY) {
+                                val targetStr = planTarget ?: todayKey
+                                val h = PlannerEngine.formatDayHeader(targetStr, todayKey)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -575,19 +603,14 @@ fun TodoEditorSheet(
                                     IconButton(
                                         onClick = {
                                             hideKeyboard()
-                                            planTarget = when (planScope) {
-                                                PlanScope.DAY -> PlannerEngine.shiftDayKey(targetStr, -1)
-                                                PlanScope.WEEK -> PlannerEngine.shiftWeekKey(targetStr, -1)
-                                                PlanScope.MONTH -> PlannerEngine.shiftMonthKey(targetStr, -1)
-                                                PlanScope.BACKLOG -> null
-                                            }
+                                            planTarget = PlannerEngine.shiftDayKey(targetStr, -1)
                                         },
                                         modifier = Modifier.size(30.dp),
                                     ) {
-                                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "上一周期", modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "前一天", modifier = Modifier.size(18.dp))
                                     }
                                     Text(
-                                        text = targetLabel,
+                                        text = "${h.title} · ${h.subtitle}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         textAlign = TextAlign.Center,
@@ -596,16 +619,75 @@ fun TodoEditorSheet(
                                     IconButton(
                                         onClick = {
                                             hideKeyboard()
-                                            planTarget = when (planScope) {
-                                                PlanScope.DAY -> PlannerEngine.shiftDayKey(targetStr, 1)
-                                                PlanScope.WEEK -> PlannerEngine.shiftWeekKey(targetStr, 1)
-                                                PlanScope.MONTH -> PlannerEngine.shiftMonthKey(targetStr, 1)
-                                                PlanScope.BACKLOG -> null
-                                            }
+                                            planTarget = PlannerEngine.shiftDayKey(targetStr, 1)
                                         },
                                         modifier = Modifier.size(30.dp),
                                     ) {
-                                        Icon(Icons.Rounded.ChevronRight, contentDescription = "下一周期", modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.ChevronRight, contentDescription = "后一天", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Optional Linked Personal Plan Card (only shown when user has created Plans)
+                    val selectablePlans = remember(plans, linkedPlanId) {
+                        plans.filter {
+                            it.status == PlanStatus.ACTIVE || it.status == PlanStatus.IDEA || it.id == linkedPlanId
+                        }
+                    }
+                    if (selectablePlans.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "关联规划（选填）",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = linkedPlanId == null,
+                                        onClick = {
+                                            hideKeyboard()
+                                            linkedPlanId = null
+                                        },
+                                        label = { Text("独立待办") },
+                                    )
+                                    selectablePlans.forEach { plan ->
+                                        val pAccent = habitAccentColor(plan.color, MaterialTheme.colorScheme.primary)
+                                        FilterChip(
+                                            selected = linkedPlanId == plan.id,
+                                            onClick = {
+                                                hideKeyboard()
+                                                linkedPlanId = plan.id
+                                            },
+                                            leadingIcon = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(pAccent),
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = plan.title,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -685,7 +767,7 @@ fun TodoEditorSheet(
                                                     .clip(RoundedCornerShape(999.dp))
                                                     .clickable {
                                                         if (isToday) {
-                                                            onSetSubtaskPlan(sub.id, PlanScope.WEEK, PlannerEngine.weekKeyOfDay(todayKey))
+                                                            onSetSubtaskPlan(sub.id, PlanScope.BACKLOG, null)
                                                         } else {
                                                             onSetSubtaskPlan(sub.id, PlanScope.DAY, todayKey)
                                                         }
@@ -976,7 +1058,7 @@ fun TodoEditorSheet(
                                 val trimmed = text.trim()
                                 val finalRem = buildFinalReminder()
                                 closeWithAnimation {
-                                    onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, false)
+                                    onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, linkedPlanId, false)
                                 }
                             },
                             enabled = text.isNotBlank() && !isClosing,

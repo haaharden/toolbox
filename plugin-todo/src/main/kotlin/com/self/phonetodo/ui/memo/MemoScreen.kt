@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import com.self.phonetodo.domain.MemoTidyStatus
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.model.Memo
+import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
 
@@ -56,6 +58,7 @@ import com.self.phonetodo.ui.components.TodoMotion
 fun MemoScreen(
     activeMemos: List<Memo>,
     archivedMemos: List<Memo>,
+    activePlans: List<Plan> = emptyList(),
     tidyStatus: MemoTidyStatus,
     nowMillis: Long,
     onAddMemo: (String) -> Unit,
@@ -64,6 +67,8 @@ fun MemoScreen(
     onUnarchiveMemo: (String) -> Unit,
     onArchiveAll: () -> Unit,
     onConvertToTodo: (Memo) -> Unit,
+    onConvertToNewPlan: (Memo) -> Unit = {},
+    onAppendToPlanNote: (Memo, String) -> Unit = { _, _ -> },
     onDeleteMemo: (Memo) -> Unit,
     onClearArchived: () -> Unit,
     onSnoozeToday: () -> Unit,
@@ -75,6 +80,7 @@ fun MemoScreen(
     var showArchived by remember { mutableStateOf(false) }
     var editingMemo by remember { mutableStateOf<Memo?>(null) }
     var editingText by remember { mutableStateOf("") }
+    var promotingMemo by remember { mutableStateOf<Memo?>(null) }
     var confirmArchiveAll by remember { mutableStateOf(false) }
     var confirmClearArchived by remember { mutableStateOf(false) }
 
@@ -246,6 +252,15 @@ fun MemoScreen(
                             TodoHaptics.confirm(view)
                             onConvertToTodo(memo)
                         },
+                        onConvertToPlan = {
+                            TodoHaptics.tick(view)
+                            val openPlans = activePlans.filter { it.status == PlanStatus.ACTIVE || it.status == PlanStatus.IDEA }
+                            if (openPlans.isEmpty()) {
+                                onConvertToNewPlan(memo)
+                            } else {
+                                promotingMemo = memo
+                            }
+                        },
                         onRestore = {},
                         onDelete = {
                             TodoHaptics.tick(view)
@@ -305,6 +320,7 @@ fun MemoScreen(
                                         onEdit = {},
                                         onArchive = {},
                                         onConvertToTodo = {},
+                                        onConvertToPlan = {},
                                         onRestore = {
                                             TodoHaptics.tick(view)
                                             onUnarchiveMemo(m.id)
@@ -398,6 +414,70 @@ fun MemoScreen(
             },
         )
     }
+
+    val promoTarget = promotingMemo
+    if (promoTarget != null) {
+        val selectablePlans = activePlans.filter { it.status == PlanStatus.ACTIVE || it.status == PlanStatus.IDEA }
+        AlertDialog(
+            onDismissRequest = { promotingMemo = null },
+            title = { Text("转为规划") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                TodoHaptics.confirm(view)
+                                onConvertToNewPlan(promoTarget)
+                                promotingMemo = null
+                            },
+                    ) {
+                        Text(
+                            text = "+ 升格为一条新规划",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                    if (selectablePlans.isNotEmpty()) {
+                        Text(
+                            text = "或追加到已有规划的思路笔记：",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        selectablePlans.take(8).forEach { plan ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        TodoHaptics.confirm(view)
+                                        onAppendToPlanNote(promoTarget, plan.id)
+                                        promotingMemo = null
+                                    },
+                            ) {
+                                Text(
+                                    text = plan.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { promotingMemo = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -408,6 +488,7 @@ private fun MemoCard(
     onEdit: () -> Unit,
     onArchive: () -> Unit,
     onConvertToTodo: () -> Unit,
+    onConvertToPlan: () -> Unit,
     onRestore: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -453,6 +534,7 @@ private fun MemoCard(
                 if (!archived) {
                     ActionChip(label = "收纳", primary = true, onClick = onArchive)
                     ActionChip(label = "转待办", primary = false, onClick = onConvertToTodo)
+                    ActionChip(label = "转规划", primary = false, onClick = onConvertToPlan)
                     ActionChip(label = "删除", primary = false, danger = true, onClick = onDelete)
                 } else {
                     ActionChip(label = "恢复", primary = false, onClick = onRestore)

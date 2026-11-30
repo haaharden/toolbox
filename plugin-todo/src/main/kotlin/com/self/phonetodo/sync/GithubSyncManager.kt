@@ -63,12 +63,8 @@ class GithubSyncManager(
             return cleaned.takeIf { REPO_REGEX.matches(it) }
         }
 
-        fun isSemanticallyEqual(a: TodoData, b: TodoData): Boolean {
-            if (a.todos != b.todos) return false
-            val catsA = a.categories.map { it.copy(collapsed = false) }
-            val catsB = b.categories.map { it.copy(collapsed = false) }
-            return catsA == catsB
-        }
+        fun isSemanticallyEqual(a: TodoData, b: TodoData): Boolean =
+            SyncMerger.isSemanticallyEqual(a, b)
 
         /** Parses GitHub `/repos/{owner}/{repo}` JSON body and returns whether `"private"` is true. */
         fun parseRepoIsPrivate(responseBody: String): Boolean? = runCatching {

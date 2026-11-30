@@ -6,9 +6,14 @@ import com.self.phonetodo.model.DATA_VERSION
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.HabitFrequencyKind
 import com.self.phonetodo.model.Memo
+import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.PlanHorizonType
+import com.self.phonetodo.model.PlanMilestone
 import com.self.phonetodo.model.PlanScope
+import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.model.Reminder
 import com.self.phonetodo.model.RepeatKind
+import com.self.phonetodo.model.StageFocus
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
 import com.self.phonetodo.domain.PlannerEngine
@@ -30,6 +35,8 @@ data class TodoToggleResult(
     val advancedNextAt: Long? = null,
     /** Non-null when completing the last subtask auto-completed its parent task. */
     val autoCompletedParentTitle: String? = null,
+    /** Non-null when completing this todo finished all pending linked todos of an ACTIVE personal Plan. */
+    val allLinkedTodosDonePlan: Plan? = null,
 )
 
 class TodoRepository internal constructor(private val dataDir: File) {
@@ -193,6 +200,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         planScope: PlanScope? = null,
         planTarget: String? = null,
         parentId: String? = null,
+        planId: String? = null,
     ): Todo? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
@@ -222,6 +230,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 parentId = resolvedParentId,
                 planScope = planScope,
                 planTarget = if (planScope == PlanScope.BACKLOG) null else planTarget,
+                planId = planId?.takeIf { it.isNotBlank() },
             )
             created = todo
             val nextTodos = if (resolvedParentId != null) {
@@ -261,6 +270,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             planScope = scope,
             planTarget = target,
             parentId = root.id,
+            planId = root.planId,
         )
     }
 
@@ -432,12 +442,28 @@ class TodoRepository internal constructor(private val dataDir: File) {
             }
 
             val nextData = current.copy(version = DATA_VERSION, todos = updatedTodos)
+            val completedPlan = if (!isRecurringAdvance && !target.done && target.planId != null) {
+                val plan = current.activePlans().firstOrNull {
+                    it.id == target.planId && it.status == PlanStatus.ACTIVE
+                }
+                if (plan != null) {
+                    val linkedTop = updatedTodos.filter {
+                        it.deletedAt == null && it.parentId == null && it.planId == plan.id
+                    }
+                    if (linkedTop.isNotEmpty() && linkedTop.all { it.done }) plan else null
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
             writeAtomic(nextData)
             _data.value = nextData
             result = TodoToggleResult(
                 previous = target,
                 advancedNextAt = advancedNext,
                 autoCompletedParentTitle = autoCompletedParentTitle,
+                allLinkedTodosDonePlan = completedPlan,
             )
             nextData
         }
@@ -924,6 +950,336 @@ class TodoRepository internal constructor(private val dataDir: File) {
     }
 
     fun pendingCount(): Int = _data.value.activeTodos().count { !it.done }
+
+    // -------------------------------------------------------------------------
+    // Decoupled Personal Plans (v6): CRUD, milestones, linkage, stage focus & migration
+    // -------------------------------------------------------------------------
+
+    fun addPlan(
+        title: String,
+        note: String = "",
+        status: PlanStatus = PlanStatus.ACTIVE,
+        horizonType: PlanHorizonType = PlanHorizonType.OPEN,
+        periodKey: String? = null,
+        color: String = "pine",
+        pinned: Boolean = false,
+        milestones: List<PlanMilestone> = emptyList(),
+    ): Plan? {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        val plan = Plan(
+            id = "pl_${UUID.randomUUID()}",
+            title = trimmed,
+            note = note.trim(),
+            status = status,
+            horizonType = horizonType,
+            periodKey = if (horizonType == PlanHorizonType.OPEN) null else periodKey?.takeIf { it.isNotBlank() },
+            color = color.ifBlank { "pine" },
+            pinned = pinned,
+            manualProgress = null,
+            milestones = milestones,
+            createdAt = now,
+            updatedAt = now,
+            deletedAt = null,
+        )
+        updateData { current ->
+            current.copy(plans = listOf(plan) + current.plans)
+        }
+        return plan
+    }
+
+    fun updatePlan(plan: Plan) {
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(
+                plans = current.plans.map { existing ->
+                    if (existing.id == plan.id) {
+                        plan.copy(
+                            title = plan.title.trim().ifEmpty { existing.title },
+                            note = plan.note.trim(),
+                            periodKey = if (plan.horizonType == PlanHorizonType.OPEN) null else plan.periodKey?.takeIf { it.isNotBlank() },
+                            color = plan.color.ifBlank { "pine" },
+                            manualProgress = plan.manualProgress?.coerceIn(0, 100),
+                            updatedAt = now,
+                        )
+                    } else {
+                        existing
+                    }
+                },
+            )
+        }
+    }
+
+    fun setPlanStatus(planId: String, status: PlanStatus) {
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(
+                plans = current.plans.map { p ->
+                    if (p.id == planId && p.deletedAt == null) p.copy(status = status, updatedAt = now) else p
+                },
+            )
+        }
+    }
+
+    fun setPlanNote(planId: String, note: String) {
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(
+                plans = current.plans.map { p ->
+                    if (p.id == planId && p.deletedAt == null) p.copy(note = note.trim(), updatedAt = now) else p
+                },
+            )
+        }
+    }
+
+    fun setPlanManualProgress(planId: String, progress: Int) {
+        val clamped = progress.coerceIn(0, 100)
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(
+                plans = current.plans.map { p ->
+                    if (p.id == planId && p.deletedAt == null) p.copy(manualProgress = clamped, updatedAt = now) else p
+                },
+            )
+        }
+    }
+
+    fun addPlanMilestone(planId: String, title: String): PlanMilestone? {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return null
+        val ms = PlanMilestone(id = "ms_${UUID.randomUUID()}", title = trimmed, done = false)
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(
+                plans = current.plans.map { p ->
+                    if (p.id == planId && p.deletedAt == null) {
+                        p.copy(milestones = p.milestones + ms, updatedAt = now)
+                    } else {
+                        p
+                    }
+                },
+            )
+        }
+        return ms
+    }
+
+    fun togglePlanMilestone(planId: String, milestoneId: String) {
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(
+                plans = current.plans.map { p ->
+                    if (p.id == planId && p.deletedAt == null) {
+                        p.copy(
+                            milestones = p.milestones.map { m ->
+                                if (m.id == milestoneId) m.copy(done = !m.done) else m
+                            },
+                            updatedAt = now,
+                        )
+                    } else {
+                        p
+                    }
+                },
+            )
+        }
+    }
+
+    fun deletePlanMilestone(planId: String, milestoneId: String) {
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(
+                plans = current.plans.map { p ->
+                    if (p.id == planId && p.deletedAt == null) {
+                        p.copy(
+                            milestones = p.milestones.filterNot { it.id == milestoneId },
+                            updatedAt = now,
+                        )
+                    } else {
+                        p
+                    }
+                },
+            )
+        }
+    }
+
+    fun deletePlan(planId: String): Plan? {
+        var previous: Plan? = null
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            val target = current.activePlans().firstOrNull { it.id == planId } ?: return@updateData current
+            previous = target
+            current.copy(
+                plans = current.plans.map { p ->
+                    if (p.id == planId) p.copy(deletedAt = now, updatedAt = now) else p
+                },
+            )
+        }
+        return previous
+    }
+
+    fun restorePlan(snapshot: Plan) {
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            val exists = current.plans.any { it.id == snapshot.id }
+            val restored = snapshot.copy(deletedAt = null, updatedAt = now)
+            current.copy(
+                plans = if (exists) {
+                    current.plans.map { if (it.id == snapshot.id) restored else it }
+                } else {
+                    listOf(restored) + current.plans
+                },
+            )
+        }
+    }
+
+    fun linkTodoToPlan(todoId: String, planId: String?) {
+        val now = System.currentTimeMillis()
+        val resolved = planId?.takeIf { it.isNotBlank() }
+        updateData { current ->
+            current.copy(
+                todos = current.todos.map { t ->
+                    if (t.deletedAt == null && (t.id == todoId || t.parentId == todoId)) {
+                        t.copy(planId = resolved, updatedAt = now)
+                    } else {
+                        t
+                    }
+                },
+            )
+        }
+    }
+
+    fun batchLinkTodosToPlan(todoIds: Set<String>, planId: String?): Int {
+        if (todoIds.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val resolved = planId?.takeIf { it.isNotBlank() }
+        var count = 0
+        updateData { current ->
+            current.copy(
+                todos = current.todos.map { t ->
+                    if (t.deletedAt == null && (t.id in todoIds || t.parentId in todoIds)) {
+                        if (t.id in todoIds) count++
+                        t.copy(planId = resolved, updatedAt = now)
+                    } else {
+                        t
+                    }
+                },
+            )
+        }
+        return count
+    }
+
+    fun linkHabitToPlan(habitId: String, planId: String?) {
+        val now = System.currentTimeMillis()
+        val resolved = planId?.takeIf { it.isNotBlank() }
+        updateData { current ->
+            current.copy(
+                habits = current.habits.map { h ->
+                    if (h.deletedAt == null && h.id == habitId) {
+                        h.copy(planId = resolved, updatedAt = now)
+                    } else {
+                        h
+                    }
+                },
+            )
+        }
+    }
+
+    fun updateStageFocus(text: String) {
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(stageFocus = StageFocus(text = text.trim(), updatedAt = now))
+        }
+    }
+
+    /** Promotes a memo into a new personal Plan and archives the memo. */
+    fun convertMemoToPlan(memoId: String): Plan? {
+        val memo = _data.value.memos.firstOrNull { it.id == memoId && it.deletedAt == null } ?: return null
+        val lines = memo.content.trim().lines().filter { it.isNotBlank() }
+        val title = lines.firstOrNull()?.take(40) ?: memo.content.trim().take(40)
+        val note = if (lines.size > 1) lines.drop(1).joinToString("\n") else ""
+        val created = addPlan(title = title, note = note, status = PlanStatus.ACTIVE)
+        if (created != null && !memo.archived) {
+            archiveMemo(memoId)
+        }
+        return created
+    }
+
+    /** Appends a memo's content into an existing Plan's note and archives the memo. */
+    fun appendMemoToPlanNote(memoId: String, planId: String): Boolean {
+        val data = _data.value
+        val memo = data.memos.firstOrNull { it.id == memoId && it.deletedAt == null } ?: return false
+        val plan = data.activePlans().firstOrNull { it.id == planId } ?: return false
+        val nextNote = if (plan.note.isBlank()) memo.content.trim() else "${plan.note.trim()}\n• ${memo.content.trim()}"
+        setPlanNote(planId, nextNote)
+        if (!memo.archived) {
+            archiveMemo(memoId)
+        }
+        return true
+    }
+
+    /**
+     * Migrates a legacy Week/Month todo (and its subtasks, if any) into a first-class personal Plan:
+     * - Parent text becomes the Plan title;
+     * - Existing subtasks become top-level linked Todos under the new Plan;
+     * - The legacy shell parent todo is soft-deleted cleanly.
+     */
+    fun migrateLegacyTodoToPlan(todoId: String): Plan? {
+        val snapshot = _data.value
+        val legacy = snapshot.activeTodos().firstOrNull { it.id == todoId && it.parentId == null } ?: return null
+        val horizon = if (legacy.planScope == PlanScope.MONTH && !legacy.planTarget.isNullOrBlank()) {
+            PlanHorizonType.MONTH
+        } else {
+            PlanHorizonType.OPEN
+        }
+        val periodKey = if (horizon == PlanHorizonType.MONTH) legacy.planTarget else null
+        val created = addPlan(
+            title = legacy.text,
+            status = PlanStatus.ACTIVE,
+            horizonType = horizon,
+            periodKey = periodKey,
+            pinned = legacy.pinned,
+        ) ?: return null
+
+        val now = System.currentTimeMillis()
+        updateData { current ->
+            current.copy(
+                todos = current.todos.map { t ->
+                    when {
+                        t.id == legacy.id -> t.copy(deletedAt = now, updatedAt = now)
+                        t.deletedAt == null && t.parentId == legacy.id -> t.copy(
+                            parentId = null,
+                            planId = created.id,
+                            planScope = if (t.planScope == PlanScope.DAY) PlanScope.DAY else PlanScope.BACKLOG,
+                            planTarget = if (t.planScope == PlanScope.DAY) t.planTarget else null,
+                            updatedAt = now,
+                        )
+                        else -> t
+                    }
+                },
+            )
+        }
+        return created
+    }
+
+    /** Converts legacy Week/Month todos into normal unscheduled Backlog todos. */
+    fun clearLegacyWeekMonthScopes(todoIds: Set<String>): Int {
+        if (todoIds.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var count = 0
+        updateData { current ->
+            current.copy(
+                todos = current.todos.map { t ->
+                    if (t.deletedAt == null && t.id in todoIds && (t.planScope == PlanScope.WEEK || t.planScope == PlanScope.MONTH)) {
+                        count++
+                        t.copy(planScope = PlanScope.BACKLOG, planTarget = null, updatedAt = now)
+                    } else {
+                        t
+                    }
+                },
+            )
+        }
+        return count
+    }
 
     fun exportJson(): String = json.encodeToString(TodoData.serializer(), _data.value)
 }

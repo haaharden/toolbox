@@ -3,7 +3,7 @@ package com.self.phonetodo.model
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-const val DATA_VERSION = 5
+const val DATA_VERSION = 6
 
 @Serializable
 data class Memo(
@@ -23,6 +23,60 @@ enum class PlanScope {
     @SerialName("week") WEEK,
     @SerialName("month") MONTH,
 }
+
+@Serializable
+enum class PlanStatus {
+    @SerialName("idea") IDEA,
+    @SerialName("active") ACTIVE,
+    @SerialName("completed") COMPLETED,
+    @SerialName("archived") ARCHIVED,
+}
+
+@Serializable
+enum class PlanHorizonType {
+    @SerialName("open") OPEN,
+    @SerialName("month") MONTH,
+    @SerialName("quarter") QUARTER,
+    @SerialName("year") YEAR,
+    @SerialName("custom") CUSTOM,
+}
+
+@Serializable
+data class PlanMilestone(
+    val id: String,
+    val title: String,
+    val done: Boolean = false,
+)
+
+/**
+ * First-class personal Plan (Goal / Project / Theme) decoupled from daily Todo execution.
+ * Can stand alone with vision notes & milestones, and optionally link Todos & Habits.
+ */
+@Serializable
+data class Plan(
+    val id: String,
+    val title: String,
+    val note: String = "",
+    val status: PlanStatus = PlanStatus.ACTIVE,
+    val horizonType: PlanHorizonType = PlanHorizonType.OPEN,
+    /** Period/target marker: "YYYY-MM" (MONTH), "YYYY-Q1".."YYYY-Q4" (QUARTER), "YYYY" (YEAR), "YYYY-MM-DD" (CUSTOM), null (OPEN) */
+    val periodKey: String? = null,
+    val color: String = "pine",
+    val pinned: Boolean = false,
+    /** Optional manual 0..100 progress when a plan has no linked todos or milestones yet */
+    val manualProgress: Int? = null,
+    val milestones: List<PlanMilestone> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = createdAt,
+    val deletedAt: Long? = null,
+)
+
+/** Lightweight one-line stage focus banner shown at the top of the Plans screen. */
+@Serializable
+data class StageFocus(
+    val text: String = "",
+    val updatedAt: Long = 0L,
+)
 
 @Serializable
 enum class HabitFrequencyKind {
@@ -48,6 +102,8 @@ data class Habit(
     /** Per-date last mutation timestamp for conflict-free cross-device check-in merge */
     val checkUpdatedAt: Map<String, Long> = emptyMap(),
     val archived: Boolean = false,
+    /** Optional link to a personal Plan (v6; ignored safely by DeskTodo v5) */
+    val planId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
     val deletedAt: Long? = null,
@@ -109,12 +165,14 @@ data class Todo(
     val strongAlert: Boolean = false,
     /** Pin to top of unlock banner & list */
     val pinned: Boolean = false,
-    /** Parent todo ID for 2-level subtasks (null = top-level task/goal) */
+    /** Parent todo ID for 2-level subtasks (null = top-level task) */
     val parentId: String? = null,
-    /** Planning horizon decoupled from reminder (null = legacy v3 behavior) */
+    /** Execution date scope kept wire-compatible with DeskTodo v5: DAY ("YYYY-MM-DD") or BACKLOG (unscheduled) */
     val planScope: PlanScope? = null,
-    /** Period key: "YYYY-MM-DD" (DAY), "YYYY-Www" (WEEK), "YYYY-MM" (MONTH), null (BACKLOG) */
+    /** Execution date "YYYY-MM-DD" when planScope == DAY, null when BACKLOG */
     val planTarget: String? = null,
+    /** Optional link to a personal Plan (v6; decoupled from execution date & safely preserved across v5 sync) */
+    val planId: String? = null,
 )
 
 @Serializable
@@ -126,10 +184,13 @@ data class TodoData(
     val habits: List<Habit> = emptyList(),
     val memos: List<Memo> = emptyList(),
     val memoLastTidiedAt: Long? = null,
+    val plans: List<Plan> = emptyList(),
+    val stageFocus: StageFocus = StageFocus(),
 ) {
     fun activeCategories(): List<Category> = categories.filter { it.deletedAt == null }
     fun activeTodos(): List<Todo> = todos.filter { it.deletedAt == null }
     fun activeHabits(): List<Habit> = habits.filter { it.deletedAt == null }
     fun activeMemos(): List<Memo> = memos.filter { it.deletedAt == null && !it.archived }
     fun archivedMemos(): List<Memo> = memos.filter { it.deletedAt == null && it.archived }
+    fun activePlans(): List<Plan> = plans.filter { it.deletedAt == null }
 }

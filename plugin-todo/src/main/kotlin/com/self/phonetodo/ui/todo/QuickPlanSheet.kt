@@ -28,13 +28,16 @@ import com.self.phonetodo.model.PlanScope
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.ui.components.TodoHaptics
 
-private data class QuickPlanOption(
+private data class QuickDateOption(
     val label: String,
     val sub: String,
     val scope: PlanScope,
     val target: String?,
 )
 
+/**
+ * Lightweight execution-date quick scheduler for Todos (decoupled from personal Plans).
+ */
 @Composable
 fun QuickPlanDialog(
     todo: Todo,
@@ -44,26 +47,22 @@ fun QuickPlanDialog(
 ) {
     val view = LocalView.current
     val tomorrow = PlannerEngine.shiftDayKey(todayKey, 1)
-    val curWeek = PlannerEngine.weekKeyOfDay(todayKey)
-    val nextWeek = PlannerEngine.shiftWeekKey(curWeek, 1)
-    val curMonth = PlannerEngine.monthKeyOfDay(todayKey)
-    val nextMonth = PlannerEngine.shiftMonthKey(curMonth, 1)
+    val dayAfter = PlannerEngine.shiftDayKey(todayKey, 2)
+    val nextMon = PlannerEngine.nextMondayDayKey(todayKey)
 
     val options = listOf(
-        QuickPlanOption("今天", todayKey.substring(5), PlanScope.DAY, todayKey),
-        QuickPlanOption("明天", tomorrow.substring(5), PlanScope.DAY, tomorrow),
-        QuickPlanOption("本周", curWeek.substring(5), PlanScope.WEEK, curWeek),
-        QuickPlanOption("下周", nextWeek.substring(5), PlanScope.WEEK, nextWeek),
-        QuickPlanOption("本月", "${curMonth.substring(5).toIntOrNull() ?: 1}月", PlanScope.MONTH, curMonth),
-        QuickPlanOption("下月", "${nextMonth.substring(5).toIntOrNull() ?: 1}月", PlanScope.MONTH, nextMonth),
-        QuickPlanOption("退回待办池", "未排期", PlanScope.BACKLOG, null),
+        QuickDateOption("今天", todayKey.substring(5), PlanScope.DAY, todayKey),
+        QuickDateOption("明天", tomorrow.substring(5), PlanScope.DAY, tomorrow),
+        QuickDateOption("后天", dayAfter.substring(5), PlanScope.DAY, dayAfter),
+        QuickDateOption("下周一", nextMon.substring(5), PlanScope.DAY, nextMon),
+        QuickDateOption("不限日期", "仅保留在「所有」中，不催办", PlanScope.BACKLOG, null),
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("调整规划周期", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("安排执行日期", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = todo.text,

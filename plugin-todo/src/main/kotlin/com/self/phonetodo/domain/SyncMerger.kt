@@ -4,6 +4,8 @@ import com.self.phonetodo.model.Category
 import com.self.phonetodo.model.DATA_VERSION
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.Memo
+import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.StageFocus
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
 import java.util.TreeMap
@@ -12,18 +14,25 @@ import java.util.TreeSet
 /**
  * Deterministic per-item LWW + deletedAt tombstone merger with 30-day tombstone pruning
  * and per-date CRDT merging for habit check-ins.
- * Matches DeskTodo's v5 sync semantics 1:1.
+ *
+ * v6 backward compatibility:
+ * When merging against a legacy v5 (or older) client such as DeskTodo v5 that does not know about
+ * `plans`, `stageFocus`, or `Todo.planId`/`Habit.planId`, local plan links and plans are safely
+ * preserved instead of being stripped on remote edits.
  */
 object SyncMerger {
 
     const val TOMBSTONE_TTL_MS = 30L * 86_400_000L
     const val HABIT_LOG_TTL_MS = 90L * 86_400_000L
+    private const val PLAN_SCHEMA_MIN_VERSION = 6
 
     fun isSemanticallyEqual(a: TodoData, b: TodoData): Boolean {
         if (a.todos != b.todos) return false
         if (a.habits != b.habits) return false
         if (a.memos != b.memos) return false
         if (a.memoLastTidiedAt != b.memoLastTidiedAt) return false
+        if (a.plans != b.plans) return false
+        if (a.stageFocus != b.stageFocus) return false
         val catsA = a.categories.map { it.copy(collapsed = false) }
         val catsB = b.categories.map { it.copy(collapsed = false) }
         return catsA == catsB
@@ -36,15 +45,31 @@ object SyncMerger {
     ): TodoData {
         val cutoff = nowMs - TOMBSTONE_TTL_MS
         val logCutoff = nowMs - HABIT_LOG_TTL_MS
+        val remoteKnowsPlans = remote.version >= PLAN_SCHEMA_MIN_VERSION
+        val localKnowsPlans = local.version >= PLAN_SCHEMA_MIN_VERSION
+
         val mergedCategories = mergeCategories(local.categories, remote.categories)
             .filter { it.deletedAt == null || it.deletedAt >= cutoff }
-        val mergedTodos = mergeTodos(local.todos, remote.todos)
-            .filter { it.deletedAt == null || it.deletedAt >= cutoff }
-        val mergedHabits = mergeHabits(local.habits, remote.habits, logCutoff)
-            .filter { it.deletedAt == null || it.deletedAt >= cutoff }
+        val mergedTodos = mergeTodos(
+            local = local.todos,
+            remote = remote.todos,
+            localKnowsPlans = localKnowsPlans,
+            remoteKnowsPlans = remoteKnowsPlans,
+        ).filter { it.deletedAt == null || it.deletedAt >= cutoff }
+        val mergedHabits = mergeHabits(
+            local = local.habits,
+            remote = remote.habits,
+            logCutoff = logCutoff,
+            localKnowsPlans = localKnowsPlans,
+            remoteKnowsPlans = remoteKnowsPlans,
+        ).filter { it.deletedAt == null || it.deletedAt >= cutoff }
         val mergedMemos = mergeMemos(local.memos, remote.memos)
             .filter { it.deletedAt == null || it.deletedAt >= cutoff }
+        val mergedPlans = mergePlans(local.plans, remote.plans)
+            .filter { it.deletedAt == null || it.deletedAt >= cutoff }
+        val mergedStageFocus = mergeStageFocus(local.stageFocus, remote.stageFocus)
         val mergedTidiedAt = listOfNotNull(local.memoLastTidiedAt, remote.memoLastTidiedAt).maxOrNull()
+
         return TodoData(
             version = DATA_VERSION,
             categories = mergedCategories,
@@ -53,6 +78,8 @@ object SyncMerger {
             habits = mergedHabits,
             memos = mergedMemos,
             memoLastTidiedAt = mergedTidiedAt,
+            plans = mergedPlans,
+            stageFocus = mergedStageFocus,
         )
     }
 
@@ -76,7 +103,12 @@ object SyncMerger {
         return byId.values.toList()
     }
 
-    private fun mergeTodos(local: List<Todo>, remote: List<Todo>): List<Todo> {
+    private fun mergeTodos(
+        local: List<Todo>,
+        remote: List<Todo>,
+        localKnowsPlans: Boolean,
+        remoteKnowsPlans: Boolean,
+    ): List<Todo> {
         val byId = LinkedHashMap<String, Todo>()
         for (t in local) byId[t.id] = t
         for (rt in remote) {
@@ -86,26 +118,66 @@ object SyncMerger {
             } else {
                 val lTime = maxOf(lt.updatedAt, lt.deletedAt ?: 0L, lt.doneAt ?: 0L, lt.createdAt)
                 val rTime = maxOf(rt.updatedAt, rt.deletedAt ?: 0L, rt.doneAt ?: 0L, rt.createdAt)
-                byId[rt.id] = if (rTime > lTime) rt else lt
+                byId[rt.id] = if (rTime > lTime) {
+                    if (!remoteKnowsPlans && rt.planId == null && lt.planId != null) {
+                        rt.copy(planId = lt.planId)
+                    } else {
+                        rt
+                    }
+                } else {
+                    if (!localKnowsPlans && lt.planId == null && rt.planId != null) {
+                        lt.copy(planId = rt.planId)
+                    } else {
+                        lt
+                    }
+                }
             }
         }
         return byId.values.toList()
     }
 
-    private fun mergeHabits(local: List<Habit>, remote: List<Habit>, logCutoff: Long): List<Habit> {
+    private fun mergeHabits(
+        local: List<Habit>,
+        remote: List<Habit>,
+        logCutoff: Long,
+        localKnowsPlans: Boolean,
+        remoteKnowsPlans: Boolean,
+    ): List<Habit> {
         val byId = LinkedHashMap<String, Habit>()
         for (h in local) byId[h.id] = h
         for (rh in remote) {
             val lh = byId[rh.id]
-            byId[rh.id] = if (lh == null) rh else mergeHabitPair(lh, rh, logCutoff)
+            byId[rh.id] = if (lh == null) {
+                rh
+            } else {
+                mergeHabitPair(lh, rh, logCutoff, localKnowsPlans, remoteKnowsPlans)
+            }
         }
         return byId.values.toList()
     }
 
-    private fun mergeHabitPair(local: Habit, remote: Habit, logCutoff: Long): Habit {
+    private fun mergeHabitPair(
+        local: Habit,
+        remote: Habit,
+        logCutoff: Long,
+        localKnowsPlans: Boolean,
+        remoteKnowsPlans: Boolean,
+    ): Habit {
         val lMetaTs = maxOf(local.updatedAt, local.deletedAt ?: 0L, local.createdAt)
         val rMetaTs = maxOf(remote.updatedAt, remote.deletedAt ?: 0L, remote.createdAt)
-        val base = if (rMetaTs > lMetaTs) remote else local
+        val base = if (rMetaTs > lMetaTs) {
+            if (!remoteKnowsPlans && remote.planId == null && local.planId != null) {
+                remote.copy(planId = local.planId)
+            } else {
+                remote
+            }
+        } else {
+            if (!localKnowsPlans && local.planId == null && remote.planId != null) {
+                local.copy(planId = remote.planId)
+            } else {
+                local
+            }
+        }
 
         val lDone = local.completedDates.toHashSet()
         val rDone = remote.completedDates.toHashSet()
@@ -155,4 +227,23 @@ object SyncMerger {
         }
         return byId.values.toList()
     }
+
+    private fun mergePlans(local: List<Plan>, remote: List<Plan>): List<Plan> {
+        val byId = LinkedHashMap<String, Plan>()
+        for (p in local) byId[p.id] = p
+        for (rp in remote) {
+            val lp = byId[rp.id]
+            if (lp == null) {
+                byId[rp.id] = rp
+            } else {
+                val lTime = maxOf(lp.updatedAt, lp.deletedAt ?: 0L, lp.createdAt)
+                val rTime = maxOf(rp.updatedAt, rp.deletedAt ?: 0L, rp.createdAt)
+                byId[rp.id] = if (rTime > lTime) rp else lp
+            }
+        }
+        return byId.values.toList()
+    }
+
+    private fun mergeStageFocus(local: StageFocus, remote: StageFocus): StageFocus =
+        if (remote.updatedAt > local.updatedAt) remote else local
 }

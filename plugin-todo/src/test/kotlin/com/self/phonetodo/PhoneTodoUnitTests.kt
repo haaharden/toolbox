@@ -7,10 +7,15 @@ import com.self.phonetodo.model.Category
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.HabitFrequencyKind
 import com.self.phonetodo.model.Memo
+import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.PlanHorizonType
+import com.self.phonetodo.model.PlanMilestone
 import com.self.phonetodo.model.PlanScope
+import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.model.Reminder
 import com.self.phonetodo.model.Repeat
 import com.self.phonetodo.model.RepeatKind
+import com.self.phonetodo.model.StageFocus
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
 import com.self.phonetodo.reminder.NotificationHelper
@@ -913,12 +918,14 @@ class PhoneTodoUnitTests {
         assertFalse(ReminderCalculator.isTodayOnlyTodo(weekPinned, nowMs))
 
         // Exact regression for a todo with stale planTarget=today (Sun W48) whose active reminder is tomorrow 08:20 (Mon W49)
-        val tomorrowRem = ReminderCalculator.buildReminder(
-            date = java.time.LocalDate.of(2026, 11, 30),
-            hour = 8,
-            minute = 20,
-            tz = "Asia/Shanghai",
+        val tomorrowRemMs = ZonedDateTime.parse("2026-11-30T08:20:00+08:00").toInstant().toEpochMilli()
+        val tomorrowRem = Reminder(
+            date = "2026-11-30",
+            time = "08:20",
+            timeZone = "Asia/Shanghai",
             repeat = Repeat(RepeatKind.DAILY, 1),
+            nextAt = tomorrowRemMs,
+            lastFiredAt = null,
         )
         val stalePlanTomorrowRem = Todo(
             id = "t_stale_rem",
@@ -932,5 +939,154 @@ class PhoneTodoUnitTests {
         assertTrue(PlannerEngine.matchesDayView(stalePlanTomorrowRem, tomorrowKey, nowMs))
         assertFalse(PlannerEngine.matchesWeekView(stalePlanTomorrowRem, PlannerEngine.weekKeyOfDay(todayKey)))
         assertTrue(PlannerEngine.matchesWeekView(stalePlanTomorrowRem, PlannerEngine.weekKeyOfDay(tomorrowKey)))
+    }
+
+    @Test
+    fun plans_decoupledProgressLinkageMemoPromotionAndLegacyMigration() {
+        val tempDir = Files.createTempDirectory("phonetodo_plans").toFile()
+        try {
+            val repo = TodoRepository(tempDir)
+            val plan = repo.addPlan(
+                title = "Toolbox 规划重构",
+                note = "规划与待办解耦但联动",
+                status = PlanStatus.ACTIVE,
+                horizonType = PlanHorizonType.QUARTER,
+                periodKey = "2026-Q4",
+                color = "pine",
+            )!!
+
+            // 1. Standalone plan supports manual progress without any todos/milestones
+            repo.setPlanManualProgress(plan.id, 35)
+            val manualProg = PlannerEngine.computePlanProgress(
+                repo.data.value.activePlans().first { it.id == plan.id },
+                emptyList(),
+            )
+            assertTrue(manualProg.isManual)
+            assertEquals(35, manualProg.percent)
+
+            // 2. Adding milestones & linked todos switches automatically to computed progress
+            val ms = repo.addPlanMilestone(plan.id, "完成数据模型")!!
+            val t1 = repo.addTodo(text = "改 TodoScreen", planScope = PlanScope.DAY, planTarget = "2026-11-30", planId = plan.id)!!
+            val t2 = repo.addTodo(text = "写单元测试", planScope = PlanScope.BACKLOG, planTarget = null, planId = plan.id)!!
+            repo.togglePlanMilestone(plan.id, ms.id)
+            val r1 = repo.toggleTodoDone(t1.id)!!
+            assertNull(r1.allLinkedTodosDonePlan)
+
+            val midProg = PlannerEngine.computePlanProgress(
+                repo.data.value.activePlans().first { it.id == plan.id },
+                repo.data.value.activeTodos().filter { it.planId == plan.id },
+            )
+            assertFalse(midProg.isManual)
+            assertEquals(2, midProg.done)
+            assertEquals(3, midProg.total)
+            assertEquals(66, midProg.percent)
+
+            // 3. Completing the last linked todo reports allLinkedTodosDonePlan
+            val r2 = repo.toggleTodoDone(t2.id)!!
+            assertEquals(plan.id, r2.allLinkedTodosDonePlan?.id)
+
+            // 4. Memo -> Plan promotion & append note
+            val m1 = repo.addMemo("读完《深入理解计算机系统》\n每周至少精读一章")!!
+            val promoted = repo.convertMemoToPlan(m1.id)!!
+            assertEquals("读完《深入理解计算机系统》", promoted.title)
+            assertEquals("每周至少精读一章", promoted.note)
+            val m2 = repo.addMemo("重点做完前四章实验")!!
+            assertTrue(repo.appendMemoToPlanNote(m2.id, promoted.id))
+            assertTrue(repo.data.value.activePlans().first { it.id == promoted.id }.note.contains("重点做完前四章实验"))
+
+            // 5. Legacy Week/Month parent + subtasks cleanly migrate into a first-class Plan
+            val legacyParent = repo.addTodo(text = "12月发布大版本", planScope = PlanScope.MONTH, planTarget = "2026-12")!!
+            val legacySub = repo.addSubtask(legacyParent.id, "打包 APK")!!
+            assertEquals(1, PlannerEngine.legacyWeekMonthTodos(repo.data.value.activeTodos()).size)
+
+            val migratedPlan = repo.migrateLegacyTodoToPlan(legacyParent.id)!!
+            assertEquals("12月发布大版本", migratedPlan.title)
+            assertEquals(PlanHorizonType.MONTH, migratedPlan.horizonType)
+            assertEquals("2026-12", migratedPlan.periodKey)
+            assertNull(repo.data.value.activeTodos().firstOrNull { it.id == legacyParent.id })
+            val migratedChild = repo.data.value.activeTodos().first { it.id == legacySub.id }
+            assertNull(migratedChild.parentId)
+            assertEquals(migratedPlan.id, migratedChild.planId)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncMerger_v6PreservesPlansAndPlanIdWhenSyncingWithLegacyV5Desktop() {
+        val localV6 = TodoData(
+            version = 6,
+            plans = listOf(
+                Plan(
+                    id = "pl_1",
+                    title = "减脂到 65kg",
+                    note = "少油少糖",
+                    milestones = listOf(PlanMilestone("ms_1", "降到 68kg", done = true)),
+                    createdAt = 100L,
+                    updatedAt = 200L,
+                ),
+            ),
+            stageFocus = StageFocus(text = "12月保持规律作息", updatedAt = 300L),
+            todos = listOf(
+                Todo(
+                    id = "t_1",
+                    text = "买体脂秤",
+                    planScope = PlanScope.DAY,
+                    planTarget = "2026-11-30",
+                    planId = "pl_1",
+                    createdAt = 100L,
+                    updatedAt = 200L,
+                ),
+            ),
+            habits = listOf(
+                Habit(
+                    id = "hb_1",
+                    name = "跑步",
+                    planId = "pl_1",
+                    createdAt = 100L,
+                    updatedAt = 200L,
+                ),
+            ),
+        )
+
+        // Simulate DeskTodo v5 editing the todo text and habit name without knowing about plans / planId / stageFocus
+        val remoteV5 = TodoData(
+            version = 5,
+            plans = emptyList(),
+            stageFocus = StageFocus(),
+            todos = listOf(
+                Todo(
+                    id = "t_1",
+                    text = "买小米体脂秤",
+                    planScope = PlanScope.DAY,
+                    planTarget = "2026-11-30",
+                    planId = null,
+                    createdAt = 100L,
+                    updatedAt = 500L,
+                ),
+            ),
+            habits = listOf(
+                Habit(
+                    id = "hb_1",
+                    name = "夜跑 5km",
+                    planId = null,
+                    createdAt = 100L,
+                    updatedAt = 500L,
+                ),
+            ),
+        )
+
+        val merged = SyncMerger.merge(localV6, remoteV5, nowMs = 1_000L)
+        // Remote edits are adopted...
+        assertEquals("买小米体脂秤", merged.todos.first { it.id == "t_1" }.text)
+        assertEquals("夜跑 5km", merged.habits.first { it.id == "hb_1" }.name)
+        // ...while v6 plans, stageFocus, and planId links are completely preserved!
+        assertEquals(1, merged.plans.size)
+        assertEquals("减脂到 65kg", merged.plans.first().title)
+        assertEquals("12月保持规律作息", merged.stageFocus.text)
+        assertEquals("pl_1", merged.todos.first { it.id == "t_1" }.planId)
+        assertEquals("pl_1", merged.habits.first { it.id == "hb_1" }.planId)
+        // And GithubSyncManager detects that remoteV5 needs re-upload to restore v6 fields
+        assertFalse(GithubSyncManager.isSemanticallyEqual(merged, remoteV5))
     }
 }

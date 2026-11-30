@@ -3,7 +3,10 @@ package com.self.phonetodo.domain
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.HabitFrequencyKind
 import com.self.phonetodo.model.Memo
+import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.PlanHorizonType
 import com.self.phonetodo.model.PlanScope
+import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.model.Todo
 import java.time.Instant
 import java.time.LocalDate
@@ -51,6 +54,14 @@ data class MemoTidyStatus(
     val snoozedToday: Boolean,
     val bannerTitle: String,
     val bannerSubtitle: String,
+)
+
+data class PlanProgress(
+    val done: Int,
+    val total: Int,
+    val percent: Int,
+    val sourceLabel: String,
+    val isManual: Boolean,
 )
 
 /**
@@ -525,4 +536,162 @@ object PlannerEngine {
             else -> "${zdt.year}/${zdt.monthValue}/${zdt.dayOfMonth} $hm"
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Decoupled Personal Plans (v6): progress, horizon formatting & legacy migration
+    // -------------------------------------------------------------------------
+
+    fun nextMondayDayKey(todayKey: String): String {
+        val today = parseDayKey(todayKey)
+        val daysUntilNextMonday = ((8 - today.dayOfWeek.value) % 7).let { if (it == 0) 7 else it }
+        return formatDayKey(today.plusDays(daysUntilNextMonday.toLong()))
+    }
+
+    fun quarterKeyOfDay(dayKey: String): String {
+        val d = parseDayKey(dayKey)
+        val q = ((d.monthValue - 1) / 3) + 1
+        return "%04d-Q%d".format(d.year, q)
+    }
+
+    fun shiftQuarterKey(quarterKey: String, deltaQuarters: Int): String {
+        val m = Regex("""^(\d{4})-Q([1-4])$""").matchEntire(quarterKey)
+        val baseYear = m?.groupValues?.get(1)?.toIntOrNull() ?: LocalDate.now().year
+        val baseQ = m?.groupValues?.get(2)?.toIntOrNull() ?: (((LocalDate.now().monthValue - 1) / 3) + 1)
+        val idx = (baseYear * 4 + (baseQ - 1)) + deltaQuarters
+        val y = Math.floorDiv(idx, 4)
+        val q = Math.floorMod(idx, 4) + 1
+        return "%04d-Q%d".format(y, q)
+    }
+
+    fun defaultPeriodKeyForHorizon(horizonType: PlanHorizonType, todayKey: String): String? = when (horizonType) {
+        PlanHorizonType.OPEN -> null
+        PlanHorizonType.MONTH -> monthKeyOfDay(todayKey)
+        PlanHorizonType.QUARTER -> quarterKeyOfDay(todayKey)
+        PlanHorizonType.YEAR -> parseDayKey(todayKey).year.toString()
+        PlanHorizonType.CUSTOM -> shiftDayKey(todayKey, 30)
+    }
+
+    fun shiftPlanPeriodKey(horizonType: PlanHorizonType, currentKey: String?, delta: Int, todayKey: String): String? {
+        val key = currentKey?.takeIf { it.isNotBlank() } ?: defaultPeriodKeyForHorizon(horizonType, todayKey)
+        return when (horizonType) {
+            PlanHorizonType.OPEN -> null
+            PlanHorizonType.MONTH -> shiftMonthKey(key ?: monthKeyOfDay(todayKey), delta.toLong())
+            PlanHorizonType.QUARTER -> shiftQuarterKey(key ?: quarterKeyOfDay(todayKey), delta)
+            PlanHorizonType.YEAR -> {
+                val yr = key?.toIntOrNull() ?: parseDayKey(todayKey).year
+                (yr + delta).coerceIn(2000, 2100).toString()
+            }
+            PlanHorizonType.CUSTOM -> shiftDayKey(key ?: shiftDayKey(todayKey, 30), delta.toLong() * 7L)
+        }
+    }
+
+    fun formatPlanHorizonBadge(plan: Plan, todayKey: String): String =
+        formatPlanPeriodLabel(plan.horizonType, plan.periodKey, todayKey, isFinished = plan.status == PlanStatus.COMPLETED || plan.status == PlanStatus.ARCHIVED)
+
+    fun formatPlanPeriodLabel(
+        horizonType: PlanHorizonType,
+        periodKey: String?,
+        todayKey: String,
+        isFinished: Boolean = false,
+    ): String = when (horizonType) {
+        PlanHorizonType.OPEN -> "长期"
+        PlanHorizonType.MONTH -> {
+            val pk = periodKey?.takeIf { it.isNotBlank() } ?: monthKeyOfDay(todayKey)
+            val curM = monthKeyOfDay(todayKey)
+            val ym = runCatching { YearMonth.parse(pk) }.getOrNull()
+            when {
+                pk == curM -> "本月"
+                pk == shiftMonthKey(curM, 1) -> "下月"
+                ym != null && ym.year == parseDayKey(todayKey).year -> "${ym.monthValue}月"
+                ym != null -> "${ym.year}年${ym.monthValue}月"
+                else -> pk
+            }
+        }
+        PlanHorizonType.QUARTER -> {
+            val pk = periodKey?.takeIf { it.isNotBlank() } ?: quarterKeyOfDay(todayKey)
+            val curQ = quarterKeyOfDay(todayKey)
+            when {
+                pk == curQ -> "本季度 · ${pk.substringAfter("-")}"
+                pk.startsWith("${parseDayKey(todayKey).year}-") -> pk.substringAfter("-")
+                else -> pk.replace("-", " ")
+            }
+        }
+        PlanHorizonType.YEAR -> {
+            val yr = periodKey?.toIntOrNull() ?: parseDayKey(todayKey).year
+            if (yr == parseDayKey(todayKey).year) "${yr}年度" else "${yr}年"
+        }
+        PlanHorizonType.CUSTOM -> {
+            val pk = periodKey?.takeIf { it.isNotBlank() } ?: return "自定义截止"
+            val target = parseDayKey(pk)
+            val today = parseDayKey(todayKey)
+            if (isFinished) {
+                if (target.year == today.year) "截止 ${target.monthValue}/${target.dayOfMonth}"
+                else "截止 ${target.year}/${target.monthValue}/${target.dayOfMonth}"
+            } else {
+                val diff = ChronoUnit.DAYS.between(today, target)
+                when {
+                    diff == 0L -> "今日截止"
+                    diff > 0L && diff <= 60L -> "剩 ${diff} 天"
+                    diff > 60L -> "${target.monthValue}/${target.dayOfMonth} 截止"
+                    else -> "超期 ${-diff} 天"
+                }
+            }
+        }
+    }
+
+    fun computePlanProgress(plan: Plan, linkedTodos: List<Todo>): PlanProgress {
+        val topLinked = linkedTodos.filter { it.deletedAt == null && it.parentId == null }
+        val totalT = topLinked.size
+        val doneT = topLinked.count { it.done }
+        val totalM = plan.milestones.size
+        val doneM = plan.milestones.count { it.done }
+
+        if (plan.status == PlanStatus.COMPLETED) {
+            val total = totalT + totalM
+            val label = when {
+                totalT > 0 && totalM > 0 -> "已完成 · 待办 $doneT/$totalT · 里程碑 $doneM/$totalM"
+                totalT > 0 -> "已完成 · 待办 $doneT/$totalT"
+                totalM > 0 -> "已完成 · 里程碑 $doneM/$totalM"
+                else -> "已完成"
+            }
+            return PlanProgress(done = total, total = total, percent = 100, sourceLabel = label, isManual = total == 0)
+        }
+
+        return when {
+            totalT > 0 && totalM > 0 -> {
+                val done = doneT + doneM
+                val total = totalT + totalM
+                val pct = ((done * 100f) / total).toInt().coerceIn(0, 100)
+                PlanProgress(done, total, pct, "待办 $doneT/$totalT · 里程碑 $doneM/$totalM", isManual = false)
+            }
+            totalT > 0 -> {
+                val pct = ((doneT * 100f) / totalT).toInt().coerceIn(0, 100)
+                PlanProgress(doneT, totalT, pct, "待办 $doneT/$totalT", isManual = false)
+            }
+            totalM > 0 -> {
+                val pct = ((doneM * 100f) / totalM).toInt().coerceIn(0, 100)
+                PlanProgress(doneM, totalM, pct, "里程碑 $doneM/$totalM", isManual = false)
+            }
+            else -> {
+                val pct = (plan.manualProgress ?: 0).coerceIn(0, 100)
+                PlanProgress(pct, 100, pct, if (pct > 0) "手动进度 $pct%" else "尚未拆解步骤", isManual = true)
+            }
+        }
+    }
+
+    fun sortPlans(plans: List<Plan>): List<Plan> =
+        plans.sortedWith(
+            compareByDescending<Plan> { it.pinned }
+                .thenByDescending { it.updatedAt },
+        )
+
+    /** Pending legacy Week/Month items that can be promoted to first-class Plans or converted to plain todos. */
+    fun legacyWeekMonthTodos(todos: List<Todo>): List<Todo> =
+        todos.filter {
+            it.deletedAt == null &&
+                !it.done &&
+                it.parentId == null &&
+                it.planId == null &&
+                (it.planScope == PlanScope.WEEK || it.planScope == PlanScope.MONTH)
+        }
 }
