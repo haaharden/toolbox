@@ -64,6 +64,12 @@ data class PlanProgress(
     val isManual: Boolean,
 )
 
+data class PlanViewRows(
+    val pendingTop: List<Plan>,
+    val doneTop: List<Plan>,
+    val childrenByParent: Map<String, List<Plan>>,
+)
+
 /**
  * Pure domain engine for 4-horizon planning (Backlog / Month / Week / Day),
  * 2-level subtask roll-up & deduplication, and daily / weekday / flexible-weekly habits.
@@ -586,7 +592,36 @@ object PlannerEngine {
     }
 
     fun formatPlanHorizonBadge(plan: Plan, todayKey: String): String =
-        formatPlanPeriodLabel(plan.horizonType, plan.periodKey, todayKey, isFinished = plan.status == PlanStatus.COMPLETED || plan.status == PlanStatus.ARCHIVED)
+        formatPlanPeriodLabel(plan.horizonType, plan.periodKey, todayKey, isFinished = plan.isCompleted() || plan.status == PlanStatus.ARCHIVED)
+
+    /** Concise optional period tag for Plan rows (returns null for OPEN so rows stay clean). */
+    fun planPeriodTag(plan: Plan, todayKey: String): String? {
+        if (plan.horizonType == PlanHorizonType.OPEN) return null
+        return formatPlanHorizonBadge(plan, todayKey)
+    }
+
+    fun buildPlanViewRows(allActivePlans: List<Plan>): PlanViewRows {
+        val childrenMap = LinkedHashMap<String, MutableList<Plan>>()
+        val topPlans = ArrayList<Plan>()
+        for (p in allActivePlans) {
+            val pid = p.parentId
+            if (pid == null) {
+                topPlans.add(p)
+            } else {
+                childrenMap.getOrPut(pid) { mutableListOf() }.add(p)
+            }
+        }
+        val sortedChildren = childrenMap.mapValues { (_, list) ->
+            list.sortedWith(compareBy<Plan> { it.isCompleted() }.thenBy { it.createdAt })
+        }
+        val pendingTop = sortPlans(topPlans.filter { !it.isCompleted() })
+        val doneTop = topPlans.filter { it.isCompleted() }.sortedByDescending { it.doneAt ?: it.updatedAt }
+        return PlanViewRows(
+            pendingTop = pendingTop,
+            doneTop = doneTop,
+            childrenByParent = sortedChildren,
+        )
+    }
 
     fun formatPlanPeriodLabel(
         horizonType: PlanHorizonType,

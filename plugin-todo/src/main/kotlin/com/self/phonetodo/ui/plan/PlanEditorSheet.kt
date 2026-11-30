@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,11 +29,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,39 +53,60 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanHorizonType
-import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.ui.components.TodoHaptics
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlanEditorSheet(
     editingPlan: Plan?,
+    subPlans: List<Plan> = emptyList(),
     todayKey: String,
+    onToggleSubPlan: ((String) -> Unit)? = null,
+    onAddSubPlan: ((String) -> Unit)? = null,
+    onDeleteSubPlan: ((String) -> Unit)? = null,
+    onSendToTodayTodo: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         title: String,
         note: String,
-        status: PlanStatus,
         horizonType: PlanHorizonType,
         periodKey: String?,
-        color: String,
         pinned: Boolean,
     ) -> Unit,
 ) {
     val view = LocalView.current
-    BackHandler { onDismiss() }
+    val isSubPlan = editingPlan?.parentId != null
 
     var title by remember(editingPlan?.id) { mutableStateOf(editingPlan?.title.orEmpty()) }
     var note by remember(editingPlan?.id) { mutableStateOf(editingPlan?.note.orEmpty()) }
-    var status by remember(editingPlan?.id) { mutableStateOf(editingPlan?.status ?: PlanStatus.ACTIVE) }
     var horizonType by remember(editingPlan?.id) { mutableStateOf(editingPlan?.horizonType ?: PlanHorizonType.OPEN) }
     var periodKey by remember(editingPlan?.id) { mutableStateOf(editingPlan?.periodKey) }
-    var colorKey by remember(editingPlan?.id) { mutableStateOf(editingPlan?.color ?: "pine") }
     var pinned by remember(editingPlan?.id) { mutableStateOf(editingPlan?.pinned ?: false) }
+    var newSubDraft by remember(editingPlan?.id) { mutableStateOf("") }
+
+    fun dismissAutoSave() {
+        val clean = title.trim()
+        val hasChanges = editingPlan == null ||
+            clean != editingPlan.title.trim() ||
+            note.trim() != editingPlan.note.trim() ||
+            horizonType != editingPlan.horizonType ||
+            periodKey != editingPlan.periodKey ||
+            pinned != editingPlan.pinned
+        if (clean.isNotEmpty() && hasChanges) {
+            onSave(clean, note.trim(), horizonType, periodKey, pinned)
+        } else {
+            onDismiss()
+        }
+    }
+
+    BackHandler { dismissAutoSave() }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -92,7 +114,7 @@ fun PlanEditorSheet(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.44f))
                 .pointerInput(Unit) {
-                    detectTapGestures(onTap = { onDismiss() })
+                    detectTapGestures(onTap = { dismissAutoSave() })
                 },
         )
 
@@ -104,7 +126,7 @@ fun PlanEditorSheet(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .statusBarsPadding()
-                .padding(top = 64.dp)
+                .padding(top = 84.dp)
                 .fillMaxWidth()
                 .imePadding()
                 .pointerInput(Unit) {
@@ -134,12 +156,21 @@ fun PlanEditorSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (editingPlan == null) "新建规划" else "编辑规划",
+                        text = when {
+                            editingPlan == null -> "新建规划"
+                            isSubPlan -> "编辑子规划"
+                            else -> "编辑规划"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = onDismiss) {
                         Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (onDelete != null) {
+                        TextButton(onClick = onDelete) {
+                            Text("删除", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
 
@@ -154,10 +185,10 @@ fun PlanEditorSheet(
                 ) {
                     OutlinedTextField(
                         value = title,
-                        onValueChange = { if (it.length <= 120) title = it },
-                        placeholder = { Text("例如：完成 Toolbox 重构、减脂到 65kg、Q4 读完 4 本书") },
-                        label = { Text("规划名称") },
-                        singleLine = true,
+                        onValueChange = { if (it.length <= 160) title = it },
+                        placeholder = { Text("输入规划…") },
+                        minLines = 1,
+                        maxLines = 4,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -165,192 +196,243 @@ fun PlanEditorSheet(
                     OutlinedTextField(
                         value = note,
                         onValueChange = { if (it.length <= 4000) note = it },
-                        placeholder = { Text("为什么做这件事？达成标准或初步思路（选填）") },
-                        label = { Text("思路与说明") },
-                        minLines = 3,
+                        placeholder = { Text("备注") },
+                        minLines = 2,
                         maxLines = 6,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    // Status selector
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    // Sub-plans card (when editing an existing top-level plan)
+                    if (editingPlan != null && !isSubPlan && onAddSubPlan != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("状态", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                listOf(
-                                    PlanStatus.ACTIVE to "进行中",
-                                    PlanStatus.IDEA to "构想中",
-                                    PlanStatus.COMPLETED to "已完成",
-                                    PlanStatus.ARCHIVED to "已归档",
-                                ).forEach { (st, label) ->
-                                    FilterChip(
-                                        selected = status == st,
-                                        onClick = {
-                                            TodoHaptics.tick(view)
-                                            status = st
-                                        },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Horizon selector (optional target timeframe, completely decoupled from todo list roll-up)
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("目标周期（选填）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                listOf(
-                                    PlanHorizonType.OPEN to "长期不限",
-                                    PlanHorizonType.MONTH to "月度",
-                                    PlanHorizonType.QUARTER to "季度",
-                                    PlanHorizonType.YEAR to "年度",
-                                    PlanHorizonType.CUSTOM to "截止日",
-                                ).forEach { (ht, label) ->
-                                    FilterChip(
-                                        selected = horizonType == ht,
-                                        onClick = {
-                                            TodoHaptics.tick(view)
-                                            horizonType = ht
-                                            periodKey = PlannerEngine.defaultPeriodKeyForHorizon(ht, todayKey)
-                                        },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
-
-                            if (horizonType != PlanHorizonType.OPEN) {
-                                val effectiveKey = periodKey ?: PlannerEngine.defaultPeriodKeyForHorizon(horizonType, todayKey)
-                                val displayLabel = PlannerEngine.formatPlanPeriodLabel(horizonType, effectiveKey, todayKey)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    IconButton(
-                                        onClick = {
-                                            TodoHaptics.tick(view)
-                                            periodKey = PlannerEngine.shiftPlanPeriodKey(horizonType, effectiveKey, -1, todayKey)
-                                        },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "上一周期", modifier = Modifier.size(18.dp))
-                                    }
-                                    Column(
+                                    Text(
+                                        text = "子规划",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
+                                    )
+                                    if (subPlans.isNotEmpty()) {
                                         Text(
-                                            text = displayLabel,
+                                            text = "${subPlans.count { it.isCompleted() }}/${subPlans.size}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+
+                                subPlans.forEach { sub ->
+                                    val subDone = sub.isCompleted()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(if (subDone) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                                .border(
+                                                    1.5.dp,
+                                                    if (subDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                    RoundedCornerShape(5.dp),
+                                                )
+                                                .clickable { onToggleSubPlan?.invoke(sub.id) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (subDone) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(12.dp))
+                                            }
+                                        }
+                                        Text(
+                                            text = sub.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            textDecoration = if (subDone) TextDecoration.LineThrough else TextDecoration.None,
+                                            color = if (subDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (onDeleteSubPlan != null) {
+                                            IconButton(
+                                                onClick = { onDeleteSubPlan(sub.id) },
+                                                modifier = Modifier.size(24.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "删除子规划", modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = newSubDraft,
+                                        onValueChange = { newSubDraft = it },
+                                        placeholder = { Text("添加子规划…") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            val clean = newSubDraft.trim()
+                                            if (clean.isNotEmpty()) {
+                                                onAddSubPlan(clean)
+                                                newSubDraft = ""
+                                            }
+                                        },
+                                        enabled = newSubDraft.isNotBlank(),
+                                    ) {
+                                        Text("添加")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Optional period & pin (top-level plans only)
+                    if (!isSubPlan) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("周期", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    listOf(
+                                        PlanHorizonType.OPEN to "不限",
+                                        PlanHorizonType.MONTH to "月",
+                                        PlanHorizonType.QUARTER to "季",
+                                        PlanHorizonType.YEAR to "年",
+                                        PlanHorizonType.CUSTOM to "截止日",
+                                    ).forEach { (ht, label) ->
+                                        FilterChip(
+                                            selected = horizonType == ht,
+                                            onClick = {
+                                                TodoHaptics.tick(view)
+                                                horizonType = ht
+                                                periodKey = PlannerEngine.defaultPeriodKeyForHorizon(ht, todayKey)
+                                            },
+                                            label = { Text(label) },
+                                        )
+                                    }
+                                }
+
+                                if (horizonType != PlanHorizonType.OPEN) {
+                                    val effectiveKey = periodKey ?: PlannerEngine.defaultPeriodKeyForHorizon(horizonType, todayKey)
+                                    val displayLabel = PlannerEngine.formatPlanPeriodLabel(horizonType, effectiveKey, todayKey)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                TodoHaptics.tick(view)
+                                                periodKey = PlannerEngine.shiftPlanPeriodKey(horizonType, effectiveKey, -1, todayKey)
+                                            },
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "上一周期", modifier = Modifier.size(18.dp))
+                                        }
+                                        Text(
+                                            text = if (horizonType == PlanHorizonType.CUSTOM && !effectiveKey.isNullOrBlank()) {
+                                                "$displayLabel · $effectiveKey"
+                                            } else {
+                                                displayLabel
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.Medium,
                                             textAlign = TextAlign.Center,
+                                            modifier = Modifier.weight(1f),
                                         )
-                                        if (horizonType == PlanHorizonType.CUSTOM && !effectiveKey.isNullOrBlank()) {
-                                            Text(
-                                                text = "$effectiveKey（每次调整 ±7 天）",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                        IconButton(
+                                            onClick = {
+                                                TodoHaptics.tick(view)
+                                                periodKey = PlannerEngine.shiftPlanPeriodKey(horizonType, effectiveKey, 1, todayKey)
+                                            },
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.ChevronRight, contentDescription = "下一周期", modifier = Modifier.size(18.dp))
                                         }
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            TodoHaptics.tick(view)
-                                            periodKey = PlannerEngine.shiftPlanPeriodKey(horizonType, effectiveKey, 1, todayKey)
-                                        },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.ChevronRight, contentDescription = "下一周期", modifier = Modifier.size(18.dp))
-                                    }
                                 }
                             }
                         }
+
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilterChip(
+                                selected = pinned,
+                                onClick = {
+                                    TodoHaptics.tick(view)
+                                    pinned = !pinned
+                                },
+                                label = { Text("置顶") },
+                            )
+                        }
                     }
 
-                    // Theme color + Pin
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        PLAN_COLOR_CHOICES.forEach { (key, col) ->
-                            val selected = colorKey == key
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(col)
-                                    .then(
-                                        if (selected) {
-                                            Modifier.border(2.5.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                    .clickable {
-                                        TodoHaptics.tick(view)
-                                        colorKey = key
-                                    },
-                                contentAlignment = Alignment.Center,
+                        if (onSendToTodayTodo != null && editingPlan != null && !editingPlan.isCompleted()) {
+                            OutlinedButton(
+                                onClick = {
+                                    TodoHaptics.confirm(view)
+                                    onSendToTodayTodo()
+                                },
+                                modifier = Modifier.height(50.dp),
+                                shape = RoundedCornerShape(14.dp),
                             ) {
-                                if (selected) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                }
+                                Text("发到今日待办")
                             }
                         }
-                        Spacer(Modifier.weight(1f))
-                        FilterChip(
-                            selected = pinned,
+                        Button(
                             onClick = {
-                                TodoHaptics.tick(view)
-                                pinned = !pinned
+                                val cleanTitle = title.trim()
+                                if (cleanTitle.isNotEmpty()) {
+                                    TodoHaptics.confirm(view)
+                                    onSave(cleanTitle, note.trim(), horizonType, periodKey, pinned)
+                                }
                             },
-                            label = { Text("置顶") },
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            val cleanTitle = title.trim()
-                            if (cleanTitle.isNotEmpty()) {
-                                TodoHaptics.confirm(view)
-                                onSave(cleanTitle, note.trim(), status, horizonType, periodKey, colorKey, pinned)
-                            }
-                        },
-                        enabled = title.isNotBlank(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            text = if (editingPlan == null) "创建规划" else "保存修改",
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                            enabled = title.isNotBlank(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text(
+                                text = if (editingPlan == null) "添加规划" else "保存",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }

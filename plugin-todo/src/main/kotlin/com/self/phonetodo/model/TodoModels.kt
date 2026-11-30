@@ -49,27 +49,32 @@ data class PlanMilestone(
 )
 
 /**
- * First-class personal Plan (Goal / Project / Theme) decoupled from daily Todo execution.
- * Can stand alone with vision notes & milestones, and optionally link Todos & Habits.
+ * First-class personal Plan supporting 2-level sub-plans (`parentId`), decoupled from daily Todos.
  */
 @Serializable
 data class Plan(
     val id: String,
     val title: String,
     val note: String = "",
+    val done: Boolean = false,
+    val doneAt: Long? = null,
+    /** Parent plan ID for 2-level sub-plans (null = top-level plan) */
+    val parentId: String? = null,
     val status: PlanStatus = PlanStatus.ACTIVE,
     val horizonType: PlanHorizonType = PlanHorizonType.OPEN,
     /** Period/target marker: "YYYY-MM" (MONTH), "YYYY-Q1".."YYYY-Q4" (QUARTER), "YYYY" (YEAR), "YYYY-MM-DD" (CUSTOM), null (OPEN) */
     val periodKey: String? = null,
     val color: String = "pine",
     val pinned: Boolean = false,
-    /** Optional manual 0..100 progress when a plan has no linked todos or milestones yet */
+    /** Legacy v1.2.0 fields retained with defaults for wire compatibility */
     val manualProgress: Int? = null,
     val milestones: List<PlanMilestone> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
     val deletedAt: Long? = null,
-)
+) {
+    fun isCompleted(): Boolean = done || status == PlanStatus.COMPLETED
+}
 
 /** Lightweight one-line stage focus banner shown at the top of the Plans screen. */
 @Serializable

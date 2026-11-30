@@ -542,12 +542,14 @@ internal fun TodoPaperSheet(
                     .padding(horizontal = 22.dp, vertical = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(emptyTitle, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    emptySubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(emptyTitle, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (emptySubtitle.isNotBlank()) {
+                    Text(
+                        emptySubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (emptyActionLabel != null) {
                     TextButton(
                         onClick = onEmptyAction,

@@ -55,7 +55,7 @@ fun QuickPlanDialog(
         QuickDateOption("明天", tomorrow.substring(5), PlanScope.DAY, tomorrow),
         QuickDateOption("后天", dayAfter.substring(5), PlanScope.DAY, dayAfter),
         QuickDateOption("下周一", nextMon.substring(5), PlanScope.DAY, nextMon),
-        QuickDateOption("不限日期", "仅保留在「所有」中，不催办", PlanScope.BACKLOG, null),
+        QuickDateOption("不限日期", "", PlanScope.BACKLOG, null),
     )
 
     AlertDialog(

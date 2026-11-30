@@ -115,7 +115,7 @@ fun MemoScreen(
                         OutlinedTextField(
                             value = draft,
                             onValueChange = { if (it.length <= 2000) draft = it },
-                            placeholder = { Text("随手记一句碎碎念…（不进待办，随时收纳）") },
+                            placeholder = { Text("记一句碎碎念…") },
                             minLines = 2,
                             maxLines = 5,
                             shape = RoundedCornerShape(14.dp),
@@ -224,11 +224,9 @@ fun MemoScreen(
                             modifier = Modifier.padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text("还没有未收纳的碎碎念", style = MaterialTheme.typography.titleMedium)
-                            val daysHint = if (tidyStatus.maxDays > 0) "或满 ${tidyStatus.maxDays} 天" else ""
                             Text(
-                                text = "把脑子里的灵感、吐槽或临时备忘记在上面；攒满 ${tidyStatus.threshold} 条${daysHint}会自动提醒你收纳。",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "暂无碎碎念",
+                                style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -253,13 +251,8 @@ fun MemoScreen(
                             onConvertToTodo(memo)
                         },
                         onConvertToPlan = {
-                            TodoHaptics.tick(view)
-                            val openPlans = activePlans.filter { it.status == PlanStatus.ACTIVE || it.status == PlanStatus.IDEA }
-                            if (openPlans.isEmpty()) {
-                                onConvertToNewPlan(memo)
-                            } else {
-                                promotingMemo = memo
-                            }
+                            TodoHaptics.confirm(view)
+                            onConvertToNewPlan(memo)
                         },
                         onRestore = {},
                         onDelete = {

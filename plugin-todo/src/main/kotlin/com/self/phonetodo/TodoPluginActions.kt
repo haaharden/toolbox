@@ -199,45 +199,39 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
     object : PluginAction {
         override val id: String = "plan_list"
         override val title: String = "查看个人规划"
-        override val description: String = "列出当前个人规划列表、进度、阶段焦点及关联待办统计。"
+        override val description: String = "列出当前个人规划及其子规划。"
         override val paramsSchemaJson: String =
-            """{"type":"object","properties":{"status":{"type":"string","enum":["all","active","idea","completed"],"description":"按状态筛选，默认 active"}}}"""
+            """{"type":"object","properties":{"include_done":{"type":"boolean","description":"是否包含已完成规划，默认 false"}}}"""
 
         override suspend fun execute(argsJson: String): PluginActionResult {
             val repo = plugin.requireTodoRepository()
             val args = runCatching { JSONObject(argsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
-            val statusFilter = args.optString("status", "active").lowercase()
+            val includeDone = args.optBoolean("include_done", false)
             val todayKey = PlannerEngine.todayDayKey()
-            val data = repo.data.value
-            val allPlans = PlannerEngine.sortPlans(data.activePlans())
-            val filtered = when (statusFilter) {
-                "all" -> allPlans
-                "idea" -> allPlans.filter { it.status == PlanStatus.IDEA }
-                "completed" -> allPlans.filter { it.status == PlanStatus.COMPLETED || it.status == PlanStatus.ARCHIVED }
-                else -> allPlans.filter { it.status == PlanStatus.ACTIVE }
-            }
+            val rows = PlannerEngine.buildPlanViewRows(repo.data.value.activePlans())
+            val list = if (includeDone) rows.pendingTop + rows.doneTop else rows.pendingTop
             val arr = JSONArray()
-            filtered.forEach { p ->
-                val linked = data.activeTodos().filter { it.parentId == null && it.planId == p.id }
-                val prog = PlannerEngine.computePlanProgress(p, linked)
+            list.forEach { p ->
+                val subsArr = JSONArray()
+                rows.childrenByParent[p.id].orEmpty().forEach { s ->
+                    subsArr.put(JSONObject().put("id", s.id).put("title", s.title).put("done", s.isCompleted()))
+                }
                 arr.put(
                     JSONObject()
                         .put("id", p.id)
                         .put("title", p.title)
-                        .put("status", p.status.name)
-                        .put("horizon", PlannerEngine.formatPlanHorizonBadge(p, todayKey))
-                        .put("percent", prog.percent)
-                        .put("progress_label", prog.sourceLabel)
-                        .put("note", p.note),
+                        .put("done", p.isCompleted())
+                        .put("period", PlannerEngine.planPeriodTag(p, todayKey) ?: "")
+                        .put("note", p.note)
+                        .put("sub_plans", subsArr),
                 )
             }
             val payload = JSONObject()
-                .put("stage_focus", data.stageFocus.text)
-                .put("total", filtered.size)
+                .put("total", list.size)
                 .put("plans", arr)
             return PluginActionResult(
                 ok = true,
-                summary = "当前共有 ${filtered.size} 项规划",
+                summary = "当前共有 ${list.size} 项规划",
                 payloadJson = payload.toString(),
             )
         }

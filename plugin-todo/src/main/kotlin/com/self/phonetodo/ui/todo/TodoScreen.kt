@@ -68,7 +68,6 @@ private enum class AllTodoFilter(val label: String) {
     ALL("全部"),
     UNSCHEDULED("未排期"),
     SCHEDULED("已排期"),
-    FROM_PLAN("来自规划"),
 }
 
 @Composable
@@ -134,8 +133,7 @@ fun TodoScreen(
     val activeCategories = remember(todoData) { todoData.activeCategories() }
     val categoryNameMap = remember(activeCategories) { activeCategories.associate { it.id to it.name } }
     val activeTodos = remember(todoData) { todoData.activeTodos() }
-    val activePlans = remember(todoData) { todoData.activePlans() }
-    val planById = remember(activePlans) { activePlans.associateBy { it.id } }
+    val planById = emptyMap<String, Plan>()
     val activeHabits = remember(todoData) { todoData.activeHabits().filter { !it.archived } }
     val allPending = remember(activeTodos) { ReminderCalculator.sortPendingTodos(activeTodos.filter { !it.done }) }
 
@@ -250,14 +248,8 @@ fun TodoScreen(
                         onBatchSetPlan = onBatchSetPlan,
                         onToggleExpandParent = ::toggleExpand,
                         onAddSubtask = onAddSubtask,
-                        onEmptyAction = {
-                            if (activePlans.isNotEmpty()) {
-                                onSwitchToPlansTab()
-                            } else {
-                                scope.launch { pagerState.animateScrollToPage(1) }
-                            }
-                        },
-                        emptyActionLabel = if (activePlans.isNotEmpty()) "去规划挑下一步" else "去所有待办看看",
+                        onEmptyAction = { scope.launch { pagerState.animateScrollToPage(1) } },
+                        emptyActionLabel = "",
                     )
 
                     else -> AllTodosPage(
@@ -483,13 +475,9 @@ private fun TodayTodosPage(
                     categoryNameMap = categoryNameMap,
                     nowMillis = nowMillis,
                     showCategoryName = true,
-                    emptyTitle = if (isToday) "今日待办已清空" else "${header.title}暂无待办",
-                    emptySubtitle = if (isToday) {
-                        "点右下角加号记下今天要做的事，或去「规划」把下一步行动推到今天。"
-                    } else {
-                        "点右下角加号即可安排到 ${header.title}。"
-                    },
-                    emptyActionLabel = if (isToday) emptyActionLabel else null,
+                    emptyTitle = if (isToday) "今日暂无待办" else "${header.title}暂无待办",
+                    emptySubtitle = "",
+                    emptyActionLabel = null,
                     onEmptyAction = onEmptyAction,
                     onToggleTodo = onToggleTodo,
                     onEditTodo = onEditTodo,
@@ -549,13 +537,12 @@ private fun AllTodosPage(
     onAddSubtask: (String, String) -> Unit,
     onToggleShowDone: () -> Unit,
 ) {
-    val filtered = remember(activeTodos, allFilter, selectedCategoryFilter, planById) {
+    val filtered = remember(activeTodos, allFilter, selectedCategoryFilter) {
         activeTodos.filter { t ->
             val matchesScopeFilter = when (allFilter) {
                 AllTodoFilter.ALL -> true
                 AllTodoFilter.UNSCHEDULED -> t.reminder == null && (t.planScope == PlanScope.BACKLOG || (t.planScope == null && t.planTarget == null))
                 AllTodoFilter.SCHEDULED -> t.reminder != null || (t.planScope == PlanScope.DAY && !t.planTarget.isNullOrBlank())
-                AllTodoFilter.FROM_PLAN -> t.planId != null && t.planId in planById
             }
             if (!matchesScopeFilter) return@filter false
             when (selectedCategoryFilter) {
@@ -629,12 +616,11 @@ private fun AllTodosPage(
                 nowMillis = nowMillis,
                 showCategoryName = selectedCategoryFilter == null,
                 emptyTitle = when (allFilter) {
-                    AllTodoFilter.FROM_PLAN -> "暂无关联规划的待办"
-                    AllTodoFilter.UNSCHEDULED -> "暂无未排期事项"
-                    AllTodoFilter.SCHEDULED -> "暂无已排期事项"
-                    AllTodoFilter.ALL -> "暂无未完成待办"
+                    AllTodoFilter.UNSCHEDULED -> "暂无未排期待办"
+                    AllTodoFilter.SCHEDULED -> "暂无已排期待办"
+                    AllTodoFilter.ALL -> "暂无待办"
                 },
-                emptySubtitle = "随手记下要做的事；未定日期不会催办，随时点右侧日历图标安排到今天或某一天。",
+                emptySubtitle = "",
                 emptyActionLabel = null,
                 onEmptyAction = {},
                 onToggleTodo = onToggleTodo,

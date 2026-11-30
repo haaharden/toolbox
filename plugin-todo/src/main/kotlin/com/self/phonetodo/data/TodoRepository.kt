@@ -39,6 +39,12 @@ data class TodoToggleResult(
     val allLinkedTodosDonePlan: Plan? = null,
 )
 
+data class PlanToggleResult(
+    val previous: Plan,
+    /** Non-null when completing the last sub-plan auto-completed its parent plan. */
+    val autoCompletedParentTitle: String? = null,
+)
+
 class TodoRepository internal constructor(private val dataDir: File) {
 
     constructor(context: Context) : this(File(context.filesDir, "phone-todo-data"))
@@ -964,29 +970,140 @@ class TodoRepository internal constructor(private val dataDir: File) {
         color: String = "pine",
         pinned: Boolean = false,
         milestones: List<PlanMilestone> = emptyList(),
+        parentId: String? = null,
     ): Plan? {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return null
         val now = System.currentTimeMillis()
-        val plan = Plan(
-            id = "pl_${UUID.randomUUID()}",
-            title = trimmed,
-            note = note.trim(),
-            status = status,
-            horizonType = horizonType,
-            periodKey = if (horizonType == PlanHorizonType.OPEN) null else periodKey?.takeIf { it.isNotBlank() },
-            color = color.ifBlank { "pine" },
-            pinned = pinned,
-            manualProgress = null,
-            milestones = milestones,
-            createdAt = now,
-            updatedAt = now,
-            deletedAt = null,
-        )
+        var created: Plan? = null
         updateData { current ->
-            current.copy(plans = listOf(plan) + current.plans)
+            val resolvedParentId = parentId?.let { pid ->
+                val p = current.activePlans().firstOrNull { it.id == pid }
+                p?.parentId ?: p?.id
+            }
+            val plan = Plan(
+                id = "pl_${UUID.randomUUID()}",
+                title = trimmed,
+                note = note.trim(),
+                done = status == PlanStatus.COMPLETED,
+                doneAt = if (status == PlanStatus.COMPLETED) now else null,
+                parentId = resolvedParentId,
+                status = status,
+                horizonType = horizonType,
+                periodKey = if (horizonType == PlanHorizonType.OPEN) null else periodKey?.takeIf { it.isNotBlank() },
+                color = color.ifBlank { "pine" },
+                pinned = if (resolvedParentId != null) false else pinned,
+                manualProgress = null,
+                milestones = milestones,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+            )
+            created = plan
+            val nextPlans = if (resolvedParentId != null) {
+                current.plans.map { existing ->
+                    if (existing.id == resolvedParentId && existing.isCompleted()) {
+                        existing.copy(done = false, doneAt = null, status = PlanStatus.ACTIVE, updatedAt = now)
+                    } else {
+                        existing
+                    }
+                }
+            } else {
+                current.plans
+            }
+            current.copy(plans = listOf(plan) + nextPlans)
         }
-        return plan
+        return created
+    }
+
+    fun addSubPlan(parentId: String, title: String): Plan? {
+        val current = _data.value.activePlans()
+        val parent = current.firstOrNull { it.id == parentId } ?: return null
+        val root = parent.parentId?.let { pid -> current.firstOrNull { it.id == pid } } ?: parent
+        return addPlan(
+            title = title,
+            note = "",
+            status = PlanStatus.ACTIVE,
+            horizonType = PlanHorizonType.OPEN,
+            periodKey = null,
+            color = root.color,
+            pinned = false,
+            parentId = root.id,
+        )
+    }
+
+    fun togglePlanDone(planId: String, now: Long = System.currentTimeMillis()): PlanToggleResult? {
+        var result: PlanToggleResult? = null
+        val mutated = synchronized(lock) {
+            val current = _data.value
+            val target = current.activePlans().firstOrNull { it.id == planId } ?: return null
+            val nextDone = !target.isCompleted()
+            val nextStatus = if (nextDone) PlanStatus.COMPLETED else PlanStatus.ACTIVE
+
+            var updatedPlans = current.plans.map { p ->
+                if (p.id != planId) return@map p
+                p.copy(
+                    done = nextDone,
+                    doneAt = if (nextDone) now else null,
+                    status = nextStatus,
+                    updatedAt = now,
+                )
+            }
+
+            var autoCompletedParentTitle: String? = null
+            if (target.parentId == null && nextDone) {
+                updatedPlans = updatedPlans.map { child ->
+                    if (child.deletedAt == null && child.parentId == target.id && !child.isCompleted()) {
+                        child.copy(done = true, doneAt = now, status = PlanStatus.COMPLETED, updatedAt = now)
+                    } else {
+                        child
+                    }
+                }
+            } else if (target.parentId != null) {
+                val pid = target.parentId
+                val parent = updatedPlans.firstOrNull { it.deletedAt == null && it.id == pid }
+                if (parent != null) {
+                    val siblings = updatedPlans.filter { it.deletedAt == null && it.parentId == pid }
+                    if (nextDone && siblings.isNotEmpty() && siblings.all { it.isCompleted() } && !parent.isCompleted()) {
+                        autoCompletedParentTitle = parent.title
+                        updatedPlans = updatedPlans.map { item ->
+                            if (item.id == pid) {
+                                item.copy(done = true, doneAt = now, status = PlanStatus.COMPLETED, updatedAt = now)
+                            } else {
+                                item
+                            }
+                        }
+                    } else if (!nextDone && parent.isCompleted()) {
+                        updatedPlans = updatedPlans.map { item ->
+                            if (item.id == pid) {
+                                item.copy(done = false, doneAt = null, status = PlanStatus.ACTIVE, updatedAt = now)
+                            } else {
+                                item
+                            }
+                        }
+                    }
+                }
+            }
+
+            val nextData = current.copy(version = DATA_VERSION, plans = updatedPlans)
+            writeAtomic(nextData)
+            _data.value = nextData
+            result = PlanToggleResult(previous = target, autoCompletedParentTitle = autoCompletedParentTitle)
+            nextData
+        }
+        onDataMutated?.invoke(mutated, true)
+        return result
+    }
+
+    /** Creates an independent Today Todo from a Plan or sub-plan (decoupled one-tap linkage). */
+    fun sendPlanToTodayTodo(planId: String, todayKey: String): Todo? {
+        val plan = _data.value.activePlans().firstOrNull { it.id == planId } ?: return null
+        return addTodo(
+            text = plan.title,
+            planScope = PlanScope.DAY,
+            planTarget = todayKey,
+            planId = null,
+        )
     }
 
     fun updatePlan(plan: Plan) {
@@ -1110,7 +1227,11 @@ class TodoRepository internal constructor(private val dataDir: File) {
             previous = target
             current.copy(
                 plans = current.plans.map { p ->
-                    if (p.id == planId) p.copy(deletedAt = now, updatedAt = now) else p
+                    if (p.id == planId || (p.deletedAt == null && p.parentId == planId)) {
+                        p.copy(deletedAt = now, updatedAt = now)
+                    } else {
+                        p
+                    }
                 },
             )
         }
@@ -1124,7 +1245,13 @@ class TodoRepository internal constructor(private val dataDir: File) {
             val restored = snapshot.copy(deletedAt = null, updatedAt = now)
             current.copy(
                 plans = if (exists) {
-                    current.plans.map { if (it.id == snapshot.id) restored else it }
+                    current.plans.map {
+                        when {
+                            it.id == snapshot.id -> restored
+                            it.parentId == snapshot.id && it.deletedAt != null -> it.copy(deletedAt = null, updatedAt = now)
+                            else -> it
+                        }
+                    }
                 } else {
                     listOf(restored) + current.plans
                 },
@@ -1218,14 +1345,12 @@ class TodoRepository internal constructor(private val dataDir: File) {
     }
 
     /**
-     * Migrates a legacy Week/Month todo (and its subtasks, if any) into a first-class personal Plan:
-     * - Parent text becomes the Plan title;
-     * - Existing subtasks become top-level linked Todos under the new Plan;
-     * - The legacy shell parent todo is soft-deleted cleanly.
+     * Migrates a legacy Week/Month todo (and its subtasks, if any) into a Plan + sub-plans.
      */
     fun migrateLegacyTodoToPlan(todoId: String): Plan? {
         val snapshot = _data.value
         val legacy = snapshot.activeTodos().firstOrNull { it.id == todoId && it.parentId == null } ?: return null
+        val legacySubs = snapshot.activeTodos().filter { it.parentId == legacy.id }
         val horizon = if (legacy.planScope == PlanScope.MONTH && !legacy.planTarget.isNullOrBlank()) {
             PlanHorizonType.MONTH
         } else {
@@ -1241,19 +1366,26 @@ class TodoRepository internal constructor(private val dataDir: File) {
         ) ?: return null
 
         val now = System.currentTimeMillis()
+        val migratedSubPlans = legacySubs.map { sub ->
+            Plan(
+                id = "pl_${UUID.randomUUID()}",
+                title = sub.text,
+                done = sub.done,
+                doneAt = sub.doneAt,
+                parentId = created.id,
+                status = if (sub.done) PlanStatus.COMPLETED else PlanStatus.ACTIVE,
+                createdAt = sub.createdAt,
+                updatedAt = now,
+            )
+        }
         updateData { current ->
             current.copy(
+                plans = migratedSubPlans + current.plans,
                 todos = current.todos.map { t ->
-                    when {
-                        t.id == legacy.id -> t.copy(deletedAt = now, updatedAt = now)
-                        t.deletedAt == null && t.parentId == legacy.id -> t.copy(
-                            parentId = null,
-                            planId = created.id,
-                            planScope = if (t.planScope == PlanScope.DAY) PlanScope.DAY else PlanScope.BACKLOG,
-                            planTarget = if (t.planScope == PlanScope.DAY) t.planTarget else null,
-                            updatedAt = now,
-                        )
-                        else -> t
+                    if (t.id == legacy.id || (t.deletedAt == null && t.parentId == legacy.id)) {
+                        t.copy(deletedAt = now, updatedAt = now)
+                    } else {
+                        t
                     }
                 },
             )

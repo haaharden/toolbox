@@ -942,61 +942,48 @@ class PhoneTodoUnitTests {
     }
 
     @Test
-    fun plans_decoupledProgressLinkageMemoPromotionAndLegacyMigration() {
+    fun plans_subPlansCascadeSendToTodayMemoPromotionAndLegacyMigration() {
         val tempDir = Files.createTempDirectory("phonetodo_plans").toFile()
         try {
             val repo = TodoRepository(tempDir)
             val plan = repo.addPlan(
                 title = "Toolbox 规划重构",
-                note = "规划与待办解耦但联动",
-                status = PlanStatus.ACTIVE,
+                note = "简洁直观",
                 horizonType = PlanHorizonType.QUARTER,
                 periodKey = "2026-Q4",
-                color = "pine",
             )!!
 
-            // 1. Standalone plan supports manual progress without any todos/milestones
-            repo.setPlanManualProgress(plan.id, 35)
-            val manualProg = PlannerEngine.computePlanProgress(
-                repo.data.value.activePlans().first { it.id == plan.id },
-                emptyList(),
-            )
-            assertTrue(manualProg.isManual)
-            assertEquals(35, manualProg.percent)
+            // 1. Sub-plans cascade completion & reopen just like Todos
+            val sub1 = repo.addSubPlan(plan.id, "重构规划页")!!
+            val sub2 = repo.addSubPlan(plan.id, "精简文案")!!
+            val r1 = repo.togglePlanDone(sub1.id)!!
+            assertNull(r1.autoCompletedParentTitle)
+            assertFalse(repo.data.value.activePlans().first { it.id == plan.id }.isCompleted())
 
-            // 2. Adding milestones & linked todos switches automatically to computed progress
-            val ms = repo.addPlanMilestone(plan.id, "完成数据模型")!!
-            val t1 = repo.addTodo(text = "改 TodoScreen", planScope = PlanScope.DAY, planTarget = "2026-11-30", planId = plan.id)!!
-            val t2 = repo.addTodo(text = "写单元测试", planScope = PlanScope.BACKLOG, planTarget = null, planId = plan.id)!!
-            repo.togglePlanMilestone(plan.id, ms.id)
-            val r1 = repo.toggleTodoDone(t1.id)!!
-            assertNull(r1.allLinkedTodosDonePlan)
+            val r2 = repo.togglePlanDone(sub2.id)!!
+            assertEquals(plan.title, r2.autoCompletedParentTitle)
+            assertTrue(repo.data.value.activePlans().first { it.id == plan.id }.isCompleted())
 
-            val midProg = PlannerEngine.computePlanProgress(
-                repo.data.value.activePlans().first { it.id == plan.id },
-                repo.data.value.activeTodos().filter { it.planId == plan.id },
-            )
-            assertFalse(midProg.isManual)
-            assertEquals(2, midProg.done)
-            assertEquals(3, midProg.total)
-            assertEquals(66, midProg.percent)
+            // Unchecking a sub-plan automatically reopens parent
+            repo.togglePlanDone(sub2.id)
+            assertFalse(repo.data.value.activePlans().first { it.id == plan.id }.isCompleted())
 
-            // 3. Completing the last linked todo reports allLinkedTodosDonePlan
-            val r2 = repo.toggleTodoDone(t2.id)!!
-            assertEquals(plan.id, r2.allLinkedTodosDonePlan?.id)
+            // 2. One-tap send Plan/Sub-plan to Today Todo (completely decoupled)
+            val sent = repo.sendPlanToTodayTodo(sub2.id, "2026-11-30")!!
+            assertEquals("精简文案", sent.text)
+            assertEquals(PlanScope.DAY, sent.planScope)
+            assertEquals("2026-11-30", sent.planTarget)
+            assertNull(sent.planId)
 
-            // 4. Memo -> Plan promotion & append note
+            // 3. Memo -> Plan promotion
             val m1 = repo.addMemo("读完《深入理解计算机系统》\n每周至少精读一章")!!
             val promoted = repo.convertMemoToPlan(m1.id)!!
             assertEquals("读完《深入理解计算机系统》", promoted.title)
             assertEquals("每周至少精读一章", promoted.note)
-            val m2 = repo.addMemo("重点做完前四章实验")!!
-            assertTrue(repo.appendMemoToPlanNote(m2.id, promoted.id))
-            assertTrue(repo.data.value.activePlans().first { it.id == promoted.id }.note.contains("重点做完前四章实验"))
 
-            // 5. Legacy Week/Month parent + subtasks cleanly migrate into a first-class Plan
+            // 4. Legacy Week/Month parent + subtasks migrate into a Plan + sub-plans
             val legacyParent = repo.addTodo(text = "12月发布大版本", planScope = PlanScope.MONTH, planTarget = "2026-12")!!
-            val legacySub = repo.addSubtask(legacyParent.id, "打包 APK")!!
+            repo.addSubtask(legacyParent.id, "打包 APK")!!
             assertEquals(1, PlannerEngine.legacyWeekMonthTodos(repo.data.value.activeTodos()).size)
 
             val migratedPlan = repo.migrateLegacyTodoToPlan(legacyParent.id)!!
@@ -1004,9 +991,8 @@ class PhoneTodoUnitTests {
             assertEquals(PlanHorizonType.MONTH, migratedPlan.horizonType)
             assertEquals("2026-12", migratedPlan.periodKey)
             assertNull(repo.data.value.activeTodos().firstOrNull { it.id == legacyParent.id })
-            val migratedChild = repo.data.value.activeTodos().first { it.id == legacySub.id }
-            assertNull(migratedChild.parentId)
-            assertEquals(migratedPlan.id, migratedChild.planId)
+            val migratedSubPlans = repo.data.value.activePlans().filter { it.parentId == migratedPlan.id }
+            assertEquals(listOf("打包 APK"), migratedSubPlans.map { it.title })
         } finally {
             tempDir.deleteRecursively()
         }
