@@ -2,36 +2,24 @@ package com.self.phonetodo.ui.plan
 
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,12 +46,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,10 +56,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -87,9 +68,10 @@ import androidx.compose.ui.unit.dp
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanHorizonType
+import com.self.phonetodo.ui.components.EditorSheetContainer
+import com.self.phonetodo.ui.components.EditorSheetController
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -117,8 +99,6 @@ fun PlanEditorSheet(
         closeSheet: Boolean,
     ) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val view = LocalView.current
@@ -150,31 +130,6 @@ fun PlanEditorSheet(
     LaunchedEffect(addingSubPlan, editingDraftIndex) {
         if (addingSubPlan) {
             runCatching { subInputFocus.requestFocus() }
-        }
-    }
-
-    val enterProgress = remember { Animatable(0f) }
-    val dragOffsetPx = remember { Animatable(0f) }
-    var sheetHeightPx by remember { mutableFloatStateOf(with(density) { 560.dp.toPx() }) }
-    var isClosing by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        enterProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        )
-    }
-
-    fun closeWithAnimation(afterClose: () -> Unit) {
-        if (isClosing) return
-        isClosing = true
-        hideKeyboard()
-        scope.launch {
-            enterProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 165, easing = FastOutSlowInEasing),
-            )
-            afterClose()
         }
     }
 
@@ -214,193 +169,104 @@ fun PlanEditorSheet(
         }
     }
 
-    fun dismissAutoSave() {
-        val committedSub = commitSubDraftIfAny()
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        commitSubDraftIfAny()
         val clean = title.trim()
         val shouldSave = clean.isNotEmpty() && (editingPlan == null || hasMainChanges())
-        val subsToCreate = if (editingPlan == null) draftSubPlans.toList() else emptyList()
-        closeWithAnimation {
-            if (shouldSave) {
-                onSave(clean, note.trim(), horizonType, periodKey, pinned, subsToCreate, true, true)
-            } else {
-                if (committedSub) {
-                    // Sub-plan was already saved directly to repository; close cleanly
-                    onDismiss()
-                } else {
-                    onDismiss()
-                }
+        if (shouldSave) {
+            // Persist synchronously BEFORE exit animation so edits can never be lost
+            val subsToCreate = if (editingPlan == null) draftSubPlans.toList() else emptyList()
+            onSave(clean, note.trim(), horizonType, periodKey, pinned, subsToCreate, true, false)
+        }
+        controller.closeWithAnimation(onDismiss)
+    }
+
+    EditorSheetContainer(
+        topInsetPadding = 76.dp,
+        initialHeightDp = 560.dp,
+        surfaceModifier = Modifier.imePadding(),
+        onBack = onBackToParent?.let { backToParent ->
+            {
+                hideKeyboard()
+                saveInPlaceIfChanged()
+                backToParent()
             }
-        }
-    }
-
-    fun handleBackPress() {
-        if (onBackToParent != null) {
-            hideKeyboard()
-            saveInPlaceIfChanged()
-            onBackToParent()
-        } else {
-            dismissAutoSave()
-        }
-    }
-
-    // Always keep fresh lambdas for pointerInput(Unit) / draggable callbacks!
-    val latestDismissAutoSave by rememberUpdatedState(::dismissAutoSave)
-    val latestHideKeyboard by rememberUpdatedState(::hideKeyboard)
-
-    BackHandler(enabled = !isClosing) { handleBackPress() }
-
-    val dismissThresholdPx = with(density) { 100.dp.toPx() }
-    val handleDragState = rememberDraggableState { delta ->
-        if (!isClosing) {
-            scope.launch {
-                dragOffsetPx.snapTo((dragOffsetPx.value + delta).coerceAtLeast(0f))
-            }
-        }
-    }
-
-    val scrimAlpha = (0.44f * enterProgress.value * (1f - (dragOffsetPx.value / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)))
-        .coerceIn(0f, 0.44f)
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Dimmed backdrop — tapping outside ALWAYS invokes the latest auto-save closure
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { latestDismissAutoSave() })
-                },
-        )
-
-        Surface(
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .statusBarsPadding()
-                .padding(top = 76.dp)
-                .fillMaxWidth()
-                .imePadding()
-                .onSizeChanged { size ->
-                    if (size.height > 0) sheetHeightPx = size.height.toFloat()
-                }
-                .graphicsLayer {
-                    translationY = (1f - enterProgress.value) * sheetHeightPx + dragOffsetPx.value
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { latestHideKeyboard() })
-                },
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Drag handle + header zone (swipe down to auto-save & dismiss)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .draggable(
-                            state = handleDragState,
-                            orientation = Orientation.Vertical,
-                            onDragStarted = { latestHideKeyboard() },
-                            onDragStopped = { velocity ->
-                                if (dragOffsetPx.value > dismissThresholdPx || velocity > 900f) {
-                                    latestDismissAutoSave()
-                                } else {
-                                    scope.launch {
-                                        dragOffsetPx.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-                                        )
-                                    }
-                                }
-                            },
-                        ),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp, bottom = 6.dp),
-                        contentAlignment = Alignment.Center,
+        },
+        onAutoSaveAndClose = { controller -> autoSaveAndClose(controller) },
+        headerContent = { controller ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (onBackToParent != null) 8.dp else 20.dp, end = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onBackToParent != null) {
+                    IconButton(
+                        onClick = {
+                            TodoHaptics.tick(view)
+                            hideKeyboard()
+                            saveInPlaceIfChanged()
+                            onBackToParent()
+                        },
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(36.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)),
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回父规划",
+                            tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = if (onBackToParent != null) 8.dp else 20.dp, end = 12.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (onBackToParent != null) {
-                            IconButton(
-                                onClick = {
-                                    TodoHaptics.tick(view)
-                                    handleBackPress()
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "返回父规划",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when {
-                                    editingPlan == null -> "新建规划"
-                                    isSubPlan -> "编辑子规划"
-                                    else -> "编辑规划"
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (isSubPlan && !parentPlanTitle.isNullOrBlank()) {
-                                Text(
-                                    text = parentPlanTitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        TextButton(onClick = { closeWithAnimation(onDismiss) }) {
-                            Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (onDelete != null) {
-                            TextButton(
-                                onClick = {
-                                    if (onBackToParent != null) {
-                                        hideKeyboard()
-                                        onDelete()
-                                    } else {
-                                        closeWithAnimation(onDelete)
-                                    }
-                                },
-                            ) {
-                                Text("删除", color = MaterialTheme.colorScheme.error)
-                            }
-                        }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            editingPlan == null -> "新建规划"
+                            isSubPlan -> "编辑子规划"
+                            else -> "编辑规划"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isSubPlan && !parentPlanTitle.isNullOrBlank()) {
+                        Text(
+                            text = parentPlanTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp)
-                        .navigationBarsPadding()
-                        .padding(top = 4.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
+                TextButton(onClick = { controller.closeWithAnimation(onDismiss) }) {
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (onDelete != null) {
+                    TextButton(
+                        onClick = {
+                            if (onBackToParent != null) {
+                                hideKeyboard()
+                                onDelete()
+                            } else {
+                                controller.closeWithAnimation(onDelete)
+                            }
+                        },
+                    ) {
+                        Text("删除", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        },
+        bodyContent = { controller ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+                    .padding(top = 4.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                     OutlinedTextField(
                         value = title,
                         onValueChange = { if (it.length <= 160) title = it },
@@ -753,7 +619,7 @@ fun PlanEditorSheet(
                                     saveInPlaceIfChanged()
                                     onSendToTodayTodo()
                                 },
-                                enabled = !isClosing,
+                                enabled = !controller.isClosing,
                                 modifier = Modifier.height(50.dp),
                                 shape = RoundedCornerShape(14.dp),
                             ) {
@@ -762,6 +628,7 @@ fun PlanEditorSheet(
                         }
                         Button(
                             onClick = {
+                                if (controller.isClosing) return@Button
                                 commitSubDraftIfAny()
                                 val cleanTitle = title.trim()
                                 if (cleanTitle.isNotEmpty()) {
@@ -772,13 +639,12 @@ fun PlanEditorSheet(
                                         onSave(cleanTitle, note.trim(), horizonType, periodKey, pinned, subsToCreate, false, false)
                                         onBackToParent()
                                     } else {
-                                        closeWithAnimation {
-                                            onSave(cleanTitle, note.trim(), horizonType, periodKey, pinned, subsToCreate, false, true)
-                                        }
+                                        onSave(cleanTitle, note.trim(), horizonType, periodKey, pinned, subsToCreate, false, false)
+                                        controller.closeWithAnimation(onDismiss)
                                     }
                                 }
                             },
-                            enabled = title.isNotBlank() && !isClosing,
+                            enabled = title.isNotBlank() && !controller.isClosing,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp),
@@ -795,7 +661,6 @@ fun PlanEditorSheet(
                         }
                     }
                 }
-            }
-        }
-    }
+        },
+    )
 }

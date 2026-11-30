@@ -1318,8 +1318,8 @@ private fun TodoPluginRoot(
                     .filter { it.parentId == parent.id }
                     .sortedWith(compareBy<Todo> { it.done }.thenBy { it.createdAt })
             }.orEmpty()
-            val defaultScope = if (isAllTodoView) PlanScope.BACKLOG else PlanScope.DAY
-            val defaultTarget = if (isAllTodoView) null else activeViewedDay
+            val defaultScope = PlanScope.DAY
+            val defaultTarget = if (isAllTodoView) todayKey else activeViewedDay
 
             TodoEditorSheet(
                 editingTodo = liveEditing,
@@ -1330,7 +1330,7 @@ private fun TodoPluginRoot(
                 defaultTimeZone = settings.defaultTimeZone,
                 defaultPlanScope = defaultScope,
                 defaultPlanTarget = defaultTarget,
-                defaultReminderOn = false,
+                defaultReminderOn = true,
                 subtasks = liveSubtasks,
                 onToggleSubtask = { subId -> plugin.todoRepository.toggleTodoDone(subId) },
                 onAddSubtask = liveEditing?.let { parent ->
@@ -1343,7 +1343,7 @@ private fun TodoPluginRoot(
                 onSetSubtaskPlan = { subId, sc, tgt -> plugin.todoRepository.setTodoPlan(subId, sc, tgt) },
                 onDeleteSubtask = { subId -> plugin.todoRepository.deleteTodo(subId) },
                 onDismiss = { showTodoEditor = false },
-                onSave = { text, catId, reminder, strongAlert, pinned, pScope, pTarget, pId, autoSaved ->
+                onSave = { text, catId, reminder, strongAlert, pinned, pScope, pTarget, pId, autoSaved, closeSheet ->
                     val target = liveEditing
                     if (target == null) {
                         plugin.todoRepository.addTodo(
@@ -1370,7 +1370,9 @@ private fun TodoPluginRoot(
                             ),
                         )
                     }
-                    showTodoEditor = false
+                    if (closeSheet) {
+                        showTodoEditor = false
+                    }
                     if (autoSaved) {
                         Toast.makeText(activity, "已自动保存", Toast.LENGTH_SHORT).show()
                     }

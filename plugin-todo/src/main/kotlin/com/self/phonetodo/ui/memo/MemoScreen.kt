@@ -344,7 +344,13 @@ fun MemoScreen(
     val editTarget = editingMemo
     if (editTarget != null) {
         AlertDialog(
-            onDismissRequest = { editingMemo = null },
+            onDismissRequest = {
+                val trimmed = editingText.trim()
+                if (trimmed.isNotEmpty() && trimmed != editTarget.content.trim()) {
+                    onUpdateMemo(editTarget.id, trimmed)
+                }
+                editingMemo = null
+            },
             title = { Text("编辑碎碎念") },
             text = {
                 OutlinedTextField(
