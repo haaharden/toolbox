@@ -3,6 +3,7 @@ package com.self.toolbox.pluginapi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -19,6 +20,7 @@ data class VerifiedBundleManifest(
     val sha256Hex: String,
     val sizeBytes: Long,
     val issuedAt: String,
+    val minHostApi: Int = ToolboxSdkVersion.HOST_API_LEVEL,
 )
 
 /**
@@ -70,6 +72,7 @@ object SignedBundleVerifier {
         val expectedSha = payload.stringField("sha256").trim().lowercase()
         val expectedSize = payload["size"]?.jsonPrimitive?.longOrNull ?: -1L
         val issuedAt = payload.stringField("issuedAt").trim()
+        val minHostApi = payload["minHostApi"]?.jsonPrimitive?.intOrNull ?: ToolboxSdkVersion.HOST_API_LEVEL
 
         require(manifestTag.isNotEmpty() && expectedSha.length == 64) {
             "签名清单缺少版本或摘要字段"
@@ -113,6 +116,7 @@ object SignedBundleVerifier {
             sha256Hex = actualSha,
             sizeBytes = bundleBytes.size.toLong(),
             issuedAt = issuedAt,
+            minHostApi = minHostApi,
         )
     }
 

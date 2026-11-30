@@ -22,12 +22,15 @@ import java.util.concurrent.ConcurrentHashMap
  * Pure zero-coupling Toolbox Application shell.
  *
  * Notice what is NOT here:
- * - ZERO imports of any concrete plugin (`:plugin-zai`, `:plugin-todo`, etc.)
+ * - ZERO imports of any concrete plugin (`zai`, `todo`, etc.)
  * - ZERO plugin-specific interface delegations
  * - ZERO eager heavy initialization (each plugin registers lazy service providers in < 0.1 ms)
  *
- * Built-in plugins are auto-discovered via `ServiceLoader<ToolboxPlugin>`, and independently
- * packaged dynamic mini-app plugins are loaded live from [DynamicPluginManager].
+ * Plugin loading order:
+ * 1. Native `.tbx` DEX plugins managed by [NativePluginManager] (seeded from Release APK baseline
+ *    assets and updated independently from each plugin's GitHub Release).
+ * 2. Static `ServiceLoader<ToolboxPlugin>` fallback (active in Debug builds for fast iteration).
+ * 3. Dynamic WebView mini-app plugins loaded live from [DynamicPluginManager].
  */
 class ToolboxApplication : Application(), ToolboxHostApp {
 
@@ -36,10 +39,13 @@ class ToolboxApplication : Application(), ToolboxHostApp {
     lateinit var settingsStore: ToolboxSettingsStore
         private set
 
+    lateinit var nativePluginManager: NativePluginManager
+        private set
+
     lateinit var dynamicPluginManager: DynamicPluginManager
         private set
 
-    private var builtInPlugins: List<ToolboxPlugin> = emptyList()
+    private var nativePlugins: List<ToolboxPlugin> = emptyList()
 
     private val _pluginsFlow = MutableStateFlow<List<ToolboxPlugin>>(emptyList())
     val pluginsFlow: StateFlow<List<ToolboxPlugin>> = _pluginsFlow.asStateFlow()
@@ -67,13 +73,25 @@ class ToolboxApplication : Application(), ToolboxHostApp {
         super.onCreate()
         settingsStore = ToolboxSettingsStore(this)
         ToolboxShellComponents.init(this, services)
-        builtInPlugins = discoverBuiltInPlugins()
+
+        // 1. Native `.tbx` DEX plugin runtime: promote staged updates -> watchdog -> seed baselines -> load
+        nativePluginManager = NativePluginManager(File(filesDir, "native_plugins"))
+        nativePluginManager.applyStagedUpdatesIfAny()
+        nativePluginManager.evaluateBootWatchdog()
+        nativePluginManager.seedBaselinesIfNeeded(this)
+        val loadedTbxPlugins = nativePluginManager.loadAllNativePlugins(this, classLoader)
+
+        // 2. Static Debug fallback (empty in Release builds; overridden by `.tbx` if both exist)
+        val staticPlugins = discoverStaticPlugins()
+        nativePlugins = mergeNativePlugins(loadedTbxPlugins, staticPlugins)
+
+        // 3. Dynamic WebView mini-app plugins
         dynamicPluginManager = DynamicPluginManager(File(filesDir, "dynamic_plugins"))
 
         rebuildPluginList(dynamicPluginManager.plugins.value)
 
         val settings = settingsStore.settings.value
-        builtInPlugins.forEach { plugin ->
+        nativePlugins.forEach { plugin ->
             if (settings.isPluginEnabled(plugin.id)) {
                 // Lightweight lazy registration only — heavy runtimes boot on first use!
                 plugin.onRegisterServices(this, services)
@@ -89,16 +107,26 @@ class ToolboxApplication : Application(), ToolboxHostApp {
         }
     }
 
-    private fun discoverBuiltInPlugins(): List<ToolboxPlugin> =
+    private fun discoverStaticPlugins(): List<ToolboxPlugin> =
         ServiceLoader.load(ToolboxPlugin::class.java, classLoader)
             .toList()
             .distinctBy { it.id }
             .sortedWith(compareBy<ToolboxPlugin> { it.order }.thenBy { it.id })
 
+    private fun mergeNativePlugins(
+        dynamicNative: List<ToolboxPlugin>,
+        staticFallback: List<ToolboxPlugin>,
+    ): List<ToolboxPlugin> {
+        val byId = linkedMapOf<String, ToolboxPlugin>()
+        dynamicNative.forEach { byId[it.id] = it }
+        staticFallback.forEach { if (it.id !in byId) byId[it.id] = it }
+        return byId.values.sortedWith(compareBy<ToolboxPlugin> { it.order }.thenBy { it.id })
+    }
+
     private fun rebuildPluginList(dynamicList: List<ToolboxPlugin>) {
-        val builtInIds = builtInPlugins.map { it.id }.toSet()
-        val filteredDynamic = dynamicList.filter { it.id !in builtInIds }
-        _pluginsFlow.value = (builtInPlugins + filteredDynamic)
+        val nativeIds = nativePlugins.map { it.id }.toSet()
+        val filteredDynamic = dynamicList.filter { it.id !in nativeIds }
+        _pluginsFlow.value = (nativePlugins + filteredDynamic)
             .sortedWith(compareBy<ToolboxPlugin> { it.order }.thenBy { it.id })
     }
 

@@ -84,6 +84,7 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
     override val subtitle: String = "个人 AI 对话与手机自动化操控"
     override val icon = Icons.Rounded.AutoAwesome
     override val accentColor: Color = Color(0xFF34C7A8)
+    override val versionName: String = BuildConfig.PLUGIN_VERSION
     override val order: Int = 10
 
     override val updatableUnits: List<PluginUpdatableUnit> = listOf(

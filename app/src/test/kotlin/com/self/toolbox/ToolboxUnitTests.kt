@@ -348,6 +348,89 @@ class ToolboxUnitTests {
         }
     }
 
+    @Test
+    fun `native plugin manager enforces ECDSA signature, dex integrity, hostApi staging, rollback and crash-loop guard`() {
+        val kp = generateEcKeyPair()
+        val pubB64 = Base64.getEncoder().encodeToString(kp.public.encoded)
+        val tempDir = Files.createTempDirectory("toolbox_native_test").toFile()
+        try {
+            val mgr = NativePluginManager(
+                baseDir = tempDir,
+                hostApiLevel = 1,
+                publicKeySpkiBase64 = pubB64,
+            )
+
+            // 1. Signed v1.0.0 native .tbx install extracts assets and marks .tbx read-only
+            val tbxV1 = buildTestNativeTbx(
+                id = "zai",
+                name = "Zai 助手",
+                version = "1.0.0",
+                minHostApi = 1,
+                dexPayload = "dex-v1-bytes",
+                assetEntries = mapOf("assets/pi/index.js" to "console.log('v1');"),
+            )
+            val sigV1 = buildSignedManifestJson(kp, id = "zai", tag = "1.0.0", bytes = tbxV1, minHostApi = 1)
+            val recV1 = mgr.installTbxBytes(
+                tbxBytes = tbxV1,
+                signedManifestJson = sigV1,
+                expectedId = "zai",
+                expectedVersion = "1.0.0",
+                markBootGuard = false,
+            ).getOrThrow()
+            assertEquals("1.0.0", recV1.manifest.version)
+            assertFalse(recV1.canRollback)
+            assertFalse("Live .tbx must be read-only for Android 14+ DCL", recV1.tbxFile.canWrite())
+            assertEquals("console.log('v1');", File(recV1.assetsDir!!, "pi/index.js").readText())
+
+            // 2. Reject tampered .tbx bytes
+            val tampered = tbxV1.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
+            assertTrue(mgr.installTbxBytes(tampered, sigV1, expectedId = "zai", expectedVersion = "1.0.0").isFailure)
+
+            // 3. Reject incompatible minHostApi when activating immediately
+            val tbxApi2 = buildTestNativeTbx(id = "zai", name = "Zai 助手", version = "2.0.0", minHostApi = 2, dexPayload = "dex-v2")
+            val sigApi2 = buildSignedManifestJson(kp, id = "zai", tag = "2.0.0", bytes = tbxApi2, minHostApi = 2)
+            assertTrue(mgr.installTbxBytes(tbxApi2, sigApi2, stageOnly = false).isFailure)
+
+            // 4. Stage incompatible v2.0.0 while Host APK update is pending, then promote on hostApiLevel=2
+            val stagedRec = mgr.installTbxBytes(tbxApi2, sigApi2, stageOnly = true).getOrThrow()
+            assertTrue(stagedRec.hasStagedUpdate)
+            assertEquals("2.0.0", stagedRec.stagedVersion)
+            assertEquals("1.0.0", mgr.recordFor("zai")!!.manifest.version)
+            assertTrue(mgr.applyStagedUpdatesIfAny().isEmpty())
+
+            val upgradedMgr = NativePluginManager(baseDir = tempDir, hostApiLevel = 2, publicKeySpkiBase64 = pubB64)
+            assertEquals(listOf("zai"), upgradedMgr.applyStagedUpdatesIfAny())
+            assertEquals("2.0.0", upgradedMgr.recordFor("zai")!!.manifest.version)
+            assertTrue(upgradedMgr.recordFor("zai")!!.canRollback)
+
+            // 5. Crash-loop watchdog: 1st start keeps v2.0.0; 2nd consecutive failed start rolls back to v1.0.0
+            assertTrue(upgradedMgr.evaluateBootWatchdog().isEmpty())
+            assertEquals("2.0.0", upgradedMgr.recordFor("zai")!!.manifest.version)
+
+            val rolledBackIds = upgradedMgr.evaluateBootWatchdog()
+            assertEquals(listOf("zai"), rolledBackIds)
+            assertEquals("1.0.0", upgradedMgr.recordFor("zai")!!.manifest.version)
+            assertTrue(upgradedMgr.consumeAutoRollbackNotice()?.contains("zai") == true)
+
+            // 6. Install v1.1.0, confirm healthy boot, then manual rollback restores v1.0.0
+            val tbxV11 = buildTestNativeTbx(id = "zai", name = "Zai 助手", version = "1.1.0", minHostApi = 1, dexPayload = "dex-v11")
+            val sigV11 = buildSignedManifestJson(kp, id = "zai", tag = "1.1.0", bytes = tbxV11, minHostApi = 1)
+            upgradedMgr.installTbxBytes(tbxV11, sigV11).getOrThrow()
+            assertEquals("1.1.0", upgradedMgr.recordFor("zai")!!.manifest.version)
+            upgradedMgr.confirmBootSuccess()
+            assertTrue(upgradedMgr.evaluateBootWatchdog().isEmpty())
+            assertEquals("1.1.0", upgradedMgr.recordFor("zai")!!.manifest.version)
+
+            val manualRollback = upgradedMgr.rollback("zai").getOrThrow()
+            assertEquals("1.0.0", manualRollback.manifest.version)
+        } finally {
+            tempDir.walkBottomUp().forEach {
+                it.setWritable(true)
+                it.delete()
+            }
+        }
+    }
+
     private fun generateEcKeyPair(): KeyPair {
         val kpg = KeyPairGenerator.getInstance("EC")
         kpg.initialize(ECGenParameterSpec("secp256r1"))
@@ -359,6 +442,7 @@ class ToolboxUnitTests {
         id: String,
         tag: String,
         bytes: ByteArray,
+        minHostApi: Int = 1,
     ): String {
         val payload = JsonObject(
             mapOf(
@@ -366,6 +450,7 @@ class ToolboxUnitTests {
                 "tag" to JsonPrimitive(tag),
                 "sha256" to JsonPrimitive(SignedBundleVerifier.sha256Hex(bytes)),
                 "size" to JsonPrimitive(bytes.size.toLong()),
+                "minHostApi" to JsonPrimitive(minHostApi),
                 "issuedAt" to JsonPrimitive("2026-11-30T00:00:00Z"),
             ),
         ).toString()
@@ -376,6 +461,25 @@ class ToolboxUnitTests {
                 "signature" to JsonPrimitive(sig),
             ),
         ).toString()
+    }
+
+    private fun buildTestNativeTbx(
+        id: String,
+        name: String,
+        version: String,
+        minHostApi: Int = 1,
+        dexPayload: String = "fake-dex-bytes",
+        assetEntries: Map<String, String> = emptyMap(),
+    ): ByteArray {
+        val dexBytes = dexPayload.toByteArray(Charsets.UTF_8)
+        val dexSha = SignedBundleVerifier.sha256Hex(dexBytes)
+        val pluginJson = """{"id":"$id","name":"$name","version":"$version","entryClass":"com.example.TestPlugin","minHostApi":$minHostApi,"githubRepo":"haaharden/toolbox-plugin-$id","dexSha256":"$dexSha"}"""
+        val entries = linkedMapOf(
+            "plugin.json" to pluginJson,
+            "classes.dex" to dexPayload,
+        )
+        entries.putAll(assetEntries)
+        return buildZipBytes(entries)
     }
 
     private fun buildTestPluginZip(id: String, name: String, version: String): ByteArray = buildZipBytes(

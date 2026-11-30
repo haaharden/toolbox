@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.self.toolbox.pluginapi.HostShellBridge
+import com.self.toolbox.pluginapi.ToolboxServiceRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -117,6 +119,38 @@ object ToolboxUpdater {
             }
             onProgress(1f)
             outFile
+        }
+    }
+
+    enum class ApkInstallOutcome {
+        SHIZUKU_SILENT_SUCCESS,
+        SYSTEM_INSTALLER_LAUNCHED,
+        PERMISSION_REQUIRED,
+    }
+
+    /**
+     * Attempts silent APK installation via Shizuku when [HostShellBridge] is authorized and ready,
+     * falling back cleanly to Android's standard package installer otherwise.
+     */
+    suspend fun installApkSmart(
+        context: Context,
+        services: ToolboxServiceRegistry,
+        apkFile: File,
+    ): Result<ApkInstallOutcome> {
+        val shell = services.find(HostShellBridge::class.java)
+        if (shell != null && runCatching { shell.ensureConnected() }.getOrDefault(false)) {
+            val size = apkFile.length()
+            val quotedPath = apkFile.absolutePath.replace("'", "'\\''")
+            val cmd = "pm install -r -S $size < '$quotedPath'"
+            val silentRes = runCatching { shell.exec(cmd, timeoutMs = 45_000) }.getOrNull()
+            val output = silentRes?.getOrNull().orEmpty()
+            if (silentRes?.isSuccess == true && output.contains("Success", ignoreCase = true)) {
+                return Result.success(ApkInstallOutcome.SHIZUKU_SILENT_SUCCESS)
+            }
+        }
+        return installApk(context, apkFile).map { launched ->
+            if (launched) ApkInstallOutcome.SYSTEM_INSTALLER_LAUNCHED
+            else ApkInstallOutcome.PERMISSION_REQUIRED
         }
     }
 

@@ -172,6 +172,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     override val subtitle: String = "待办、个人规划、习惯与碎碎念"
     override val icon = Icons.Rounded.CheckCircleOutline
     override val accentColor: Color = Color(0xFF2EA88D)
+    override val versionName: String = BuildConfig.PLUGIN_VERSION
     override val order: Int = 20
 
     override val shortcuts: List<PluginShortcut> = listOf(

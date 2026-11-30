@@ -34,6 +34,8 @@ import com.self.toolbox.pluginapi.PluginStorageSandbox
 import com.self.toolbox.pluginapi.ToolboxHostContext
 import com.self.toolbox.pluginapi.ToolboxServiceRegistry
 import com.self.toolbox.pluginapi.ToolboxThemeMode
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.StateFlow
 
 class ToolboxActivity : ComponentActivity() {
@@ -201,18 +203,51 @@ private fun ToolboxAppHost(
 ) {
     val settings by app.settingsStore.settings.collectAsState()
     val allPlugins by app.pluginsFlow.collectAsState()
+    val nativeRecords by app.nativePluginManager.records.collectAsState()
     val enabledPlugins = remember(allPlugins, settings.disabledPluginIds) {
         allPlugins.filter { settings.isPluginEnabled(it.id) }
     }
     var latestHostRelease by remember { mutableStateOf<ToolboxReleaseInfo?>(null) }
+    var nativePluginUpdates by remember { mutableStateOf<Map<String, NativePluginUpdateInfo>>(emptyMap()) }
+    var officialNativeRegistry by remember { mutableStateOf(NativePluginUpdater.DEFAULT_OFFICIAL_PLUGINS) }
     var hasComponentUpdate by remember { mutableStateOf(false) }
-    val hasAnyUpdate = (latestHostRelease?.isNewer == true) || hasComponentUpdate
+    val hasAnyUpdate = (latestHostRelease?.isNewer == true) ||
+        nativePluginUpdates.values.any { it.isNewer } ||
+        hasComponentUpdate
 
-    // Single centralized host release check (plugins no longer poll GitHub on startup!)
+    // Confirm healthy first-frame render for the 2-boot crash-loop watchdog
+    LaunchedEffect(Unit) {
+        app.nativePluginManager.confirmBootSuccess()
+        app.nativePluginManager.consumeAutoRollbackNotice()?.let { notice ->
+            host.showToast(notice)
+        }
+    }
+
+    // Centralized concurrent startup check across Host APK + native `.tbx` plugins
     LaunchedEffect(settings.githubUpdateRepo) {
-        if (settings.githubUpdateRepo.isNotBlank()) {
-            ToolboxUpdater.checkLatestRelease(settings.githubUpdateRepo).onSuccess {
-                latestHostRelease = it
+        val repo = settings.githubUpdateRepo.trim()
+        if (repo.isNotBlank()) {
+            coroutineScope {
+                val hostDeferred = async { ToolboxUpdater.checkLatestRelease(repo) }
+                val registryDeferred = async {
+                    NativePluginUpdater.fetchOfficialRegistry(repo)
+                        .getOrDefault(NativePluginUpdater.DEFAULT_OFFICIAL_PLUGINS)
+                }
+                hostDeferred.await().onSuccess { latestHostRelease = it }
+                val entries = registryDeferred.await()
+                officialNativeRegistry = entries
+                val targets = NativePluginUpdater.resolveTargets(
+                    installedRecords = nativeRecords,
+                    loadedPlugins = allPlugins,
+                    registryEntries = entries,
+                )
+                val results = NativePluginUpdater.checkAllNativePlugins(targets)
+                val okMap = buildMap<String, NativePluginUpdateInfo> {
+                    results.forEach { (id, res) -> res.getOrNull()?.let { put(id, it) } }
+                }
+                if (okMap.isNotEmpty()) {
+                    nativePluginUpdates = nativePluginUpdates + okMap
+                }
             }
         }
     }
@@ -302,7 +337,11 @@ private fun ToolboxAppHost(
                     settings = settings,
                     allPlugins = allPlugins,
                     latestHostRelease = latestHostRelease,
+                    nativePluginUpdates = nativePluginUpdates,
+                    officialNativeRegistry = officialNativeRegistry,
                     onHostReleaseChecked = { latestHostRelease = it },
+                    onNativePluginUpdatesChanged = { nativePluginUpdates = it },
+                    onOfficialNativeRegistryChanged = { officialNativeRegistry = it },
                     onComponentUpdateStatusChanged = { hasComponentUpdate = it },
                     onUpdateSettings = { app.settingsStore.update(it) },
                     onOpenPlugin = onSelectPlugin,

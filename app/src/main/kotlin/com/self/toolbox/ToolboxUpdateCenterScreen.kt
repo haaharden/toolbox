@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -70,14 +71,22 @@ import com.self.toolbox.pluginapi.PluginUpdatableUnit
 import com.self.toolbox.pluginapi.SignedBundleVerifier
 import com.self.toolbox.pluginapi.ToolboxPlugin
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Unified Update Center for the entire Toolbox platform:
- * 1. Host APK version (GitHub Releases)
- * 2. Independently hot-updatable components exposed by native plugins (e.g. Zai Pi JS engine)
- * 3. Decoupled Dynamic Mini-App plugins (signed registry install/update/rollback or local `.zip`)
+ * Unified Update Center for the entire Toolbox ecosystem:
+ * 0. One-click "全部更新" (concurrent download, ECDSA verification, hostApiLevel-ordered staging,
+ *    Shizuku silent APK install fallback, and ~1s auto-restart for native `.tbx` updates)
+ * 1. Host APK version (`haaharden/toolbox`)
+ * 2. Native `.tbx` plugins (`haaharden/toolbox-plugin-zai`, `haaharden/toolbox-plugin-todo`)
+ * 3. Independently hot-updatable runtime kernels (e.g. Zai Pi JS engine)
+ * 4. Decoupled Dynamic Mini-App plugins (signed registry or local `.zip`)
  */
 @Composable
 fun ToolboxUpdateCenterScreen(
@@ -85,7 +94,11 @@ fun ToolboxUpdateCenterScreen(
     settings: ToolboxSettings,
     allPlugins: List<ToolboxPlugin>,
     latestHostRelease: ToolboxReleaseInfo?,
+    nativePluginUpdates: Map<String, NativePluginUpdateInfo>,
+    officialNativeRegistry: List<OfficialNativePluginEntry>,
     onHostReleaseChecked: (ToolboxReleaseInfo?) -> Unit,
+    onNativePluginUpdatesChanged: (Map<String, NativePluginUpdateInfo>) -> Unit,
+    onOfficialNativeRegistryChanged: (List<OfficialNativePluginEntry>) -> Unit,
     onComponentUpdateStatusChanged: (Boolean) -> Unit,
     onUpdateSettings: ((ToolboxSettings) -> ToolboxSettings) -> Unit,
     onOpenPlugin: (String) -> Unit,
@@ -97,10 +110,23 @@ fun ToolboxUpdateCenterScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val nativeRecords by app.nativePluginManager.records.collectAsState()
+    val nativeTargets = remember(nativeRecords, allPlugins, officialNativeRegistry) {
+        NativePluginUpdater.resolveTargets(
+            installedRecords = nativeRecords,
+            loadedPlugins = allPlugins,
+            registryEntries = officialNativeRegistry,
+        )
+    }
     val updatableUnits = remember(allPlugins) {
         allPlugins.flatMap { it.updatableUnits }
     }
     val dynamicRecords by app.dynamicPluginManager.records.collectAsState()
+
+    // One-click Update All states
+    var updatingAll by remember { mutableStateOf(false) }
+    var updateAllProgress by remember { mutableFloatStateOf(0f) }
+    var updateAllStatus by remember { mutableStateOf<String?>(null) }
 
     // Host APK states
     var checkingHost by remember { mutableStateOf(false) }
@@ -109,13 +135,17 @@ fun ToolboxUpdateCenterScreen(
     var showHostRepoEditor by remember { mutableStateOf(false) }
     var hostRepoInput by remember(settings.githubUpdateRepo) { mutableStateOf(settings.githubUpdateRepo) }
 
+    // Native `.tbx` plugin states
+    val nativeChecking = remember { mutableStateMapOf<String, Boolean>() }
+    val nativeApplying = remember { mutableStateMapOf<String, Float>() }
+
     // Plugin hot-update unit states
     val unitUpdates = remember { mutableStateMapOf<String, PluginComponentUpdateInfo>() }
     val unitChecking = remember { mutableStateMapOf<String, Boolean>() }
     val unitApplying = remember { mutableStateMapOf<String, Float>() }
     var unitVersionNonce by remember { mutableStateOf(0) }
 
-    // Dynamic plugin registry states
+    // Dynamic mini-app plugin registry states
     var registryUrlInput by remember(settings.dynamicPluginRegistryUrl) {
         mutableStateOf(settings.dynamicPluginRegistryUrl)
     }
@@ -124,6 +154,32 @@ fun ToolboxUpdateCenterScreen(
     var registryFetchedOnce by remember { mutableStateOf(false) }
     val installingDynamicIds = remember { mutableStateMapOf<String, Float>() }
     var confirmUninstallRecord by remember { mutableStateOf<InstalledDynamicPluginRecord?>(null) }
+
+    // Pending updates across all layers for One-Click "全部更新"
+    val pendingHostApk = latestHostRelease?.takeIf { it.isNewer && !it.apkDownloadUrl.isNullOrBlank() }
+    val pendingNativePlugins = remember(nativeTargets, nativePluginUpdates) {
+        nativeTargets.mapNotNull { target ->
+            nativePluginUpdates[target.id]?.takeIf {
+                it.isNewer && !it.tbxDownloadUrl.isNullOrBlank() && !it.manifestDownloadUrl.isNullOrBlank()
+            }
+        }
+    }
+    val pendingUnits = remember(updatableUnits, unitUpdates.toMap()) {
+        updatableUnits.mapNotNull { unit ->
+            val info = unitUpdates[unit.id]?.takeIf { it.isNewer } ?: return@mapNotNull null
+            unit to info
+        }
+    }
+    val pendingDynamicPlugins = remember(registryEntries, dynamicRecords) {
+        registryEntries.filter { entry ->
+            val installed = dynamicRecords.firstOrNull { it.manifest.id == entry.id }
+            installed != null && SignedBundleVerifier.isRemoteVersionNewer(installed.manifest.version, entry.version)
+        }
+    }
+    val totalPendingUpdates = (if (pendingHostApk != null) 1 else 0) +
+        pendingNativePlugins.size +
+        pendingUnits.size +
+        pendingDynamicPlugins.size
 
     // Local .zip side-load picker
     val localZipLauncher = rememberLauncherForActivityResult(
@@ -160,20 +216,46 @@ fun ToolboxUpdateCenterScreen(
     }
 
     fun checkAll() {
-        // 1. Host APK
         val slug = hostRepoInput.trim().ifBlank { ToolboxSettings.DEFAULT_UPDATE_REPO }
         onUpdateSettings { it.copy(githubUpdateRepo = slug) }
+
+        // 1. Host APK + Official registry + Native `.tbx` plugins concurrently
         checkingHost = true
+        nativeTargets.forEach { nativeChecking[it.id] = true }
         scope.launch {
-            ToolboxUpdater.checkLatestRelease(slug).onSuccess { info ->
-                onHostReleaseChecked(info)
-            }.onFailure { err ->
-                onToast(err.message ?: "宿主更新检查失败")
+            coroutineScope {
+                val hostTask = async { ToolboxUpdater.checkLatestRelease(slug) }
+                val regTask = async {
+                    NativePluginUpdater.fetchOfficialRegistry(slug)
+                        .getOrDefault(officialNativeRegistry)
+                }
+
+                hostTask.await().onSuccess { info ->
+                    onHostReleaseChecked(info)
+                }.onFailure { err ->
+                    onToast(err.message ?: "宿主更新检查失败")
+                }
+                checkingHost = false
+
+                val refreshedReg = regTask.await()
+                onOfficialNativeRegistryChanged(refreshedReg)
+                val resolvedTargets = NativePluginUpdater.resolveTargets(
+                    installedRecords = app.nativePluginManager.records.value,
+                    loadedPlugins = allPlugins,
+                    registryEntries = refreshedReg,
+                )
+                resolvedTargets.forEach { nativeChecking[it.id] = true }
+                val nativeResults = NativePluginUpdater.checkAllNativePlugins(resolvedTargets)
+                val merged = nativePluginUpdates.toMutableMap()
+                nativeResults.forEach { (id, res) ->
+                    nativeChecking[id] = false
+                    res.getOrNull()?.let { merged[id] = it }
+                }
+                onNativePluginUpdatesChanged(merged)
             }
-            checkingHost = false
         }
 
-        // 2. Native plugin hot-update units
+        // 2. Plugin hot-update units
         updatableUnits.forEach { unit ->
             unitChecking[unit.id] = true
             scope.launch {
@@ -201,6 +283,200 @@ fun ToolboxUpdateCenterScreen(
             }
         }
     }
+
+    fun runUpdateAll() {
+        if (updatingAll || totalPendingUpdates == 0) return
+        val hostToInstall = pendingHostApk
+        val nativeList = pendingNativePlugins.toList()
+        val unitList = pendingUnits.toList()
+        val dynList = pendingDynamicPlugins.toList()
+        val totalItems = (if (hostToInstall != null) 1 else 0) +
+            nativeList.size + unitList.size + dynList.size
+        if (totalItems == 0) return
+
+        updatingAll = true
+        updateAllProgress = 0f
+        updateAllStatus = "正在并行下载并校验 $totalItems 项更新…"
+
+        scope.launch {
+            val itemProgress = ConcurrentHashMap<String, Float>()
+            fun reportProgress(key: String, value: Float) {
+                itemProgress[key] = value.coerceIn(0f, 1f)
+                val sum = itemProgress.values.sum()
+                updateAllProgress = (sum / totalItems.toFloat()).coerceIn(0f, 1f)
+            }
+
+            val succeededNames = mutableListOf<String>()
+            val failedMessages = mutableListOf<String>()
+            var hostApkFile: File? = null
+            var nativeUpdatedCount = 0
+
+            // When Host APK is also updating, stage `.tbx` plugins so they activate cleanly on the
+            // new Host APK launch (guaranteeing hostApiLevel ordering).
+            val stageNativeOnly = hostToInstall != null
+
+            coroutineScope {
+                val hostDeferred = hostToInstall?.let { rel ->
+                    async {
+                        downloadingHostApk = true
+                        val dl = ToolboxUpdater.downloadApk(context, rel.apkDownloadUrl.orEmpty()) { p ->
+                            hostDownloadProgress = p
+                            reportProgress("host", p)
+                        }
+                        downloadingHostApk = false
+                        dl.onSuccess { file ->
+                            hostApkFile = file
+                            reportProgress("host", 1f)
+                        }.onFailure { err ->
+                            failedMessages += "宿主：${err.message ?: "下载失败"}"
+                            reportProgress("host", 1f)
+                        }
+                    }
+                }
+
+                val nativeDeferreds = nativeList.map { info ->
+                    async {
+                        nativeApplying[info.pluginId] = 0f
+                        val res = NativePluginUpdater.downloadAndInstall(
+                            manager = app.nativePluginManager,
+                            info = info,
+                            stageOnly = stageNativeOnly,
+                        ) { p ->
+                            nativeApplying[info.pluginId] = p
+                            reportProgress("native:${info.pluginId}", p)
+                        }
+                        nativeApplying.remove(info.pluginId)
+                        res.onSuccess {
+                            nativeUpdatedCount++
+                            succeededNames += "${info.displayName} v${info.latestVersion}"
+                            reportProgress("native:${info.pluginId}", 1f)
+                        }.onFailure { err ->
+                            failedMessages += "${info.displayName}：${err.message ?: "更新失败"}"
+                            reportProgress("native:${info.pluginId}", 1f)
+                        }
+                    }
+                }
+
+                val unitDeferreds = unitList.map { (unit, info) ->
+                    async {
+                        unitApplying[unit.id] = 0f
+                        val res = unit.applyUpdate(app, info) { p ->
+                            unitApplying[unit.id] = p
+                            reportProgress("unit:${unit.id}", p)
+                        }
+                        unitApplying.remove(unit.id)
+                        res.onSuccess { tag ->
+                            unitUpdates[unit.id] = info.copy(currentVersion = tag, isNewer = false)
+                            unitVersionNonce++
+                            succeededNames += "${unit.displayName} $tag"
+                            reportProgress("unit:${unit.id}", 1f)
+                        }.onFailure { err ->
+                            failedMessages += "${unit.displayName}：${err.message ?: "热更新失败"}"
+                            reportProgress("unit:${unit.id}", 1f)
+                        }
+                    }
+                }
+
+                val dynDeferreds = dynList.map { entry ->
+                    async {
+                        installingDynamicIds[entry.id] = 0f
+                        val res = app.dynamicPluginManager.installFromRegistryEntry(
+                            entry = entry,
+                            registryUrl = registryUrlInput.trim(),
+                        ) { p ->
+                            installingDynamicIds[entry.id] = p
+                            reportProgress("dyn:${entry.id}", p)
+                        }
+                        installingDynamicIds.remove(entry.id)
+                        res.onSuccess {
+                            succeededNames += "${entry.name} v${entry.version}"
+                            reportProgress("dyn:${entry.id}", 1f)
+                        }.onFailure { err ->
+                            failedMessages += "${entry.name}：${err.message ?: "更新失败"}"
+                            reportProgress("dyn:${entry.id}", 1f)
+                        }
+                    }
+                }
+
+                hostDeferred?.await()
+                nativeDeferreds.awaitAll()
+                unitDeferreds.awaitAll()
+                dynDeferreds.awaitAll()
+            }
+
+            // Refresh native plugin update statuses after swap/stage
+            if (nativeUpdatedCount > 0) {
+                val updatedMap = nativePluginUpdates.toMutableMap()
+                nativeList.forEach { info ->
+                    val rec = app.nativePluginManager.recordFor(info.pluginId)
+                    if (rec != null && !SignedBundleVerifier.isRemoteVersionNewer(rec.manifest.version, info.latestVersion)) {
+                        updatedMap[info.pluginId] = info.copy(
+                            installedVersion = rec.manifest.version,
+                            isNewer = false,
+                        )
+                    }
+                }
+                onNativePluginUpdatesChanged(updatedMap)
+            }
+            syncComponentAlertDot()
+
+            val apkFile = hostApkFile
+            if (apkFile != null && hostToInstall != null) {
+                updateAllStatus = "正在安装宿主 ${hostToInstall.tagName}…"
+                val installRes = ToolboxUpdater.installApkSmart(context, app.services, apkFile)
+                updatingAll = false
+                installRes.onSuccess { outcome ->
+                    when (outcome) {
+                        ToolboxUpdater.ApkInstallOutcome.SHIZUKU_SILENT_SUCCESS -> {
+                            updateAllStatus = "宿主与插件已全部更新完成，正在重启…"
+                            onToast("全部更新完成，正在重启生效")
+                            NativePluginManager.triggerAutoRestart(context)
+                        }
+                        ToolboxUpdater.ApkInstallOutcome.SYSTEM_INSTALLER_LAUNCHED -> {
+                            updateAllStatus = if (nativeUpdatedCount > 0) {
+                                "已暂存 $nativeUpdatedCount 个插件更新，完成宿主安装后自动生效"
+                            } else {
+                                "已拉起系统安装程序"
+                            }
+                        }
+                        ToolboxUpdater.ApkInstallOutcome.PERMISSION_REQUIRED -> {
+                            updateAllStatus = "请先允许「安装未知应用」权限后重试"
+                            onToast("请先允许「安装未知应用」权限后重试")
+                        }
+                    }
+                }.onFailure { err ->
+                    failedMessages += "宿主安装：${err.message ?: "无法启动安装程序"}"
+                    updateAllStatus = "更新完成，但有 ${failedMessages.size} 项失败：${failedMessages.joinToString("；")}"
+                }
+                return@launch
+            }
+
+            updatingAll = false
+            if (failedMessages.isEmpty()) {
+                if (nativeUpdatedCount > 0) {
+                    updateAllStatus = "已完成 ${succeededNames.size} 项更新，正在重启生效…"
+                    onToast("已更新 ${succeededNames.size} 项，正在重启生效")
+                    NativePluginManager.triggerAutoRestart(context)
+                } else {
+                    updateAllStatus = "已完成 ${succeededNames.size} 项热更新"
+                    onToast("已全部热更新完成")
+                }
+            } else {
+                val summary = buildString {
+                    if (succeededNames.isNotEmpty()) append("成功 ${succeededNames.size} 项；")
+                    append("失败 ${failedMessages.size} 项：${failedMessages.joinToString("；")}")
+                }
+                updateAllStatus = summary
+                onToast(summary)
+                if (nativeUpdatedCount > 0) {
+                    NativePluginManager.triggerAutoRestart(context)
+                }
+            }
+        }
+    }
+
+    val isCheckingAnything = checkingHost || loadingRegistry ||
+        nativeChecking.values.any { it } || unitChecking.values.any { it }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -232,7 +508,7 @@ fun ToolboxUpdateCenterScreen(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(
-                    enabled = !checkingHost && !loadingRegistry,
+                    enabled = !isCheckingAnything && !updatingAll,
                     onClick = { checkAll() },
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -250,6 +526,99 @@ fun ToolboxUpdateCenterScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
+                // ── 0. Unified One-Click "全部更新" Banner ─────────────────
+                if (totalPendingUpdates > 0 || updatingAll || !updateAllStatus.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (totalPendingUpdates > 0 || updatingAll) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SystemUpdate,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (updatingAll) "正在执行一键更新" else "有 $totalPendingUpdates 项可用更新",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        val detailLine = updateAllStatus ?: buildList {
+                                            if (pendingHostApk != null) add("宿主 ${pendingHostApk.tagName}")
+                                            pendingNativePlugins.forEach { add("${it.displayName} v${it.latestVersion}") }
+                                            pendingUnits.forEach { (u, i) -> add("${u.displayName} ${i.latestVersion}") }
+                                            pendingDynamicPlugins.forEach { add("${it.name} v${it.version}") }
+                                        }.joinToString(" · ")
+                                        Text(
+                                            text = detailLine,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            } else if (!updateAllStatus.isNullOrBlank()) {
+                                Text(
+                                    text = updateAllStatus.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
+                            if (updatingAll) {
+                                LinearProgressIndicator(
+                                    progress = { updateAllProgress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(CircleShape),
+                                )
+                            }
+
+                            if (totalPendingUpdates > 0) {
+                                Button(
+                                    enabled = !updatingAll,
+                                    onClick = { runUpdateAll() },
+                                    shape = RoundedCornerShape(11.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (updatingAll) "更新中 ${(updateAllProgress * 100).toInt()}%"
+                                        else "全部更新（$totalPendingUpdates 项）",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // ── 1. Host APK ──────────────────────────────────────────
                 ToolboxSettingsGroup(title = "Toolbox 宿主") {
                     Column(
@@ -285,7 +654,7 @@ fun ToolboxUpdateCenterScreen(
                             }
 
                             OutlinedButton(
-                                enabled = !checkingHost && !downloadingHostApk,
+                                enabled = !checkingHost && !downloadingHostApk && !updatingAll,
                                 onClick = {
                                     val slug = hostRepoInput.trim().ifBlank { ToolboxSettings.DEFAULT_UPDATE_REPO }
                                     onUpdateSettings { it.copy(githubUpdateRepo = slug) }
@@ -335,7 +704,7 @@ fun ToolboxUpdateCenterScreen(
                                 )
                             }
                             Button(
-                                enabled = !downloadingHostApk,
+                                enabled = !downloadingHostApk && !updatingAll,
                                 onClick = {
                                     val apkUrl = latestHostRelease.apkDownloadUrl
                                     if (apkUrl.isNullOrBlank()) {
@@ -355,11 +724,22 @@ fun ToolboxUpdateCenterScreen(
                                         }
                                         downloadingHostApk = false
                                         dl.onSuccess { file ->
-                                            ToolboxUpdater.installApk(context, file).onSuccess { launched ->
-                                                if (!launched) onToast("请先允许「安装未知应用」权限后重试")
-                                            }.onFailure { err ->
-                                                onToast(err.message ?: "无法启动安装程序")
-                                            }
+                                            ToolboxUpdater.installApkSmart(context, app.services, file)
+                                                .onSuccess { outcome ->
+                                                    when (outcome) {
+                                                        ToolboxUpdater.ApkInstallOutcome.SHIZUKU_SILENT_SUCCESS -> {
+                                                            onToast("宿主更新成功，正在重启…")
+                                                            NativePluginManager.triggerAutoRestart(context)
+                                                        }
+                                                        ToolboxUpdater.ApkInstallOutcome.PERMISSION_REQUIRED -> {
+                                                            onToast("请先允许「安装未知应用」权限后重试")
+                                                        }
+                                                        ToolboxUpdater.ApkInstallOutcome.SYSTEM_INSTALLER_LAUNCHED -> Unit
+                                                    }
+                                                }
+                                                .onFailure { err ->
+                                                    onToast(err.message ?: "无法启动安装程序")
+                                                }
                                         }.onFailure { err ->
                                             onToast(err.message ?: "下载安装包失败")
                                         }
@@ -408,9 +788,80 @@ fun ToolboxUpdateCenterScreen(
                     }
                 }
 
-                // ── 2. Native Plugin Hot-Updatable Units ─────────────────
+                // ── 2. Native `.tbx` Plugins (Independent Repos) ─────────
+                if (nativeTargets.isNotEmpty()) {
+                    ToolboxSettingsGroup(title = "原生插件（独立 .tbx 更新）") {
+                        nativeTargets.forEachIndexed { idx, target ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                )
+                            }
+                            NativePluginRow(
+                                target = target,
+                                info = nativePluginUpdates[target.id],
+                                isChecking = nativeChecking[target.id] == true,
+                                applyProgress = nativeApplying[target.id],
+                                controlsEnabled = !updatingAll,
+                                onCheck = {
+                                    nativeChecking[target.id] = true
+                                    scope.launch {
+                                        val res = NativePluginUpdater.checkLatestRelease(target)
+                                        nativeChecking[target.id] = false
+                                        res.onSuccess { info ->
+                                            onNativePluginUpdatesChanged(nativePluginUpdates + (target.id to info))
+                                            onToast(
+                                                if (info.isNewer) "${target.displayName} 发现新版本 v${info.latestVersion}"
+                                                else "${target.displayName} 已是最新",
+                                            )
+                                        }.onFailure { err ->
+                                            onToast(err.message ?: "检查失败")
+                                        }
+                                    }
+                                },
+                                onUpdate = { info ->
+                                    nativeApplying[target.id] = 0f
+                                    scope.launch {
+                                        val res = NativePluginUpdater.downloadAndInstall(
+                                            manager = app.nativePluginManager,
+                                            info = info,
+                                            stageOnly = false,
+                                        ) { p -> nativeApplying[target.id] = p }
+                                        nativeApplying.remove(target.id)
+                                        res.onSuccess { rec ->
+                                            onNativePluginUpdatesChanged(
+                                                nativePluginUpdates + (
+                                                    target.id to info.copy(
+                                                        installedVersion = rec.manifest.version,
+                                                        isNewer = false,
+                                                    )
+                                                    ),
+                                            )
+                                            onToast("${target.displayName} 已更新至 v${rec.manifest.version}，正在重启生效…")
+                                            NativePluginManager.triggerAutoRestart(context)
+                                        }.onFailure { err ->
+                                            onToast(err.message ?: "插件更新失败")
+                                        }
+                                    }
+                                },
+                                onRollback = {
+                                    app.nativePluginManager.rollback(target.id).onSuccess { rec ->
+                                        onToast("已回退 ${target.displayName} 至 v${rec.manifest.version}，正在重启生效…")
+                                        NativePluginManager.triggerAutoRestart(context)
+                                    }.onFailure { err ->
+                                        onToast(err.message ?: "回退失败")
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // ── 3. Plugin Hot-Updatable Runtime Units ────────────────
                 if (updatableUnits.isNotEmpty()) {
-                    ToolboxSettingsGroup(title = "插件独立热更新") {
+                    ToolboxSettingsGroup(title = "插件热更新内核") {
                         updatableUnits.forEachIndexed { idx, unit ->
                             if (idx > 0) {
                                 HorizontalDivider(
@@ -480,7 +931,7 @@ fun ToolboxUpdateCenterScreen(
                     }
                 }
 
-                // ── 3. Dynamic Independent Plugins ───────────────────────
+                // ── 4. Dynamic Mini-App Plugins ──────────────────────────
                 ToolboxSettingsGroup(title = "独立动态插件") {
                     Column(
                         modifier = Modifier
@@ -488,7 +939,6 @@ fun ToolboxUpdateCenterScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // Installed dynamic plugins
                         if (dynamicRecords.isNotEmpty()) {
                             dynamicRecords.forEachIndexed { idx, record ->
                                 if (idx > 0) {
@@ -580,7 +1030,7 @@ fun ToolboxUpdateCenterScreen(
                                     ) {
                                         if (hasRemoteNewer && remoteEntry != null) {
                                             Button(
-                                                enabled = installProg == null,
+                                                enabled = installProg == null && !updatingAll,
                                                 onClick = {
                                                     installingDynamicIds[remoteEntry.id] = 0f
                                                     scope.launch {
@@ -605,7 +1055,7 @@ fun ToolboxUpdateCenterScreen(
                                         }
                                         if (record.canRollback) {
                                             OutlinedButton(
-                                                enabled = installProg == null,
+                                                enabled = installProg == null && !updatingAll,
                                                 onClick = {
                                                     app.dynamicPluginManager.rollback(record.manifest.id).onSuccess {
                                                         onToast("已回退至 v${it.manifest.version}")
@@ -623,7 +1073,7 @@ fun ToolboxUpdateCenterScreen(
                                         }
                                         Spacer(Modifier.weight(1f))
                                         IconButton(
-                                            enabled = installProg == null,
+                                            enabled = installProg == null && !updatingAll,
                                             onClick = { confirmUninstallRecord = record },
                                             modifier = Modifier.size(34.dp),
                                         ) {
@@ -640,7 +1090,6 @@ fun ToolboxUpdateCenterScreen(
                             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         }
 
-                        // Registry source input & fetch
                         OutlinedTextField(
                             value = registryUrlInput,
                             onValueChange = {
@@ -658,7 +1107,7 @@ fun ToolboxUpdateCenterScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(
-                                enabled = !loadingRegistry && registryUrlInput.isNotBlank(),
+                                enabled = !loadingRegistry && registryUrlInput.isNotBlank() && !updatingAll,
                                 onClick = {
                                     val url = registryUrlInput.trim()
                                     onUpdateSettings { it.copy(dynamicPluginRegistryUrl = url) }
@@ -689,6 +1138,7 @@ fun ToolboxUpdateCenterScreen(
                             }
 
                             OutlinedButton(
+                                enabled = !updatingAll,
                                 onClick = {
                                     localZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                                 },
@@ -701,7 +1151,6 @@ fun ToolboxUpdateCenterScreen(
                             }
                         }
 
-                        // Remote registry catalog (uninstalled items)
                         val availableRemote = remember(registryEntries, dynamicRecords) {
                             val installedIds = dynamicRecords.map { it.manifest.id }.toSet()
                             registryEntries.filter { it.id !in installedIds }
@@ -731,7 +1180,7 @@ fun ToolboxUpdateCenterScreen(
                                         }
                                     }
                                     Button(
-                                        enabled = prog == null,
+                                        enabled = prog == null && !updatingAll,
                                         onClick = {
                                             installingDynamicIds[entry.id] = 0f
                                             scope.launch {
@@ -801,6 +1250,144 @@ fun ToolboxUpdateCenterScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun NativePluginRow(
+    target: NativePluginTarget,
+    info: NativePluginUpdateInfo?,
+    isChecking: Boolean,
+    applyProgress: Float?,
+    controlsEnabled: Boolean,
+    onCheck: () -> Unit,
+    onUpdate: (NativePluginUpdateInfo) -> Unit,
+    onRollback: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = target.displayName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (target.isDynamicallyManaged) {
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "已签名 .tbx",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(
+                            text = "v${target.installedVersion}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                val statusText = when {
+                    target.stagedVersion != null -> "已暂存 v${target.stagedVersion} · 重启后生效"
+                    info?.isNewer == true -> "发现新版本 v${info.latestVersion} · ${target.githubRepo}"
+                    info != null -> "已是最新 · ${target.githubRepo}"
+                    else -> target.githubRepo
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (info?.isNewer == true || target.stagedVersion != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (target.canRollback && applyProgress == null) {
+                IconButton(
+                    enabled = controlsEnabled,
+                    onClick = onRollback,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = "回退版本",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            OutlinedButton(
+                enabled = controlsEnabled && !isChecking && applyProgress == null,
+                onClick = onCheck,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                if (isChecking) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("检查", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        if (applyProgress != null) {
+            LinearProgressIndicator(
+                progress = { applyProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape),
+            )
+        }
+
+        if (info?.isNewer == true) {
+            if (info.releaseNotes.isNotBlank()) {
+                Text(
+                    text = info.releaseNotes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                enabled = controlsEnabled && applyProgress == null,
+                onClick = { onUpdate(info) },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (applyProgress != null) "更新中 ${(applyProgress * 100).toInt()}%"
+                    else "更新至 v${info.latestVersion}",
+                )
+            }
+        }
     }
 }
 

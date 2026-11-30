@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "zai",
+      "name": "Zai 助手",
+      "type": "native",
+      "repo": "haaharden/toolbox-plugin-zai",
+      "minHostApi": 1
+    },
+    {
+      "id": "todo",
+      "name": "待办与规划",
+      "type": "native",
+      "repo": "haaharden/toolbox-plugin-todo",
+      "minHostApi": 1
+    }
+  ]
+}
