@@ -1,0 +1,6 @@
+[submodule "plugins/zai"]
+	path = plugins/zai
+	url = https://github.com/haaharden/toolbox-plugin-zai.git
+[submodule "plugins/todo"]
+	path = plugins/todo
+	url = https://github.com/haaharden/toolbox-plugin-todo.git
