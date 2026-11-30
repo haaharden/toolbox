@@ -18,6 +18,7 @@ data class ToolboxSettings(
     val lastPluginId: String = "zai",
     val disabledPluginIds: Set<String> = emptySet(),
     val githubUpdateRepo: String = DEFAULT_UPDATE_REPO,
+    val dynamicPluginRegistryUrl: String = "",
 ) {
     fun isPluginEnabled(pluginId: String): Boolean = pluginId !in disabledPluginIds
 

@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.self.toolbox.coreui.ToolboxSettingsButton
+import com.self.toolbox.coreui.ToolboxSwitcherButton
 import com.self.zai.model.MessageRole
 import com.self.zai.permission.DevicePermissionHelper
 import com.self.zai.ui.components.ZaiModelPopoverCard
@@ -245,44 +247,31 @@ fun ChatScreen(
     Column(
         modifier = Modifier.fillMaxSize(),
     ) {
-        // Minimal editorial top bar
+        // Minimal editorial top bar — unified left rail switcher + right actions & settings
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (actions.onOpenToolboxSwitcher != null) {
-                HeaderSquareTrigger(
+                ToolboxSwitcherButton(
                     onClick = {
                         activePopover = ComposerPopover.NONE
                         focusManager.clearFocus(force = true)
                         keyboardController?.hide()
                         actions.onOpenToolboxSwitcher.invoke()
                     },
-                    contentDescription = "切换工具",
-                ) {
-                    Icon(
-                        Icons.Rounded.GridView,
-                        contentDescription = "切换工具",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                )
             }
-
-            ZSettingsButton(
-                hasNewUpdate = state.hasNewUpdate,
-                onClick = {
-                    activePopover = ComposerPopover.NONE
-                    actions.onOpenSettings()
-                },
-            )
 
             Spacer(Modifier.weight(1f))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 HeaderSquareTrigger(
                     onClick = {
                         activePopover = ComposerPopover.NONE
@@ -317,6 +306,15 @@ fun ChatScreen(
                         modifier = Modifier.size(20.dp),
                     )
                 }
+
+                ToolboxSettingsButton(
+                    onClick = {
+                        activePopover = ComposerPopover.NONE
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        actions.onOpenSettings()
+                    },
+                )
             }
         }
 

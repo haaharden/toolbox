@@ -1,6 +1,7 @@
 package com.self.toolbox.coreui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,12 +11,15 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,17 +28,57 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * Standard top-left `⊞` plugin quick-switcher button shared across all Toolbox plugins.
+ * Standard top-left plugin rail trigger shared across all Toolbox plugins.
  */
 @Composable
 fun ToolboxSwitcherButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showDot: Boolean = false,
+) {
+    ToolboxHeaderIconButton(
+        icon = Icons.Rounded.GridView,
+        contentDescription = "切换插件",
+        onClick = onClick,
+        modifier = modifier,
+        showDot = showDot,
+    )
+}
+
+/**
+ * Standard top-right plugin settings button shared across all Toolbox plugins.
+ */
+@Composable
+fun ToolboxSettingsButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    showDot: Boolean = false,
+) {
+    ToolboxHeaderIconButton(
+        icon = Icons.Rounded.Settings,
+        contentDescription = "插件设置",
+        onClick = onClick,
+        modifier = modifier,
+        showDot = showDot,
+    )
+}
+
+/**
+ * Unified 38dp square-rounded header action trigger used across Toolbox shell & plugins.
+ */
+@Composable
+fun ToolboxHeaderIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    showDot: Boolean = false,
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -47,17 +91,27 @@ fun ToolboxSwitcherButton(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = Icons.Rounded.GridView,
-                contentDescription = "切换插件",
+                imageVector = icon,
+                contentDescription = contentDescription,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(19.dp),
             )
+            if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-6).dp, y = 6.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
         }
     }
 }
 
 /**
- * Calm editorial top bar with built-in plugin switcher button for new Toolbox plugins.
+ * Calm editorial top bar with built-in left rail switcher button for Toolbox plugins.
  */
 @Composable
 fun ToolboxPluginTopBar(

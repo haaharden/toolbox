@@ -31,8 +31,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import com.self.toolbox.pluginapi.PluginComponentUpdateInfo
 import com.self.toolbox.pluginapi.PluginShortcut
 import com.self.toolbox.pluginapi.PluginSummary
+import com.self.toolbox.pluginapi.PluginUpdatableUnit
 import com.self.toolbox.pluginapi.ToolboxHostContext
 import com.self.toolbox.pluginapi.ToolboxPlugin
 import com.self.toolbox.pluginapi.ToolboxServiceRegistry
@@ -67,10 +69,78 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
 
     override val id: String = PLUGIN_ID
     override val displayName: String = "Zai 助手"
+    override val shortLabel: String = "Zai"
     override val subtitle: String = "个人 AI 对话与手机自动化操控"
     override val icon = Icons.Rounded.AutoAwesome
     override val accentColor: Color = Color(0xFF34C7A8)
     override val order: Int = 10
+
+    override val updatableUnits: List<PluginUpdatableUnit> = listOf(
+        object : PluginUpdatableUnit {
+            override val id: String = "zai_pi_engine"
+            override val pluginId: String = PLUGIN_ID
+            override val displayName: String = "Zai · Pi 引擎"
+            override val kindLabel: String = "JS 热更新内核"
+
+            override fun currentVersion(app: Application): String {
+                val hotTag = AppUpdater.getActivePiHotTag(app)
+                return if (!hotTag.isNullOrBlank()) "$hotTag (热更)" else "内置 v${BuildConfig.VERSION_NAME}"
+            }
+
+            override fun canRollback(app: Application): Boolean =
+                AppUpdater.getActivePiHotTag(app) != null
+
+            override suspend fun checkUpdate(app: Application): Result<PluginComponentUpdateInfo> {
+                val repo = if (::appContainer.isInitialized) {
+                    appContainer.sessionRepository.settings.value.githubUpdateRepo.ifBlank { "haaharden/toolbox" }
+                } else {
+                    "haaharden/toolbox"
+                }
+                return AppUpdater.checkLatestRelease(repo).map { rel ->
+                    val activeTag = AppUpdater.getActivePiHotTag(app)
+                    val baseVersion = activeTag ?: BuildConfig.VERSION_NAME
+                    val hasHotAssets = rel.piHotDownloadUrl.isNotBlank() && rel.piHotManifestDownloadUrl.isNotBlank()
+                    val newer = hasHotAssets && AppUpdater.isRemoteVersionNewer(baseVersion, rel.tagName)
+                    PluginComponentUpdateInfo(
+                        currentVersion = currentVersion(app),
+                        latestVersion = rel.tagName,
+                        isNewer = newer,
+                        releaseNotes = rel.releaseNotes,
+                        downloadUrl = rel.piHotDownloadUrl.ifBlank { null },
+                        manifestUrl = rel.piHotManifestDownloadUrl.ifBlank { null },
+                        htmlUrl = rel.htmlUrl,
+                    )
+                }
+            }
+
+            override suspend fun applyUpdate(
+                app: Application,
+                info: PluginComponentUpdateInfo,
+                onProgress: (Float) -> Unit,
+            ): Result<String> {
+                val jsUrl = info.downloadUrl.orEmpty()
+                val manifestUrl = info.manifestUrl.orEmpty()
+                return AppUpdater.applyPiHotUpdate(
+                    context = app,
+                    downloadUrl = jsUrl,
+                    manifestUrl = manifestUrl,
+                    tagName = info.latestVersion,
+                    onProgress = onProgress,
+                ).onSuccess {
+                    if (::appContainer.isInitialized) {
+                        appContainer.agentCoordinator.reloadPiEngine(resetToBundled = false)
+                    }
+                }
+            }
+
+            override suspend fun rollback(app: Application): Result<Unit> = runCatching {
+                AppUpdater.clearPiHotUpdate(app)
+                if (::appContainer.isInitialized) {
+                    appContainer.agentCoordinator.reloadPiEngine(resetToBundled = true)
+                }
+            }
+        },
+    )
 
     override val shortcuts: List<PluginShortcut> = listOf(
         PluginShortcut(

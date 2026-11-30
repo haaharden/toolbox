@@ -119,14 +119,7 @@ fun SettingsScreen(
                 onOpenSelfCheckSheet = { showSelfCheckSheet = true },
             )
 
-            AppearanceSection(
-                themeMode = state.settings.themeMode,
-                onSelectTheme = { mode -> actions.onUpdateSettings { it.copy(themeMode = mode) } },
-            )
-
             SystemPermissionsSection(perms = perms)
-
-            UpdatesAndKernelSection(state = state, actions = actions)
 
             Spacer(Modifier.height(14.dp))
         }

@@ -54,17 +54,20 @@ interface ToolboxHostContext {
     /** Switches directly to another enabled plugin by ID. */
     fun openPlugin(pluginId: String)
 
-    /** Opens global Toolbox settings (plugin manager, theme, launch mode, unified updater). */
+    /** Opens global Toolbox settings (plugin manager, theme, launch mode). */
     fun openToolboxSettings()
+
+    /** Opens the unified Update Center (host APK, plugin hot-updates, and dynamic plugins). */
+    fun openUpdateCenter() {}
 
     /** Displays a short user toast. */
     fun showToast(message: String)
 }
 
 /**
- * Standard contract for any decoupled Toolbox plugin (`:plugin-zai`, `:plugin-todo`, `:plugin-xxx`).
+ * Standard contract for any decoupled Toolbox plugin (`:plugin-zai`, `:plugin-todo`, dynamic plugins).
  *
- * Plugins are auto-discovered by `:app` via `ServiceLoader` (`META-INF/services/com.self.toolbox.pluginapi.ToolboxPlugin`)
+ * Built-in plugins are auto-discovered by `:app` via `ServiceLoader` (`META-INF/services/com.self.toolbox.pluginapi.ToolboxPlugin`)
  * and lazily activated on first use — zero host code changes needed to add new plugins.
  */
 interface ToolboxPlugin {
@@ -74,7 +77,16 @@ interface ToolboxPlugin {
     val icon: ImageVector
     val accentColor: Color
 
-    /** Display order in Hub / Switcher (lower appears earlier). */
+    /** Short 2-4 char label shown inside the compact left vertical rail. */
+    val shortLabel: String get() = displayName.take(4)
+
+    /** True for dynamically installed web/mini-app plugins that update independently of the APK. */
+    val isDynamic: Boolean get() = false
+
+    /** Independent version string (primarily used by dynamic plugins; empty for built-in plugins). */
+    val versionName: String get() = ""
+
+    /** Display order in Rail / Plugin Manager (lower appears earlier). */
     val order: Int get() = 100
     val defaultEnabled: Boolean get() = true
 
@@ -83,6 +95,9 @@ interface ToolboxPlugin {
 
     /** Cross-plugin actions exposed onto [PluginActionBus] (auto-discovered by AI / automations). */
     val actions: List<PluginAction> get() = emptyList()
+
+    /** Independently hot-updatable components exposed into Toolbox's unified Update Center. */
+    val updatableUnits: List<PluginUpdatableUnit> get() = emptyList()
 
     /** True once [onActivate] has completed. */
     val isActivated: Boolean get() = false

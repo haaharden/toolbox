@@ -444,15 +444,7 @@ fun SettingsScreen(
                 )
             }
 
-            // 3. In-app GitHub Releases Self-Updater
-            SettingsUpdateCard(
-                githubUpdateRepo = settings.githubUpdateRepo,
-                latestRelease = state.latestRelease,
-                onReleaseChecked = actions.onReleaseChecked,
-                onUpdateRepoSlug = { slug -> actions.onUpdateSettings { it.copy(githubUpdateRepo = slug) } },
-            )
-
-            // 4. GitHub Private Repo Sync with DeskTodo
+            // 3. GitHub Private Repo Sync with DeskTodo
             SettingsSyncCard(
                 settings = settings,
                 hasSavedGithubToken = state.hasSavedGithubToken,
@@ -461,14 +453,8 @@ fun SettingsScreen(
                 onGithubDisconnect = actions.onGithubDisconnect,
             )
 
-            // 5. Universal Data Import & Export
-            SettingsGroup(title = "数据导入与导出（通用格式）") {
-                Text(
-                    text = "支持标准 JSON 完整备份、CSV 表格以及 Markdown / 纯文本清单，导出文件可直接在表格或电脑端通用。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
+            // 4. Universal Data Import & Export
+            SettingsGroup(title = "数据导入与导出") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -495,25 +481,6 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("导入数据（JSON / CSV / 文本）")
-                }
-            }
-
-            // 6. Theme
-            SettingsGroup(title = "外观") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val modes = listOf(
-                        ThemeMode.SYSTEM to "跟随系统",
-                        ThemeMode.LIGHT to "矿石纸白",
-                        ThemeMode.DARK to "曜石暗色",
-                        ThemeMode.AMOLED to "纯黑 OLED",
-                    )
-                    modes.forEach { (mode, label) ->
-                        FilterChip(
-                            selected = settings.themeMode == mode,
-                            onClick = { actions.onUpdateSettings { it.copy(themeMode = mode) } },
-                            label = { Text(label) },
-                        )
-                    }
                 }
             }
 

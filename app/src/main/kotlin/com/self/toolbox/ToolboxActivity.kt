@@ -39,8 +39,9 @@ import kotlinx.coroutines.flow.StateFlow
 class ToolboxActivity : ComponentActivity() {
 
     private var currentRoute by mutableStateOf<ResolvedRoute>(ResolvedRoute.Hub)
-    private var showSwitcherSheet by mutableStateOf(false)
+    private var showVerticalRail by mutableStateOf(false)
     private var showToolboxSettings by mutableStateOf(false)
+    private var showUpdateCenter by mutableStateOf(false)
 
     private val toolboxApp: ToolboxApplication
         get() = application as ToolboxApplication
@@ -73,26 +74,35 @@ class ToolboxActivity : ComponentActivity() {
             override fun storageFor(pluginId: String): PluginStorageSandbox = app.storageFor(pluginId)
 
             override fun openPluginSwitcher() {
-                showSwitcherSheet = true
+                showVerticalRail = true
             }
 
             override fun openHub() {
-                showSwitcherSheet = false
+                showVerticalRail = false
                 showToolboxSettings = false
+                showUpdateCenter = false
                 currentRoute = ResolvedRoute.Hub
             }
 
             override fun openPlugin(pluginId: String) {
                 if (!app.settingsStore.settings.value.isPluginEnabled(pluginId)) return
-                showSwitcherSheet = false
+                showVerticalRail = false
                 showToolboxSettings = false
+                showUpdateCenter = false
                 currentRoute = ResolvedRoute.Plugin(pluginId)
                 app.settingsStore.recordLastPlugin(pluginId)
             }
 
             override fun openToolboxSettings() {
-                showSwitcherSheet = false
+                showVerticalRail = false
+                showUpdateCenter = false
                 showToolboxSettings = true
+            }
+
+            override fun openUpdateCenter() {
+                showVerticalRail = false
+                showToolboxSettings = false
+                showUpdateCenter = true
             }
 
             override fun showToast(message: String) {
@@ -106,20 +116,22 @@ class ToolboxActivity : ComponentActivity() {
                 activity = this,
                 host = hostContext,
                 route = currentRoute,
-                showSwitcher = showSwitcherSheet,
+                showRail = showVerticalRail,
                 showSettings = showToolboxSettings,
-                onDismissSwitcher = { showSwitcherSheet = false },
+                showUpdateCenter = showUpdateCenter,
+                onDismissRail = { showVerticalRail = false },
                 onDismissSettings = { showToolboxSettings = false },
+                onDismissUpdateCenter = { showUpdateCenter = false },
                 onSelectPlugin = { pluginId -> hostContext.openPlugin(pluginId) },
                 onOpenHub = { hostContext.openHub() },
                 onOpenSettings = { hostContext.openToolboxSettings() },
+                onOpenUpdateCenter = { hostContext.openUpdateCenter() },
             )
         }
     }
 
     override fun onResume() {
         super.onResume()
-        // Only resume already-activated plugins — unopened plugins stay asleep!
         toolboxApp.enabledPlugins().forEach { plugin ->
             if (plugin.isActivated) {
                 plugin.onActivityResume(this)
@@ -150,8 +162,9 @@ class ToolboxActivity : ComponentActivity() {
         setIntent(intent)
         val claimedId = dispatchIntentToPlugins(intent)
         if (claimedId != null && toolboxApp.settingsStore.settings.value.isPluginEnabled(claimedId)) {
-            showSwitcherSheet = false
+            showVerticalRail = false
             showToolboxSettings = false
+            showUpdateCenter = false
             currentRoute = ResolvedRoute.Plugin(claimedId)
             toolboxApp.settingsStore.recordLastPlugin(claimedId)
         }
@@ -175,31 +188,44 @@ private fun ToolboxAppHost(
     activity: ComponentActivity,
     host: ToolboxHostContext,
     route: ResolvedRoute,
-    showSwitcher: Boolean,
+    showRail: Boolean,
     showSettings: Boolean,
-    onDismissSwitcher: () -> Unit,
+    showUpdateCenter: Boolean,
+    onDismissRail: () -> Unit,
     onDismissSettings: () -> Unit,
+    onDismissUpdateCenter: () -> Unit,
     onSelectPlugin: (String) -> Unit,
     onOpenHub: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenUpdateCenter: () -> Unit,
 ) {
     val settings by app.settingsStore.settings.collectAsState()
-    val enabledPlugins = remember(settings.disabledPluginIds) {
-        app.plugins.filter { settings.isPluginEnabled(it.id) }
+    val allPlugins by app.pluginsFlow.collectAsState()
+    val enabledPlugins = remember(allPlugins, settings.disabledPluginIds) {
+        allPlugins.filter { settings.isPluginEnabled(it.id) }
     }
-    var latestRelease by remember { mutableStateOf<ToolboxReleaseInfo?>(null) }
+    var latestHostRelease by remember { mutableStateOf<ToolboxReleaseInfo?>(null) }
+    var hasComponentUpdate by remember { mutableStateOf(false) }
+    val hasAnyUpdate = (latestHostRelease?.isNewer == true) || hasComponentUpdate
 
+    // Single centralized host release check (plugins no longer poll GitHub on startup!)
     LaunchedEffect(settings.githubUpdateRepo) {
         if (settings.githubUpdateRepo.isNotBlank()) {
             ToolboxUpdater.checkLatestRelease(settings.githubUpdateRepo).onSuccess {
-                latestRelease = it
+                latestHostRelease = it
             }
         }
     }
 
-    LaunchedEffect(route, settings.disabledPluginIds) {
-        if (route is ResolvedRoute.Plugin && !settings.isPluginEnabled(route.pluginId)) {
-            onOpenHub()
+    // If current plugin was disabled or uninstalled, switch cleanly to another enabled plugin or Hub
+    LaunchedEffect(route, enabledPlugins) {
+        if (route is ResolvedRoute.Plugin && enabledPlugins.none { it.id == route.pluginId }) {
+            val fallback = enabledPlugins.firstOrNull()
+            if (fallback != null) {
+                onSelectPlugin(fallback.id)
+            } else {
+                onOpenHub()
+            }
         }
     }
 
@@ -214,7 +240,7 @@ private fun ToolboxAppHost(
         AnimatedContent(
             targetState = route,
             transitionSpec = {
-                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                fadeIn(tween(170)) togetherWith fadeOut(tween(130))
             },
             label = "toolboxRoute",
         ) { target ->
@@ -227,8 +253,9 @@ private fun ToolboxAppHost(
                 ToolboxTheme(themeMode = settings.themeMode) {
                     ToolboxHubScreen(
                         enabledPlugins = enabledPlugins,
-                        hasToolboxUpdate = latestRelease?.isNewer == true,
+                        hasAnyUpdate = hasAnyUpdate,
                         onOpenPlugin = onSelectPlugin,
+                        onOpenUpdateCenter = onOpenUpdateCenter,
                         onOpenSettings = onOpenSettings,
                     )
                 }
@@ -236,32 +263,51 @@ private fun ToolboxAppHost(
         }
 
         ToolboxTheme(themeMode = settings.themeMode) {
-            PluginSwitcherSheet(
-                visible = showSwitcher,
+            PluginVerticalRail(
+                visible = showRail,
                 enabledPlugins = enabledPlugins,
                 activePluginId = (route as? ResolvedRoute.Plugin)?.pluginId,
-                hasToolboxUpdate = latestRelease?.isNewer == true,
-                onDismiss = onDismissSwitcher,
+                hasAnyUpdate = hasAnyUpdate,
+                onDismiss = onDismissRail,
                 onSelectPlugin = onSelectPlugin,
-                onOpenHub = onOpenHub,
+                onOpenUpdateCenter = onOpenUpdateCenter,
                 onOpenSettings = onOpenSettings,
             )
 
             AnimatedVisibility(
                 visible = showSettings,
-                enter = slideInHorizontally(tween(220)) { it } + fadeIn(tween(160)),
-                exit = slideOutHorizontally(tween(180)) { it } + fadeOut(tween(140)),
+                enter = slideInHorizontally(tween(210)) { it } + fadeIn(tween(150)),
+                exit = slideOutHorizontally(tween(170)) { it } + fadeOut(tween(130)),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 ToolboxSettingsScreen(
                     settings = settings,
-                    allPlugins = app.plugins,
-                    latestRelease = latestRelease,
-                    onReleaseChecked = { latestRelease = it },
+                    allPlugins = allPlugins,
+                    hasAnyUpdate = hasAnyUpdate,
                     onTogglePlugin = { id, enabled -> app.setPluginEnabled(id, enabled) },
                     onUpdateSettings = { app.settingsStore.update(it) },
-                    onToast = { host.showToast(it) },
+                    onOpenUpdateCenter = onOpenUpdateCenter,
                     onBack = onDismissSettings,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showUpdateCenter,
+                enter = slideInHorizontally(tween(210)) { it } + fadeIn(tween(150)),
+                exit = slideOutHorizontally(tween(170)) { it } + fadeOut(tween(130)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                ToolboxUpdateCenterScreen(
+                    app = app,
+                    settings = settings,
+                    allPlugins = allPlugins,
+                    latestHostRelease = latestHostRelease,
+                    onHostReleaseChecked = { latestHostRelease = it },
+                    onComponentUpdateStatusChanged = { hasComponentUpdate = it },
+                    onUpdateSettings = { app.settingsStore.update(it) },
+                    onOpenPlugin = onSelectPlugin,
+                    onToast = { host.showToast(it) },
+                    onBack = onDismissUpdateCenter,
                 )
             }
         }

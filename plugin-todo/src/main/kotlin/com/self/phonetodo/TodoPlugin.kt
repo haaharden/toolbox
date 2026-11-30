@@ -117,9 +117,9 @@ import com.self.phonetodo.ui.todo.HabitManagerScreen
 import com.self.phonetodo.ui.todo.QuickPlanDialog
 import com.self.phonetodo.ui.todo.TodoEditorSheet
 import com.self.phonetodo.ui.todo.TodoScreen
-import com.self.phonetodo.update.AppUpdater
 import com.self.phonetodo.update.ReleaseUpdateInfo
 import com.self.phonetodo.widget.PhoneTodoWidget
+import com.self.toolbox.coreui.ToolboxSettingsButton
 import com.self.toolbox.coreui.ToolboxSwitcherButton
 import com.self.toolbox.pluginapi.PluginAction
 import com.self.toolbox.pluginapi.PluginShortcut
@@ -159,6 +159,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
 
     override val id: String = PLUGIN_ID
     override val displayName: String = "待办与规划"
+    override val shortLabel: String = "待办"
     override val subtitle: String = "待办、个人规划、习惯与碎碎念"
     override val icon = Icons.Rounded.CheckCircleOutline
     override val accentColor: Color = Color(0xFF2EA88D)
@@ -743,14 +744,6 @@ private fun TodoPluginRoot(
         }
     }
 
-    LaunchedEffect(settings.githubUpdateRepo) {
-        if (settings.githubUpdateRepo.isNotBlank()) {
-            AppUpdater.checkLatestRelease(settings.githubUpdateRepo).onSuccess { info ->
-                latestRelease = info
-            }
-        }
-    }
-
     BackHandler(enabled = overlayPage == OverlayPage.NONE && !showTodoEditor && !showPlanEditor && currentTab != MainTab.TODOS) {
         currentTab = MainTab.TODOS
     }
@@ -931,29 +924,12 @@ private fun TodoPluginRoot(
                     }
                 }
 
-                IconButton(
+                ToolboxSettingsButton(
                     onClick = {
                         TodoHaptics.tap(view)
                         overlayPage = OverlayPage.SETTINGS
                     },
-                ) {
-                    Box {
-                        Icon(
-                            Icons.Rounded.Settings,
-                            contentDescription = "设置",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (latestRelease?.isNewer == true) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondary),
-                            )
-                        }
-                    }
-                }
+                )
             }
 
             Box(modifier = Modifier.weight(1f)) {
