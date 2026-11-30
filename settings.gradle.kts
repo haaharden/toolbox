@@ -16,8 +16,9 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Toolbox"
-include(":core-plugin-api")
-include(":core-ui")
-include(":plugin-zai")
-include(":plugin-todo")
+include(":platform:sdk")
+include(":platform:ui")
+include(":platform:shell-components")
+include(":plugins:zai")
+include(":plugins:todo")
 include(":app")

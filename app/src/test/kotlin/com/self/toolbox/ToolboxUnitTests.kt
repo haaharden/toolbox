@@ -183,11 +183,11 @@ class ToolboxUnitTests {
     fun `architecture guardrail - zero cross-plugin imports and zero plugin imports in app host`() {
         val projectRoot = findProjectRoot()
         val appSrc = File(projectRoot, "app/src/main/kotlin")
-        val zaiSrc = File(projectRoot, "plugin-zai/src/main/kotlin")
-        val todoSrc = File(projectRoot, "plugin-todo/src/main/kotlin")
+        val zaiSrc = File(projectRoot, "plugins/zai/src/main/kotlin")
+        val todoSrc = File(projectRoot, "plugins/todo/src/main/kotlin")
         assertTrue("app source root exists", appSrc.isDirectory)
-        assertTrue("plugin-zai source root exists", zaiSrc.isDirectory)
-        assertTrue("plugin-todo source root exists", todoSrc.isDirectory)
+        assertTrue("plugins/zai source root exists", zaiSrc.isDirectory)
+        assertTrue("plugins/todo source root exists", todoSrc.isDirectory)
 
         // 1. :app host must NOT import ANY concrete plugin!
         appSrc.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
@@ -196,24 +196,26 @@ class ToolboxUnitTests {
             assertFalse("${file.name} in :app must not import plugin-todo", text.contains("import com.self.phonetodo"))
         }
 
-        // 2. :plugin-zai must NOT import sibling plugins or :app host
+        // 2. :plugins:zai must NOT import sibling plugins, :app host, or Android R.* resources
         zaiSrc.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
             val text = file.readText()
             assertFalse("${file.name} must not import plugin-todo", text.contains("import com.self.phonetodo"))
             assertFalse("${file.name} must not import ToolboxActivity", text.contains("import com.self.toolbox.ToolboxActivity"))
             assertFalse("${file.name} must not import ToolboxApplication", text.contains("import com.self.toolbox.ToolboxApplication"))
+            assertFalse("${file.name} must not import R", text.contains("import com.self.zai.R"))
         }
 
-        // 3. :plugin-todo must NOT import sibling plugins or :app host
+        // 3. :plugins:todo must NOT import sibling plugins, :app host, or Android R.* resources
         todoSrc.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
             val text = file.readText()
             assertFalse("${file.name} must not import plugin-zai", text.contains("import com.self.zai"))
             assertFalse("${file.name} must not import ToolboxActivity", text.contains("import com.self.toolbox.ToolboxActivity"))
             assertFalse("${file.name} must not import ToolboxApplication", text.contains("import com.self.toolbox.ToolboxApplication"))
+            assertFalse("${file.name} must not import R", text.contains("import com.self.phonetodo.R"))
         }
 
         // 4. Every plugin owns its own consumer-rules.pro and ServiceLoader descriptor
-        listOf("plugin-zai", "plugin-todo").forEach { moduleName ->
+        listOf("plugins/zai", "plugins/todo").forEach { moduleName ->
             assertTrue(
                 "$moduleName must own consumer-rules.pro",
                 File(projectRoot, "$moduleName/consumer-rules.pro").isFile,

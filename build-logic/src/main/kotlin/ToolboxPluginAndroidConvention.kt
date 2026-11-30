@@ -48,8 +48,8 @@ class ToolboxPluginAndroidConvention : Plugin<Project> {
     }
 
     dependencies {
-      add("implementation", project(":core-plugin-api"))
-      add("implementation", project(":core-ui"))
+      add("implementation", project(":platform:sdk"))
+      add("implementation", project(":platform:ui"))
 
       val composeBom = platform(libs.findLibrary("androidx-compose-bom").get())
       add("implementation", composeBom)

@@ -6,6 +6,7 @@ import com.self.toolbox.pluginapi.PluginStorageSandbox
 import com.self.toolbox.pluginapi.ToolboxHostApp
 import com.self.toolbox.pluginapi.ToolboxPlugin
 import com.self.toolbox.pluginapi.ToolboxServiceRegistry
+import com.self.toolbox.shellcomponents.ToolboxShellComponents
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,6 +66,7 @@ class ToolboxApplication : Application(), ToolboxHostApp {
     override fun onCreate() {
         super.onCreate()
         settingsStore = ToolboxSettingsStore(this)
+        ToolboxShellComponents.init(this, services)
         builtInPlugins = discoverBuiltInPlugins()
         dynamicPluginManager = DynamicPluginManager(File(filesDir, "dynamic_plugins"))
 

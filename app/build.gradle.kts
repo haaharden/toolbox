@@ -78,13 +78,14 @@ kotlin {
 }
 
 dependencies {
-  implementation(project(":core-plugin-api"))
-  implementation(project(":core-ui"))
+  implementation(project(":platform:sdk"))
+  implementation(project(":platform:ui"))
+  implementation(project(":platform:shell-components"))
 
-  // Adding a brand-new plugin to Toolbox only requires adding 1 line below
-  // (plus `include(":plugin-xxx")` in settings.gradle.kts) — zero Kotlin edits in :app!
-  implementation(project(":plugin-zai"))
-  implementation(project(":plugin-todo"))
+  // P1: plugins still statically linked while system component stubs & contracts stabilize.
+  // P2 switches Release builds to dynamic `.tbx` DEX loading while keeping Debug static!
+  implementation(project(":plugins:zai"))
+  implementation(project(":plugins:todo"))
 
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
