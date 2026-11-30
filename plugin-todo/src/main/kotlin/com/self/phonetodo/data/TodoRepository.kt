@@ -45,6 +45,12 @@ data class PlanToggleResult(
     val autoCompletedParentTitle: String? = null,
 )
 
+data class SendPlanToTodoResult(
+    val todo: Todo?,
+    val alreadyExists: Boolean = false,
+    val reminderSummary: String? = null,
+)
+
 class TodoRepository internal constructor(private val dataDir: File) {
 
     constructor(context: Context) : this(File(context.filesDir, "phone-todo-data"))
@@ -1095,14 +1101,86 @@ class TodoRepository internal constructor(private val dataDir: File) {
         return result
     }
 
-    /** Creates an independent Today Todo from a Plan or sub-plan (decoupled one-tap linkage). */
-    fun sendPlanToTodayTodo(planId: String, todayKey: String): Todo? {
-        val plan = _data.value.activePlans().firstOrNull { it.id == planId } ?: return null
-        return addTodo(
+    /** Creates a top-level Plan along with any initial sub-plan titles atomically. */
+    fun addPlanWithSubPlans(
+        title: String,
+        note: String = "",
+        horizonType: PlanHorizonType = PlanHorizonType.OPEN,
+        periodKey: String? = null,
+        pinned: Boolean = false,
+        subPlanTitles: List<String> = emptyList(),
+    ): Plan? {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        val parent = Plan(
+            id = "pl_${UUID.randomUUID()}",
+            title = trimmed,
+            note = note.trim(),
+            done = false,
+            doneAt = null,
+            parentId = null,
+            status = PlanStatus.ACTIVE,
+            horizonType = horizonType,
+            periodKey = if (horizonType == PlanHorizonType.OPEN) null else periodKey?.takeIf { it.isNotBlank() },
+            color = "pine",
+            pinned = pinned,
+            createdAt = now,
+            updatedAt = now,
+            deletedAt = null,
+        )
+        val cleanSubs = subPlanTitles.map { it.trim() }.filter { it.isNotEmpty() }.mapIndexed { idx, subTitle ->
+            Plan(
+                id = "pl_${UUID.randomUUID()}",
+                title = subTitle,
+                done = false,
+                parentId = parent.id,
+                status = PlanStatus.ACTIVE,
+                createdAt = now + idx + 1L,
+                updatedAt = now,
+            )
+        }
+        updateData { current ->
+            current.copy(plans = listOf(parent) + cleanSubs + current.plans)
+        }
+        return parent
+    }
+
+    /**
+     * Creates an independent Today Todo from a Plan or sub-plan with a default reminder:
+     * - Today 19:00 if at least 30 minutes remain before 19:00;
+     * - Otherwise 30 minutes from [nowMs].
+     * Prevents creating duplicate pending todos with the same text on the same day.
+     */
+    fun sendPlanToTodayTodo(
+        planId: String,
+        todayKey: String,
+        timeZone: String = ReminderCalculator.systemTimeZone(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): SendPlanToTodoResult {
+        val snapshot = _data.value
+        val plan = snapshot.activePlans().firstOrNull { it.id == planId }
+            ?: return SendPlanToTodoResult(todo = null)
+        val duplicate = snapshot.activeTodos().firstOrNull { t ->
+            !t.done &&
+                t.text.trim().equals(plan.title.trim(), ignoreCase = true) &&
+                PlannerEngine.matchesDayView(t, todayKey, nowMs)
+        }
+        if (duplicate != null) {
+            return SendPlanToTodoResult(todo = duplicate, alreadyExists = true)
+        }
+        val rem = ReminderCalculator.planToTodoDefaultReminder(timeZone, nowMs)
+        val created = addTodo(
             text = plan.title,
+            reminder = rem,
             planScope = PlanScope.DAY,
-            planTarget = todayKey,
+            planTarget = rem.date,
             planId = null,
+        )
+        return SendPlanToTodoResult(
+            todo = created,
+            alreadyExists = false,
+            reminderSummary = if (created != null) ReminderCalculator.summary(rem) else null,
         )
     }
 

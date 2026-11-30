@@ -145,7 +145,31 @@ fun SettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            // 0. Memo Tidy Rules (concise, plain-language settings)
+            // 0. Plan Display Preference
+            SettingsGroup(title = "规划显示") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("子规划默认展开", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "关闭时默认折叠，点数字胶囊单独展开",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.plansExpandSubplansByDefault,
+                        onCheckedChange = { enabled ->
+                            actions.onUpdateSettings { it.copy(plansExpandSubplansByDefault = enabled) }
+                        },
+                        colors = sleekSwitchColors(),
+                    )
+                }
+            }
+
+            // 1. Memo Tidy Rules (concise, plain-language settings)
             SettingsGroup(title = "碎碎念与收纳") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

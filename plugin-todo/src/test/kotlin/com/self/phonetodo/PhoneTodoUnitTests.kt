@@ -968,12 +968,52 @@ class PhoneTodoUnitTests {
             repo.togglePlanDone(sub2.id)
             assertFalse(repo.data.value.activePlans().first { it.id == plan.id }.isCompleted())
 
-            // 2. One-tap send Plan/Sub-plan to Today Todo (completely decoupled)
-            val sent = repo.sendPlanToTodayTodo(sub2.id, "2026-11-30")!!
+            // 2. One-tap send Plan/Sub-plan to Today Todo with 19:00 / +30m default reminder & duplicate prevention
+            val at1400 = ZonedDateTime.parse("2026-11-30T14:00:00+08:00").toInstant().toEpochMilli()
+            val sendRes = repo.sendPlanToTodayTodo(sub2.id, "2026-11-30", "Asia/Shanghai", nowMs = at1400)
+            assertFalse(sendRes.alreadyExists)
+            val sent = sendRes.todo!!
             assertEquals("精简文案", sent.text)
             assertEquals(PlanScope.DAY, sent.planScope)
             assertEquals("2026-11-30", sent.planTarget)
+            assertEquals("19:00", sent.reminder?.time)
             assertNull(sent.planId)
+
+            // Sending again on the same day prevents duplicate creation
+            val dupRes = repo.sendPlanToTodayTodo(sub2.id, "2026-11-30", "Asia/Shanghai", nowMs = at1400)
+            assertTrue(dupRes.alreadyExists)
+            assertEquals(sent.id, dupRes.todo?.id)
+
+            // 19:00 vs +30min boundary tests
+            val at1830 = ZonedDateTime.parse("2026-11-30T18:30:00+08:00").toInstant().toEpochMilli()
+            val rem1830 = ReminderCalculator.planToTodoDefaultReminder("Asia/Shanghai", at1830)
+            assertEquals("2026-11-30", rem1830.date)
+            assertEquals("19:00", rem1830.time)
+
+            val at1831 = ZonedDateTime.parse("2026-11-30T18:31:00+08:00").toInstant().toEpochMilli()
+            val rem1831 = ReminderCalculator.planToTodoDefaultReminder("Asia/Shanghai", at1831)
+            assertEquals("2026-11-30", rem1831.date)
+            assertEquals("19:01", rem1831.time)
+
+            val at2345 = ZonedDateTime.parse("2026-11-30T23:45:00+08:00").toInstant().toEpochMilli()
+            val rem2345 = ReminderCalculator.planToTodoDefaultReminder("Asia/Shanghai", at2345)
+            assertEquals("2026-12-01", rem2345.date)
+            assertEquals("00:15", rem2345.time)
+
+            // Atomic creation of a new Plan together with initial sub-plans
+            val batchPlan = repo.addPlanWithSubPlans(
+                title = "新规划带子项",
+                subPlanTitles = listOf("第一步", "第二步"),
+            )!!
+            assertEquals(
+                listOf("第一步", "第二步"),
+                repo.data.value.activePlans().filter { it.parentId == batchPlan.id }.sortedBy { it.createdAt }.map { it.title },
+            )
+
+            // Stable sortPlans keeps createdAt order even when an older plan is edited (higher updatedAt)
+            val older = Plan(id = "p_old", title = "旧规划", createdAt = 100L, updatedAt = 9_999L)
+            val newer = Plan(id = "p_new", title = "新规划", createdAt = 500L, updatedAt = 500L)
+            assertEquals(listOf("p_new", "p_old"), PlannerEngine.sortPlans(listOf(older, newer)).map { it.id })
 
             // 3. Memo -> Plan promotion
             val m1 = repo.addMemo("读完《深入理解计算机系统》\n每周至少精读一章")!!

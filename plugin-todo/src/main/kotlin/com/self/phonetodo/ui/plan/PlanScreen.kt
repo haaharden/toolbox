@@ -29,7 +29,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
@@ -41,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -73,6 +78,7 @@ fun PlanScreen(
     plans: List<Plan>,
     todos: List<Todo>,
     todayKey: String,
+    expandSubPlansByDefault: Boolean,
     onTogglePlan: (String) -> Unit,
     onEditPlan: (Plan) -> Unit,
     onAddSubPlan: (parentId: String, title: String) -> Unit,
@@ -81,7 +87,8 @@ fun PlanScreen(
     onClearLegacyTodos: (Set<String>) -> Unit,
 ) {
     val view = LocalView.current
-    var expandedParentIds by remember { mutableStateOf(setOf<String>()) }
+    var toggledParentIds by remember(expandSubPlansByDefault) { mutableStateOf(setOf<String>()) }
+    var addingSubForPlanId by remember { mutableStateOf<String?>(null) }
     var showDone by remember { mutableStateOf(false) }
     var showLegacyDialog by remember { mutableStateOf(false) }
 
@@ -89,8 +96,20 @@ fun PlanScreen(
     val legacyWeekMonth = remember(todos) { PlannerEngine.legacyWeekMonthTodos(todos) }
     val bgColor = MaterialTheme.colorScheme.background
 
+    fun isPlanExpanded(id: String): Boolean = (id in toggledParentIds) xor expandSubPlansByDefault
+
     fun toggleExpand(id: String) {
-        expandedParentIds = if (id in expandedParentIds) expandedParentIds - id else expandedParentIds + id
+        toggledParentIds = if (id in toggledParentIds) toggledParentIds - id else toggledParentIds + id
+        if (!isPlanExpanded(id) && addingSubForPlanId == id) {
+            addingSubForPlanId = null
+        }
+    }
+
+    fun startAddSubPlan(id: String) {
+        if (!isPlanExpanded(id)) {
+            toggledParentIds = if (id in toggledParentIds) toggledParentIds - id else toggledParentIds + id
+        }
+        addingSubForPlanId = if (addingSubForPlanId == id) null else id
     }
 
     Box(
@@ -141,12 +160,15 @@ fun PlanScreen(
                 PlanPaperSheet(
                     plans = rows.pendingTop,
                     childrenByParent = rows.childrenByParent,
-                    expandedParentIds = expandedParentIds,
+                    isExpandedFn = ::isPlanExpanded,
+                    addingSubForPlanId = addingSubForPlanId,
                     todayKey = todayKey,
                     dimSurface = false,
                     onTogglePlan = onTogglePlan,
                     onEditPlan = onEditPlan,
                     onToggleExpandParent = ::toggleExpand,
+                    onToggleAddSubInput = ::startAddSubPlan,
+                    onCloseAddSubInput = { addingSubForPlanId = null },
                     onAddSubPlan = onAddSubPlan,
                     onSendToTodayTodo = onSendToTodayTodo,
                 )
@@ -186,12 +208,15 @@ fun PlanScreen(
                             PlanPaperSheet(
                                 plans = rows.doneTop.take(60),
                                 childrenByParent = rows.childrenByParent,
-                                expandedParentIds = expandedParentIds,
+                                isExpandedFn = ::isPlanExpanded,
+                                addingSubForPlanId = null,
                                 todayKey = todayKey,
                                 dimSurface = true,
                                 onTogglePlan = onTogglePlan,
                                 onEditPlan = onEditPlan,
                                 onToggleExpandParent = ::toggleExpand,
+                                onToggleAddSubInput = null,
+                                onCloseAddSubInput = {},
                                 onAddSubPlan = null,
                                 onSendToTodayTodo = null,
                             )
@@ -278,12 +303,15 @@ fun PlanScreen(
 private fun PlanPaperSheet(
     plans: List<Plan>,
     childrenByParent: Map<String, List<Plan>>,
-    expandedParentIds: Set<String>,
+    isExpandedFn: (String) -> Boolean,
+    addingSubForPlanId: String?,
     todayKey: String,
     dimSurface: Boolean,
     onTogglePlan: (String) -> Unit,
     onEditPlan: (Plan) -> Unit,
     onToggleExpandParent: (String) -> Unit,
+    onToggleAddSubInput: ((String) -> Unit)?,
+    onCloseAddSubInput: () -> Unit,
     onAddSubPlan: ((String, String) -> Unit)?,
     onSendToTodayTodo: ((Plan) -> Unit)?,
 ) {
@@ -319,15 +347,23 @@ private fun PlanPaperSheet(
             Column(modifier = Modifier.fillMaxWidth()) {
                 plans.forEachIndexed { index, plan ->
                     val subs = childrenByParent[plan.id].orEmpty()
-                    val isExpanded = plan.id in expandedParentIds
+                    val isExpanded = isExpandedFn(plan.id)
+                    val isAddingHere = addingSubForPlanId == plan.id
                     PlanPaperRow(
                         plan = plan,
                         subPlans = subs,
                         isExpanded = isExpanded,
+                        isAddingSub = isAddingHere,
                         todayKey = todayKey,
                         onToggle = { onTogglePlan(plan.id) },
                         onClick = { onEditPlan(plan) },
                         onToggleExpand = if (subs.isNotEmpty()) ({ onToggleExpandParent(plan.id) }) else null,
+                        onToggleAddSub = if (onToggleAddSubInput != null && !plan.isCompleted()) {
+                            { onToggleAddSubInput(plan.id) }
+                        } else {
+                            null
+                        },
+                        onCloseAddSub = onCloseAddSubInput,
                         onToggleSubPlan = onTogglePlan,
                         onEditSubPlan = onEditPlan,
                         onAddSubPlan = if (onAddSubPlan != null && !plan.isCompleted()) {
@@ -361,10 +397,13 @@ private fun PlanPaperRow(
     plan: Plan,
     subPlans: List<Plan>,
     isExpanded: Boolean,
+    isAddingSub: Boolean,
     todayKey: String,
     onToggle: () -> Unit,
     onClick: () -> Unit,
     onToggleExpand: (() -> Unit)?,
+    onToggleAddSub: (() -> Unit)?,
+    onCloseAddSub: () -> Unit,
     onToggleSubPlan: (String) -> Unit,
     onEditSubPlan: (Plan) -> Unit,
     onAddSubPlan: ((String) -> Unit)?,
@@ -459,6 +498,28 @@ private fun PlanPaperRow(
                             }
                         }
                     }
+                    if (onToggleAddSub != null && (isExpanded || subPlans.isNotEmpty())) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isAddingSub) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    TodoHaptics.tick(view)
+                                    onToggleAddSub()
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "添加子规划",
+                                    tint = if (isAddingSub) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                    }
                 }
 
                 if (periodTag != null || plan.note.isNotBlank()) {
@@ -511,8 +572,8 @@ private fun PlanPaperRow(
             }
         }
 
-        // Expanded 2-level sub-plans drawer (same sleek style as Todo subtasks)
-        if (isExpanded && (subPlans.isNotEmpty() || onAddSubPlan != null)) {
+        // Expanded 2-level sub-plans drawer (zero permanent input box — input only appears when user taps '+')
+        if ((isExpanded && subPlans.isNotEmpty()) || isAddingSub) {
             val railColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
             Column(
                 modifier = Modifier
@@ -529,91 +590,108 @@ private fun PlanPaperRow(
                     .padding(start = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                subPlans.forEach { sub ->
-                    val subDone = sub.isCompleted()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onEditSubPlan(sub) }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
+                if (isExpanded) {
+                    subPlans.forEach { sub ->
+                        val subDone = sub.isCompleted()
+                        Row(
                             modifier = Modifier
-                                .size(18.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(if (subDone) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                .border(
-                                    1.5.dp,
-                                    if (subDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                    RoundedCornerShape(5.dp),
-                                )
-                                .clickable {
-                                    TodoHaptics.tick(view)
-                                    onToggleSubPlan(sub.id)
-                                },
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onEditSubPlan(sub) }
+                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (subDone) {
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                            }
-                        }
-                        Text(
-                            text = sub.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (subDone) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
-                            textDecoration = if (subDone) TextDecoration.LineThrough else TextDecoration.None,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!subDone && onSendSubPlanToTodayTodo != null) {
-                            IconButton(
-                                onClick = {
-                                    TodoHaptics.confirm(view)
-                                    onSendSubPlanToTodayTodo(sub)
-                                },
-                                modifier = Modifier.size(26.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (subDone) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                    .border(
+                                        1.5.dp,
+                                        if (subDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        RoundedCornerShape(5.dp),
+                                    )
+                                    .clickable {
+                                        TodoHaptics.tick(view)
+                                        onToggleSubPlan(sub.id)
+                                    },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                    contentDescription = "发到今日待办",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                    modifier = Modifier.size(15.dp),
+                                if (subDone) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = sub.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (subDone) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
+                                    textDecoration = if (subDone) TextDecoration.LineThrough else TextDecoration.None,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
+                                if (sub.note.isNotBlank() && !subDone) {
+                                    Text(
+                                        text = sub.note.replace('\n', ' '),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (!subDone && onSendSubPlanToTodayTodo != null) {
+                                IconButton(
+                                    onClick = {
+                                        TodoHaptics.confirm(view)
+                                        onSendSubPlanToTodayTodo(sub)
+                                    },
+                                    modifier = Modifier.size(26.dp),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        contentDescription = "发到今日待办",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                if (onAddSubPlan != null) {
+                if (isAddingSub && onAddSubPlan != null) {
                     var draftSub by remember(plan.id) { mutableStateOf("") }
+                    val focusReq = remember { FocusRequester() }
+                    LaunchedEffect(Unit) {
+                        runCatching { focusReq.requestFocus() }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
                             if (draftSub.isEmpty()) {
                                 Text(
-                                    text = "+ 添加子规划…",
+                                    text = "输入子规划…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             BasicTextField(
                                 value = draftSub,
-                                onValueChange = { draftSub = it },
+                                onValueChange = { if (it.length <= 160) draftSub = it },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -622,12 +700,17 @@ private fun PlanPaperRow(
                                     onDone = {
                                         val clean = draftSub.trim()
                                         if (clean.isNotEmpty()) {
+                                            TodoHaptics.confirm(view)
                                             onAddSubPlan(clean)
                                             draftSub = ""
+                                        } else {
+                                            onCloseAddSub()
                                         }
                                     },
                                 ),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusReq),
                             )
                         }
                         if (draftSub.isNotBlank()) {
@@ -641,11 +724,21 @@ private fun PlanPaperRow(
                                     .clickable {
                                         val clean = draftSub.trim()
                                         if (clean.isNotEmpty()) {
+                                            TodoHaptics.confirm(view)
                                             onAddSubPlan(clean)
                                             draftSub = ""
                                         }
                                     }
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "收起",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { onCloseAddSub() },
                             )
                         }
                     }

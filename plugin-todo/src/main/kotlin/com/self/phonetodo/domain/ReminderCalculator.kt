@@ -326,6 +326,7 @@ object ReminderCalculator {
         minute: Int,
         tz: String,
         repeat: Repeat = Repeat(),
+        nowMs: Long = System.currentTimeMillis(),
     ): Reminder {
         val dateStr = "%04d-%02d-%02d".format(date.year, date.monthValue, date.dayOfMonth)
         val timeStr = "%02d:%02d".format(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
@@ -337,8 +338,22 @@ object ReminderCalculator {
             nextAt = null,
             lastFiredAt = null,
         )
-        val next = nextOccurrence(base, System.currentTimeMillis() - 1)
+        val next = nextOccurrence(base, nowMs - 1)
         return base.copy(nextAt = next)
+    }
+
+    /**
+     * Default reminder when promoting a Plan/Sub-plan to Today's Todo:
+     * - Today at 19:00 if at least 30 minutes remain before 19:00;
+     * - Otherwise 30 minutes from [nowMs].
+     */
+    fun planToTodoDefaultReminder(tz: String, nowMs: Long = System.currentTimeMillis()): Reminder {
+        val zone = safeZone(tz)
+        val now = Instant.ofEpochMilli(nowMs).atZone(zone)
+        val today19 = now.toLocalDate().atTime(19, 0).atZone(zone)
+        val minTarget = now.plusMinutes(30).truncatedTo(ChronoUnit.MINUTES)
+        val chosen = if (!today19.isBefore(minTarget)) today19 else minTarget
+        return buildReminder(chosen.toLocalDate(), chosen.hour, chosen.minute, tz, nowMs = nowMs)
     }
 
     fun defaultNewReminderDateTime(tz: String): ZonedDateTime {

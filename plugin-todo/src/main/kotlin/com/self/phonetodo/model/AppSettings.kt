@@ -16,6 +16,7 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val defaultTimeZone: String = "Asia/Shanghai",
     val showDone: Boolean = false,
+    val plansExpandSubplansByDefault: Boolean = false,
     // Persistent foreground service
     val keepAliveServiceEnabled: Boolean = true,
     // Top unlock banner settings (default cooldown 0s so every unlock triggers reliably)

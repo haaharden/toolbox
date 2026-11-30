@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,6 +132,7 @@ fun TodoEditorSheet(
     subtasks: List<Todo> = emptyList(),
     onToggleSubtask: ((String) -> Unit)? = null,
     onAddSubtask: ((String) -> Unit)? = null,
+    onEditSubtask: ((Todo) -> Unit)? = null,
     onSetSubtaskPlan: ((String, PlanScope, String?) -> Unit)? = null,
     onDeleteSubtask: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -229,6 +231,7 @@ fun TodoEditorSheet(
     var linkedPlanId by remember(editingTodo, defaultPlanId) { mutableStateOf(initialPlanId) }
     var planScope by remember(editingTodo, defaultPlanScope) { mutableStateOf(initialPlanScope) }
     var planTarget by remember(editingTodo, defaultPlanTarget) { mutableStateOf(initialPlanTarget) }
+    var addingSubtask by remember(editingTodo?.id) { mutableStateOf(false) }
     var newSubtaskDraft by remember(editingTodo?.id) { mutableStateOf("") }
     var reminderEnabled by remember(editingTodo, defaultReminderOn) { mutableStateOf(initialReminderEnabled) }
     var pickedDate by remember(editingTodo) { mutableStateOf(initialDate) }
@@ -309,6 +312,11 @@ fun TodoEditorSheet(
     }
 
     fun dismissAutoSave() {
+        val cleanSub = newSubtaskDraft.trim()
+        if (cleanSub.isNotEmpty() && editingTodo != null) {
+            onAddSubtask?.invoke(cleanSub)
+            newSubtaskDraft = ""
+        }
         val trimmed = text.trim()
         val shouldAutoSave = trimmed.isNotEmpty() && (editingTodo == null || hasChanges)
         val finalRem = if (shouldAutoSave) buildFinalReminder() else null
@@ -321,9 +329,11 @@ fun TodoEditorSheet(
         }
     }
 
+    val latestDismissAutoSave by rememberUpdatedState(::dismissAutoSave)
+
     // Back gesture closes keyboard first (handled natively by Android IME); next Back auto-saves & closes sheet
     BackHandler(enabled = !isClosing) {
-        dismissAutoSave()
+        latestDismissAutoSave()
     }
 
     var sheetRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -359,7 +369,7 @@ fun TodoEditorSheet(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = scrimAlpha))
                 .pointerInput(Unit) {
-                    detectTapGestures(onTap = { dismissAutoSave() })
+                    detectTapGestures(onTap = { latestDismissAutoSave() })
                 },
         )
 
@@ -446,7 +456,7 @@ fun TodoEditorSheet(
                             onDragStarted = { hideKeyboard() },
                             onDragStopped = { velocity ->
                                 if (dragOffsetPx.value > dismissThresholdPx || velocity > 900f) {
-                                    dismissAutoSave()
+                                    latestDismissAutoSave()
                                 } else {
                                     scope.launch {
                                         dragOffsetPx.animateTo(
@@ -639,15 +649,16 @@ fun TodoEditorSheet(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = "子任务拆解",
+                                        text = "子任务",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
@@ -660,12 +671,47 @@ fun TodoEditorSheet(
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                if (addingSubtask && newSubtaskDraft.isNotBlank()) {
+                                                    onAddSubtask(newSubtaskDraft.trim())
+                                                    newSubtaskDraft = ""
+                                                } else {
+                                                    addingSubtask = !addingSubtask
+                                                }
+                                            },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = "添加子任务",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
                                 }
 
                                 subtasks.forEach { sub ->
                                     val isToday = sub.planScope == PlanScope.DAY && sub.planTarget == todayKey
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = onEditSubtask != null) {
+                                                hideKeyboard()
+                                                val trimmed = text.trim()
+                                                if (trimmed.isNotEmpty() && hasChanges) {
+                                                    onSave(trimmed, categoryId, buildFinalReminder(), strongAlert, pinned, planScope, planTarget, linkedPlanId, false)
+                                                }
+                                                onEditSubtask?.invoke(sub)
+                                            }
+                                            .padding(vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -728,30 +774,32 @@ fun TodoEditorSheet(
                                     }
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = newSubtaskDraft,
-                                        onValueChange = { newSubtaskDraft = it },
-                                        placeholder = { Text("添加子任务…") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            val clean = newSubtaskDraft.trim()
-                                            if (clean.isNotEmpty()) {
-                                                onAddSubtask(clean)
-                                                newSubtaskDraft = ""
-                                            }
-                                        },
-                                        enabled = newSubtaskDraft.isNotBlank(),
+                                AnimatedVisibility(visible = addingSubtask) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Text("添加")
+                                        OutlinedTextField(
+                                            value = newSubtaskDraft,
+                                            onValueChange = { newSubtaskDraft = it },
+                                            placeholder = { Text("输入子任务…") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                val clean = newSubtaskDraft.trim()
+                                                if (clean.isNotEmpty()) {
+                                                    onAddSubtask(clean)
+                                                    newSubtaskDraft = ""
+                                                }
+                                            },
+                                            enabled = newSubtaskDraft.isNotBlank(),
+                                        ) {
+                                            Text("添加")
+                                        }
                                     }
                                 }
                             }
@@ -991,6 +1039,11 @@ fun TodoEditorSheet(
                         }
                         Button(
                             onClick = {
+                                val cleanSub = newSubtaskDraft.trim()
+                                if (cleanSub.isNotEmpty() && editingTodo != null) {
+                                    onAddSubtask?.invoke(cleanSub)
+                                    newSubtaskDraft = ""
+                                }
                                 val trimmed = text.trim()
                                 val finalRem = buildFinalReminder()
                                 closeWithAnimation {

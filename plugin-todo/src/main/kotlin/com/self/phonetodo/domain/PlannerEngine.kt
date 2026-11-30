@@ -717,7 +717,7 @@ object PlannerEngine {
     fun sortPlans(plans: List<Plan>): List<Plan> =
         plans.sortedWith(
             compareByDescending<Plan> { it.pinned }
-                .thenByDescending { it.updatedAt },
+                .thenByDescending { it.createdAt },
         )
 
     /** Pending legacy Week/Month items that can be promoted to first-class Plans or converted to plain todos. */

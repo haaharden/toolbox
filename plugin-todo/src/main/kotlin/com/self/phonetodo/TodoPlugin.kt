@@ -53,6 +53,8 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -603,12 +605,27 @@ private fun TodoPluginRoot(
 
     var showPlanEditor by remember { mutableStateOf(false) }
     var editingPlan by remember { mutableStateOf<Plan?>(null) }
+    var returnToParentPlanId by remember { mutableStateOf<String?>(null) }
 
     var isAllTodoView by remember { mutableStateOf(false) }
     var activeViewedDay by remember { mutableStateOf(PlannerEngine.todayDayKey()) }
     var activeIsToday by remember { mutableStateOf(true) }
 
     val todayKey = remember(nowMillis) { PlannerEngine.todayDayKey(nowMillis) }
+
+    fun handleSendPlanToToday(plan: Plan) {
+        val res = plugin.todoRepository.sendPlanToTodayTodo(
+            planId = plan.id,
+            todayKey = todayKey,
+            timeZone = settings.defaultTimeZone,
+        )
+        val msg = when {
+            res.alreadyExists -> "今日待办中已有此项"
+            res.todo != null -> "已发到今日待办（${res.reminderSummary ?: "19:00"} 提醒）"
+            else -> "操作失败"
+        }
+        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+    }
 
     fun openStatsOverlay() {
         plugin.usageRepository.refresh()
@@ -861,6 +878,27 @@ private fun TodoPluginRoot(
                     }
                 }
 
+                if (currentTab == MainTab.PLANS && activePlans.any { it.parentId != null }) {
+                    IconButton(
+                        onClick = {
+                            TodoHaptics.tick(view)
+                            val next = !settings.plansExpandSubplansByDefault
+                            plugin.settingsRepository.update { it.copy(plansExpandSubplansByDefault = next) }
+                            Toast.makeText(
+                                activity,
+                                if (next) "子规划默认展开" else "子规划默认折叠",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (settings.plansExpandSubplansByDefault) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                            contentDescription = if (settings.plansExpandSubplansByDefault) "子规划默认折叠" else "子规划默认展开",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = {
                         TodoHaptics.tap(view)
@@ -973,18 +1011,17 @@ private fun TodoPluginRoot(
                         plans = activePlans,
                         todos = todoData.activeTodos(),
                         todayKey = todayKey,
+                        expandSubPlansByDefault = settings.plansExpandSubplansByDefault,
                         onTogglePlan = ::handleTogglePlan,
                         onEditPlan = { plan ->
+                            returnToParentPlanId = null
                             editingPlan = plan
                             showPlanEditor = true
                         },
                         onAddSubPlan = { parentId, title ->
                             plugin.todoRepository.addSubPlan(parentId, title)
                         },
-                        onSendToTodayTodo = { plan ->
-                            plugin.todoRepository.sendPlanToTodayTodo(plan.id, todayKey)
-                            Toast.makeText(activity, "已发到今日待办", Toast.LENGTH_SHORT).show()
-                        },
+                        onSendToTodayTodo = ::handleSendPlanToToday,
                         onMigrateLegacyTodoToPlan = { legacyId ->
                             val promoted = plugin.todoRepository.migrateLegacyTodoToPlan(legacyId)
                             if (promoted != null) {
@@ -1101,6 +1138,7 @@ private fun TodoPluginRoot(
                             onClick = {
                                 TodoHaptics.confirm(view)
                                 if (currentTab == MainTab.PLANS) {
+                                    returnToParentPlanId = null
                                     editingPlan = null
                                     showPlanEditor = true
                                 } else {
@@ -1322,6 +1360,10 @@ private fun TodoPluginRoot(
                 onAddSubtask = liveEditing?.let { parent ->
                     { subText -> plugin.todoRepository.addSubtask(parent.id, subText) }
                 },
+                onEditSubtask = { sub ->
+                    editingTodo = sub
+                    todoEditorDefaultPlanId = sub.planId
+                },
                 onSetSubtaskPlan = { subId, sc, tgt -> plugin.todoRepository.setTodoPlan(subId, sc, tgt) },
                 onDeleteSubtask = { subId -> plugin.todoRepository.deleteTodo(subId) },
                 onDismiss = { showTodoEditor = false },
@@ -1399,26 +1441,55 @@ private fun TodoPluginRoot(
                     .filter { it.parentId == parent.id }
                     .sortedWith(compareBy<Plan> { it.isCompleted() }.thenBy { it.createdAt })
             }.orEmpty()
+            val parentPlanObj = livePlan?.parentId?.let { pid ->
+                todoData.activePlans().firstOrNull { it.id == pid }
+            }
             PlanEditorSheet(
                 editingPlan = livePlan,
                 subPlans = liveSubPlans,
+                parentPlanTitle = parentPlanObj?.title,
                 todayKey = todayKey,
+                onBackToParent = returnToParentPlanId?.let { pid ->
+                    {
+                        val parent = todoData.activePlans().firstOrNull { it.id == pid }
+                        returnToParentPlanId = null
+                        if (parent != null) {
+                            editingPlan = parent
+                        } else {
+                            showPlanEditor = false
+                        }
+                    }
+                },
                 onToggleSubPlan = { subId -> plugin.todoRepository.togglePlanDone(subId) },
                 onAddSubPlan = livePlan?.takeIf { it.parentId == null }?.let { parent ->
                     { subTitle -> plugin.todoRepository.addSubPlan(parent.id, subTitle) }
                 },
+                onEditSubPlan = livePlan?.takeIf { it.parentId == null }?.let { parent ->
+                    { sub ->
+                        returnToParentPlanId = parent.id
+                        editingPlan = sub
+                    }
+                },
                 onDeleteSubPlan = { subId -> plugin.todoRepository.deletePlan(subId) },
                 onSendToTodayTodo = livePlan?.let { target ->
                     {
-                        plugin.todoRepository.sendPlanToTodayTodo(target.id, todayKey)
-                        showPlanEditor = false
-                        Toast.makeText(activity, "已发到今日待办", Toast.LENGTH_SHORT).show()
+                        handleSendPlanToToday(target)
+                        if (returnToParentPlanId == null) {
+                            showPlanEditor = false
+                        }
                     }
                 },
                 onDelete = livePlan?.let { target ->
                     {
                         val deleted = plugin.todoRepository.deletePlan(target.id)
-                        showPlanEditor = false
+                        val backParentId = returnToParentPlanId
+                        if (backParentId != null) {
+                            returnToParentPlanId = null
+                            editingPlan = todoData.activePlans().firstOrNull { it.id == backParentId }
+                            if (editingPlan == null) showPlanEditor = false
+                        } else {
+                            showPlanEditor = false
+                        }
                         if (deleted != null) {
                             val label = deleted.title.take(14) + if (deleted.title.length > 14) "…" else ""
                             actionBanner = ActionBannerState(
@@ -1430,15 +1501,19 @@ private fun TodoPluginRoot(
                         }
                     }
                 },
-                onDismiss = { showPlanEditor = false },
-                onSave = { title, note, horizonType, periodKey, pinned ->
+                onDismiss = {
+                    showPlanEditor = false
+                    returnToParentPlanId = null
+                },
+                onSave = { title, note, horizonType, periodKey, pinned, initialSubPlans, autoSaved, closeSheet ->
                     if (livePlan == null) {
-                        plugin.todoRepository.addPlan(
+                        plugin.todoRepository.addPlanWithSubPlans(
                             title = title,
                             note = note,
                             horizonType = horizonType,
                             periodKey = periodKey,
                             pinned = pinned,
+                            subPlanTitles = initialSubPlans,
                         )
                     } else {
                         plugin.todoRepository.updatePlan(
@@ -1451,7 +1526,13 @@ private fun TodoPluginRoot(
                             ),
                         )
                     }
-                    showPlanEditor = false
+                    if (closeSheet) {
+                        showPlanEditor = false
+                        returnToParentPlanId = null
+                    }
+                    if (autoSaved) {
+                        Toast.makeText(activity, "已自动保存", Toast.LENGTH_SHORT).show()
+                    }
                 },
             )
         }
