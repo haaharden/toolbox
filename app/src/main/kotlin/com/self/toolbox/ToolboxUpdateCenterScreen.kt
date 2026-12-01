@@ -138,6 +138,10 @@ fun ToolboxUpdateCenterScreen(
     // Native `.tbx` plugin states
     val nativeChecking = remember { mutableStateMapOf<String, Boolean>() }
     val nativeApplying = remember { mutableStateMapOf<String, Float>() }
+    var confirmUninstallNative by remember { mutableStateOf<NativePluginTarget?>(null) }
+    var showAddNativeRepoDialog by remember { mutableStateOf(false) }
+    var addNativeRepoInput by remember { mutableStateOf("") }
+    var installingNativeRepoProgress by remember { mutableStateOf<Float?>(null) }
 
     // Plugin hot-update unit states
     val unitUpdates = remember { mutableStateMapOf<String, PluginComponentUpdateInfo>() }
@@ -155,14 +159,16 @@ fun ToolboxUpdateCenterScreen(
     val installingDynamicIds = remember { mutableStateMapOf<String, Float>() }
     var confirmUninstallRecord by remember { mutableStateOf<InstalledDynamicPluginRecord?>(null) }
 
-    // Pending updates across all layers for One-Click "全部更新"
+    // Pending updates across all layers for One-Click "全部更新" (excludes uninstalled catalog plugins)
     val pendingHostApk = latestHostRelease?.takeIf { it.isNewer && !it.apkDownloadUrl.isNullOrBlank() }
     val pendingNativePlugins = remember(nativeTargets, nativePluginUpdates) {
-        nativeTargets.mapNotNull { target ->
-            nativePluginUpdates[target.id]?.takeIf {
-                it.isNewer && !it.tbxDownloadUrl.isNullOrBlank() && !it.manifestDownloadUrl.isNullOrBlank()
+        nativeTargets
+            .filter { it.isInstalled }
+            .mapNotNull { target ->
+                nativePluginUpdates[target.id]?.takeIf {
+                    it.isNewer && !it.tbxDownloadUrl.isNullOrBlank() && !it.manifestDownloadUrl.isNullOrBlank()
+                }
             }
-        }
     }
     val pendingUnits = remember(updatableUnits, unitUpdates.toMap()) {
         updatableUnits.mapNotNull { unit ->
@@ -180,6 +186,35 @@ fun ToolboxUpdateCenterScreen(
         pendingNativePlugins.size +
         pendingUnits.size +
         pendingDynamicPlugins.size
+
+    // Local .tbx native plugin side-load picker
+    val localTbxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("无法读取所选 .tbx 文件")
+                    app.nativePluginManager.installTbxBytes(
+                        tbxBytes = bytes,
+                        signedManifestJson = null,
+                        stageOnly = false,
+                        source = NativePluginMeta.SOURCE_LOCAL,
+                        markBootGuard = true,
+                        requireSignature = false,
+                    ).getOrThrow()
+                }
+            }
+            res.onSuccess { record ->
+                onToast("已导入原生插件「${record.manifest.name}」v${record.manifest.version}，正在重启生效…")
+                NativePluginManager.triggerAutoRestart(context)
+            }.onFailure { err ->
+                onToast(err.message ?: "导入 .tbx 原生插件失败")
+            }
+        }
+    }
 
     // Local .zip side-load picker
     val localZipLauncher = rememberLauncherForActivityResult(
@@ -221,7 +256,7 @@ fun ToolboxUpdateCenterScreen(
 
         // 1. Host APK + Official registry + Native `.tbx` plugins concurrently
         checkingHost = true
-        nativeTargets.forEach { nativeChecking[it.id] = true }
+        nativeTargets.filter { it.githubRepo.isNotBlank() }.forEach { nativeChecking[it.id] = true }
         scope.launch {
             coroutineScope {
                 val hostTask = async { ToolboxUpdater.checkLatestRelease(slug) }
@@ -244,7 +279,7 @@ fun ToolboxUpdateCenterScreen(
                     loadedPlugins = allPlugins,
                     registryEntries = refreshedReg,
                 )
-                resolvedTargets.forEach { nativeChecking[it.id] = true }
+                resolvedTargets.filter { it.githubRepo.isNotBlank() }.forEach { nativeChecking[it.id] = true }
                 val nativeResults = NativePluginUpdater.checkAllNativePlugins(resolvedTargets)
                 val merged = nativePluginUpdates.toMutableMap()
                 nativeResults.forEach { (id, res) ->
@@ -788,73 +823,135 @@ fun ToolboxUpdateCenterScreen(
                     }
                 }
 
-                // ── 2. Native `.tbx` Plugins (Independent Repos) ─────────
-                if (nativeTargets.isNotEmpty()) {
-                    ToolboxSettingsGroup(title = "原生插件（独立 .tbx 更新）") {
-                        nativeTargets.forEachIndexed { idx, target ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                )
-                            }
-                            NativePluginRow(
-                                target = target,
-                                info = nativePluginUpdates[target.id],
-                                isChecking = nativeChecking[target.id] == true,
-                                applyProgress = nativeApplying[target.id],
-                                controlsEnabled = !updatingAll,
-                                onCheck = {
-                                    nativeChecking[target.id] = true
-                                    scope.launch {
-                                        val res = NativePluginUpdater.checkLatestRelease(target)
-                                        nativeChecking[target.id] = false
-                                        res.onSuccess { info ->
-                                            onNativePluginUpdatesChanged(nativePluginUpdates + (target.id to info))
-                                            onToast(
-                                                if (info.isNewer) "${target.displayName} 发现新版本 v${info.latestVersion}"
-                                                else "${target.displayName} 已是最新",
-                                            )
-                                        }.onFailure { err ->
-                                            onToast(err.message ?: "检查失败")
-                                        }
+                // ── 2. Native `.tbx` Plugins (Independent Repos & Local Side-Load) ──
+                ToolboxSettingsGroup(title = "原生插件（独立 .tbx 扩展）") {
+                    nativeTargets.forEachIndexed { idx, target ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                        }
+                        NativePluginRow(
+                            target = target,
+                            info = nativePluginUpdates[target.id],
+                            isChecking = nativeChecking[target.id] == true,
+                            applyProgress = nativeApplying[target.id],
+                            controlsEnabled = !updatingAll && installingNativeRepoProgress == null,
+                            onCheck = {
+                                if (target.githubRepo.isBlank()) {
+                                    onToast("该本地导入插件未配置远程仓库")
+                                    return@NativePluginRow
+                                }
+                                nativeChecking[target.id] = true
+                                scope.launch {
+                                    val res = NativePluginUpdater.checkLatestRelease(target)
+                                    nativeChecking[target.id] = false
+                                    res.onSuccess { info ->
+                                        onNativePluginUpdatesChanged(nativePluginUpdates + (target.id to info))
+                                        onToast(
+                                            when {
+                                                !target.isInstalled && info.isNewer -> "${target.displayName} 可安装 v${info.latestVersion}"
+                                                info.isNewer -> "${target.displayName} 发现新版本 v${info.latestVersion}"
+                                                else -> "${target.displayName} 已是最新"
+                                            },
+                                        )
+                                    }.onFailure { err ->
+                                        onToast(err.message ?: "检查失败")
                                     }
-                                },
-                                onUpdate = { info ->
-                                    nativeApplying[target.id] = 0f
-                                    scope.launch {
-                                        val res = NativePluginUpdater.downloadAndInstall(
-                                            manager = app.nativePluginManager,
-                                            info = info,
-                                            stageOnly = false,
-                                        ) { p -> nativeApplying[target.id] = p }
-                                        nativeApplying.remove(target.id)
-                                        res.onSuccess { rec ->
-                                            onNativePluginUpdatesChanged(
-                                                nativePluginUpdates + (
-                                                    target.id to info.copy(
-                                                        installedVersion = rec.manifest.version,
-                                                        isNewer = false,
-                                                    )
-                                                    ),
-                                            )
-                                            onToast("${target.displayName} 已更新至 v${rec.manifest.version}，正在重启生效…")
-                                            NativePluginManager.triggerAutoRestart(context)
-                                        }.onFailure { err ->
-                                            onToast(err.message ?: "插件更新失败")
-                                        }
-                                    }
-                                },
-                                onRollback = {
-                                    app.nativePluginManager.rollback(target.id).onSuccess { rec ->
-                                        onToast("已回退 ${target.displayName} 至 v${rec.manifest.version}，正在重启生效…")
+                                }
+                            },
+                            onUpdate = { info ->
+                                nativeApplying[target.id] = 0f
+                                scope.launch {
+                                    val res = NativePluginUpdater.downloadAndInstall(
+                                        manager = app.nativePluginManager,
+                                        info = info,
+                                        stageOnly = false,
+                                    ) { p -> nativeApplying[target.id] = p }
+                                    nativeApplying.remove(target.id)
+                                    res.onSuccess { rec ->
+                                        onNativePluginUpdatesChanged(
+                                            nativePluginUpdates + (
+                                                target.id to info.copy(
+                                                    installedVersion = rec.manifest.version,
+                                                    isNewer = false,
+                                                )
+                                                ),
+                                        )
+                                        val verb = if (target.isInstalled) "已更新至" else "已安装"
+                                        onToast("${target.displayName} $verb v${rec.manifest.version}，正在重启生效…")
                                         NativePluginManager.triggerAutoRestart(context)
                                     }.onFailure { err ->
-                                        onToast(err.message ?: "回退失败")
+                                        onToast(err.message ?: "插件安装失败")
                                     }
-                                },
+                                }
+                            },
+                            onRollback = {
+                                app.nativePluginManager.rollback(target.id).onSuccess { rec ->
+                                    onToast("已回退 ${target.displayName} 至 v${rec.manifest.version}，正在重启生效…")
+                                    NativePluginManager.triggerAutoRestart(context)
+                                }.onFailure { err ->
+                                    onToast(err.message ?: "回退失败")
+                                }
+                            },
+                            onUninstall = {
+                                confirmUninstallNative = target
+                            },
+                        )
+                    }
+
+                    if (nativeTargets.isNotEmpty()) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val repoProg = installingNativeRepoProgress
+                        if (repoProg != null) {
+                            LinearProgressIndicator(
+                                progress = { repoProg },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape),
                             )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                enabled = !updatingAll && installingNativeRepoProgress == null,
+                                onClick = { showAddNativeRepoDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("从仓库安装")
+                            }
+                            OutlinedButton(
+                                enabled = !updatingAll && installingNativeRepoProgress == null,
+                                onClick = {
+                                    localTbxLauncher.launch(arrayOf("application/octet-stream", "application/zip", "*/*"))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("导入本地 .tbx")
+                            }
                         }
                     }
                 }
@@ -1225,6 +1322,89 @@ fun ToolboxUpdateCenterScreen(
         }
     }
 
+    confirmUninstallNative?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmUninstallNative = null },
+            title = { Text("卸载原生插件「${target.displayName}」？") },
+            text = { Text("卸载后将自动重启并从插件栏移除，插件本地数据不会被删除，后续可随时在此重新安装。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmUninstallNative = null
+                        app.nativePluginManager.uninstall(target.id).onSuccess {
+                            onToast("已卸载「${target.displayName}」，正在重启生效…")
+                            NativePluginManager.triggerAutoRestart(context)
+                        }.onFailure { err ->
+                            onToast(err.message ?: "卸载失败")
+                        }
+                    },
+                ) {
+                    Text("卸载", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUninstallNative = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    if (showAddNativeRepoDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddNativeRepoDialog = false },
+            title = { Text("从 GitHub 仓库安装原生插件") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "输入包含签名 .tbx 与 .tbx.manifest.json 的 GitHub 仓库地址：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = addNativeRepoInput,
+                        onValueChange = { addNativeRepoInput = it },
+                        singleLine = true,
+                        label = { Text("GitHub 仓库 (owner/repo)") },
+                        placeholder = { Text("例如 haaharden/toolbox-plugin-xxx") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = addNativeRepoInput.trim().contains('/'),
+                    onClick = {
+                        val slug = addNativeRepoInput.trim()
+                        showAddNativeRepoDialog = false
+                        installingNativeRepoProgress = 0f
+                        scope.launch {
+                            val res = NativePluginUpdater.installFromRepo(
+                                manager = app.nativePluginManager,
+                                repoSlug = slug,
+                            ) { p -> installingNativeRepoProgress = p }
+                            installingNativeRepoProgress = null
+                            res.onSuccess { rec ->
+                                addNativeRepoInput = ""
+                                onToast("已安装「${rec.manifest.name}」v${rec.manifest.version}，正在重启生效…")
+                                NativePluginManager.triggerAutoRestart(context)
+                            }.onFailure { err ->
+                                onToast(err.message ?: "安装原生插件失败")
+                            }
+                        }
+                    },
+                ) {
+                    Text("校验并安装")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddNativeRepoDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
     confirmUninstallRecord?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmUninstallRecord = null },
@@ -1263,6 +1443,7 @@ private fun NativePluginRow(
     onCheck: () -> Unit,
     onUpdate: (NativePluginUpdateInfo) -> Unit,
     onRollback: () -> Unit,
+    onUninstall: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -1284,7 +1465,7 @@ private fun NativePluginRow(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                     )
-                    if (target.isDynamicallyManaged) {
+                    if (target.isDynamicallyManaged && target.isSigned) {
                         Icon(
                             imageVector = Icons.Rounded.Verified,
                             contentDescription = "已签名 .tbx",
@@ -1298,18 +1479,25 @@ private fun NativePluginRow(
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Text(
-                            text = "v${target.installedVersion}",
+                            text = when {
+                                !target.isInstalled -> "未安装"
+                                !target.isSigned -> "本地 v${target.installedVersion}"
+                                else -> "v${target.installedVersion}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
+                val repoLabel = target.githubRepo.ifBlank { "本地导入插件" }
                 val statusText = when {
                     target.stagedVersion != null -> "已暂存 v${target.stagedVersion} · 重启后生效"
-                    info?.isNewer == true -> "发现新版本 v${info.latestVersion} · ${target.githubRepo}"
-                    info != null -> "已是最新 · ${target.githubRepo}"
-                    else -> target.githubRepo
+                    !target.isInstalled && info?.isNewer == true -> "可安装 v${info.latestVersion} · $repoLabel"
+                    !target.isInstalled -> "未安装 · $repoLabel"
+                    info?.isNewer == true -> "发现新版本 v${info.latestVersion} · $repoLabel"
+                    info != null -> "已是最新 · $repoLabel"
+                    else -> repoLabel
                 }
                 Text(
                     text = statusText,
@@ -1339,16 +1527,33 @@ private fun NativePluginRow(
                 }
             }
 
-            OutlinedButton(
-                enabled = controlsEnabled && !isChecking && applyProgress == null,
-                onClick = onCheck,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                if (isChecking) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                } else {
-                    Text("检查", style = MaterialTheme.typography.labelLarge)
+            if (target.canUninstall && applyProgress == null) {
+                IconButton(
+                    enabled = controlsEnabled,
+                    onClick = onUninstall,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "卸载插件",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            if (target.githubRepo.isNotBlank()) {
+                OutlinedButton(
+                    enabled = controlsEnabled && !isChecking && applyProgress == null,
+                    onClick = onCheck,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    if (isChecking) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("检查", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
@@ -1380,11 +1585,19 @@ private fun NativePluginRow(
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(
+                    imageVector = if (target.isInstalled) Icons.Rounded.Download else Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (applyProgress != null) "更新中 ${(applyProgress * 100).toInt()}%"
-                    else "更新至 v${info.latestVersion}",
+                    when {
+                        applyProgress != null && target.isInstalled -> "更新中 ${(applyProgress * 100).toInt()}%"
+                        applyProgress != null -> "安装中 ${(applyProgress * 100).toInt()}%"
+                        target.isInstalled -> "更新至 v${info.latestVersion}"
+                        else -> "安装 v${info.latestVersion}"
+                    },
                 )
             }
         }

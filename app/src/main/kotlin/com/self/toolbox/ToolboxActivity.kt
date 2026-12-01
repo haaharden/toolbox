@@ -212,7 +212,7 @@ private fun ToolboxAppHost(
     var officialNativeRegistry by remember { mutableStateOf(NativePluginUpdater.DEFAULT_OFFICIAL_PLUGINS) }
     var hasComponentUpdate by remember { mutableStateOf(false) }
     val hasAnyUpdate = (latestHostRelease?.isNewer == true) ||
-        nativePluginUpdates.values.any { it.isNewer } ||
+        nativePluginUpdates.values.any { it.isNewer && it.installedVersion.isNotBlank() } ||
         hasComponentUpdate
 
     // Confirm healthy first-frame render for the 2-boot crash-loop watchdog

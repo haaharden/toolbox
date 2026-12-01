@@ -1,6 +1,7 @@
 package com.self.toolbox
 
 import android.annotation.SuppressLint
+import android.app.Application
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -64,19 +65,31 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.self.toolbox.coreui.ToolboxHeaderIconButton
 import com.self.toolbox.coreui.ToolboxPluginTopBar
 import com.self.toolbox.coreui.ToolboxSettingsButton
+import com.self.toolbox.pluginapi.PluginAction
+import com.self.toolbox.pluginapi.PluginActionBus
+import com.self.toolbox.pluginapi.PluginActionResult
+import com.self.toolbox.pluginapi.PluginStorageSandbox
 import com.self.toolbox.pluginapi.PluginSummary
+import com.self.toolbox.pluginapi.ToolboxHostApp
 import com.self.toolbox.pluginapi.ToolboxHostContext
 import com.self.toolbox.pluginapi.ToolboxPlugin
 import com.self.toolbox.pluginapi.ToolboxThemeMode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Sandboxed WebView runtime implementing [ToolboxPlugin] for any independently installed
@@ -88,6 +101,7 @@ import java.util.Locale
  */
 class DynamicWebPlugin(
     val record: InstalledDynamicPluginRecord,
+    private val actionExecutorOverride: (suspend (actionId: String, argsJson: String) -> PluginActionResult)? = null,
 ) : ToolboxPlugin {
     private val manifest = record.manifest
 
@@ -100,14 +114,160 @@ class DynamicWebPlugin(
     override val isDynamic: Boolean = true
     override val versionName: String = manifest.version
     override val order: Int = 500
-    override val isActivated: Boolean = true
+
+    private val hostAppRef = AtomicReference<Application?>(null)
+    private val activeWebViewRef = AtomicReference<WebView?>(null)
+    private val pendingActionCalls = ConcurrentHashMap<String, CompletableDeferred<PluginActionResult>>()
+    private val headlessScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override val isActivated: Boolean
+        get() = hostAppRef.get() != null
 
     private val virtualHost = "${manifest.id}.plugin.toolbox.local"
     private val entryUrl = "https://$virtualHost/${manifest.entry.trimStart('/')}"
 
+    override val actions: List<PluginAction> = manifest.actions.map { spec ->
+        object : PluginAction {
+            override val id: String = spec.id.trim()
+            override val title: String = spec.title.trim()
+            override val description: String = spec.description.trim().ifBlank { "${manifest.name}：${spec.title}" }
+            override val paramsSchemaJson: String = spec.paramsSchemaJson.ifBlank {
+                """{"type":"object","properties":{}}"""
+            }
+
+            override suspend fun execute(argsJson: String): PluginActionResult =
+                invokeWebAction(actionId = id, argsJson = argsJson)
+        }
+    }
+
+    override fun onActivate(app: Application) {
+        hostAppRef.compareAndSet(null, app)
+    }
+
+    internal fun resolveIncomingActionResult(
+        requestId: String,
+        ok: Boolean,
+        summary: String,
+        payloadJson: String,
+    ) {
+        val deferred = pendingActionCalls.remove(requestId) ?: return
+        deferred.complete(
+            PluginActionResult(
+                ok = ok,
+                summary = summary.ifBlank { if (ok) "执行完成" else "动作执行失败" },
+                payloadJson = payloadJson.takeIf { it.isNotBlank() },
+            ),
+        )
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun invokeWebAction(actionId: String, argsJson: String): PluginActionResult {
+        actionExecutorOverride?.let { return it(actionId, argsJson) }
+
+        val requestId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<PluginActionResult>()
+        pendingActionCalls[requestId] = deferred
+
+        val liveWebView = activeWebViewRef.get()
+        if (liveWebView != null) {
+            withContext(Dispatchers.Main) {
+                liveWebView.evaluateJavascript(
+                    buildInvokeActionScript(requestId, actionId, argsJson),
+                    null,
+                )
+            }
+            return try {
+                withTimeoutOrNull(ACTION_TIMEOUT_MS) { deferred.await() }
+                    ?: PluginActionResult(ok = false, summary = "插件动作「$actionId」执行超时")
+            } finally {
+                pendingActionCalls.remove(requestId)
+            }
+        }
+
+        // Background execution: spin up an isolated headless WebView so Zai / ActionBus can invoke
+        // this plugin's actions even when the plugin UI is not currently open on screen.
+        val app = hostAppRef.get()
+            ?: return PluginActionResult(ok = false, summary = "插件尚未激活，无法执行动作「$actionId」")
+                .also { pendingActionCalls.remove(requestId) }
+
+        var headlessWebView: WebView? = null
+        return try {
+            withContext(Dispatchers.Main) {
+                val hostApp = app as? ToolboxHostApp
+                val bridge = ToolboxJsBridge(
+                    pluginId = manifest.id,
+                    pluginVersion = manifest.version,
+                    storageProvider = { pid -> hostApp?.storageFor(pid) ?: DefaultPluginStorageSandbox(app, pid) },
+                    actionBusProvider = { hostApp?.actionBus },
+                    host = null,
+                    scope = headlessScope,
+                    webViewProvider = { headlessWebView },
+                    isDarkProvider = { false },
+                    onResolvePluginAction = ::resolveIncomingActionResult,
+                )
+                headlessWebView = WebView(app).apply {
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    }
+                    addJavascriptInterface(bridge, "ToolboxBridge")
+                    webViewClient = object : WebViewClient() {
+                        private var dispatched = false
+
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): WebResourceResponse? {
+                            val uri = request.url ?: return null
+                            if (uri.scheme == "https" && uri.host.equals(virtualHost, ignoreCase = true)) {
+                                return serveLocalAsset(uri.path.orEmpty())
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            super.onPageFinished(view, url)
+                            if (!dispatched) {
+                                dispatched = true
+                                view.evaluateJavascript(
+                                    buildInvokeActionScript(requestId, actionId, argsJson),
+                                    null,
+                                )
+                            }
+                        }
+                    }
+                    loadUrl(entryUrl)
+                }
+            }
+            withTimeoutOrNull(ACTION_TIMEOUT_MS) { deferred.await() }
+                ?: PluginActionResult(ok = false, summary = "后台执行插件动作「$actionId」超时")
+        } finally {
+            pendingActionCalls.remove(requestId)
+            val toDestroy = headlessWebView
+            if (toDestroy != null) {
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        toDestroy.stopLoading()
+                        toDestroy.removeJavascriptInterface("ToolboxBridge")
+                        toDestroy.destroy()
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     override fun rememberSummary(): PluginSummary = PluginSummary(
-        statusText = "v${manifest.version}",
+        statusText = if (manifest.actions.isNotEmpty()) {
+            "v${manifest.version} · ${manifest.actions.size} 项 AI 动作"
+        } else {
+            "v${manifest.version}"
+        },
     )
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -142,13 +302,19 @@ class DynamicWebPlugin(
         var reloadNonce by remember { mutableIntStateOf(0) }
         var showPluginSheet by remember { mutableStateOf(false) }
 
+        LaunchedEffect(host.application) {
+            onActivate(host.application)
+        }
+
         LaunchedEffect(cssVarsScript, webViewRef) {
             webViewRef?.evaluateJavascript(cssVarsScript, null)
         }
 
         DisposableEffect(Unit) {
             onDispose {
-                webViewRef?.apply {
+                val current = webViewRef
+                activeWebViewRef.compareAndSet(current, null)
+                current?.apply {
                     stopLoading()
                     removeJavascriptInterface("ToolboxBridge")
                     destroy()
@@ -215,10 +381,13 @@ class DynamicWebPlugin(
                             val bridge = ToolboxJsBridge(
                                 pluginId = manifest.id,
                                 pluginVersion = manifest.version,
+                                storageProvider = host::storageFor,
+                                actionBusProvider = { host.actionBus },
                                 host = host,
                                 scope = scope,
                                 webViewProvider = { this },
                                 isDarkProvider = { isDark },
+                                onResolvePluginAction = ::resolveIncomingActionResult,
                             )
                             addJavascriptInterface(bridge, "ToolboxBridge")
                             webViewClient = object : WebViewClient() {
@@ -259,6 +428,7 @@ class DynamicWebPlugin(
                                 }
                             }
                             webViewRef = this
+                            activeWebViewRef.set(this)
                             loadUrl(entryUrl)
                         }
                     },
@@ -418,18 +588,79 @@ class DynamicWebPlugin(
           window.dispatchEvent(new CustomEvent('toolbox:theme', { detail: { isDark: $isDark, mode: '$themeMode' } }));
         })();
     """.trimIndent()
+
+    private fun buildInvokeActionScript(
+        requestId: String,
+        actionId: String,
+        argsJson: String,
+    ): String {
+        val escReq = JsonPrimitive(requestId).toString()
+        val escAction = JsonPrimitive(actionId).toString()
+        val escArgs = JsonPrimitive(argsJson).toString()
+        return """
+            (function() {
+              var reqId = $escReq;
+              var actionId = $escAction;
+              var rawArgs = $escArgs;
+              var parsedArgs = {};
+              try { parsedArgs = rawArgs ? JSON.parse(rawArgs) : {}; } catch (e) {}
+              function finish(ok, summary, payload) {
+                var p = '';
+                if (typeof payload === 'string') {
+                  p = payload;
+                } else if (payload !== undefined && payload !== null) {
+                  try { p = JSON.stringify(payload); } catch (e) {}
+                }
+                if (window.ToolboxBridge && window.ToolboxBridge.resolvePluginAction) {
+                  window.ToolboxBridge.resolvePluginAction(reqId, !!ok, String(summary || ''), p);
+                }
+              }
+              try {
+                var fn = null;
+                if (window.ToolboxActions && typeof window.ToolboxActions[actionId] === 'function') {
+                  fn = function() { return window.ToolboxActions[actionId](parsedArgs, rawArgs); };
+                } else if (typeof window.__toolboxInvokeAction === 'function') {
+                  fn = function() { return window.__toolboxInvokeAction(actionId, parsedArgs, rawArgs); };
+                }
+                if (!fn) {
+                  finish(false, '插件未注册动作处理器：' + actionId, '');
+                  return;
+                }
+                Promise.resolve(fn()).then(function(res) {
+                  if (res && typeof res === 'object') {
+                    var payloadVal = res.payloadJson !== undefined ? res.payloadJson : res.payload;
+                    finish(res.ok !== false, res.summary || '执行完成', payloadVal);
+                  } else {
+                    finish(true, (res === undefined || res === null) ? '执行完成' : String(res), '');
+                  }
+                }).catch(function(err) {
+                  finish(false, (err && err.message) ? err.message : String(err), '');
+                });
+              } catch (err) {
+                finish(false, (err && err.message) ? err.message : String(err), '');
+              }
+            })();
+        """.trimIndent()
+    }
+
+    companion object {
+        private const val ACTION_TIMEOUT_MS = 12_000L
+    }
 }
 
 private class ToolboxJsBridge(
     private val pluginId: String,
     private val pluginVersion: String,
-    private val host: ToolboxHostContext,
+    storageProvider: (String) -> PluginStorageSandbox,
+    private val actionBusProvider: () -> PluginActionBus?,
+    private val host: ToolboxHostContext?,
     private val scope: CoroutineScope,
     private val webViewProvider: () -> WebView?,
     private val isDarkProvider: () -> Boolean,
+    private val onResolvePluginAction: (String, Boolean, String, String) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val kvPrefs = host.storageFor(pluginId).preferences("kv")
+    private val kvPrefs = storageProvider(pluginId).preferences("kv")
 
     @JavascriptInterface
     fun getHostInfo(): String {
@@ -437,9 +668,9 @@ private class ToolboxJsBridge(
             mapOf(
                 "pluginId" to JsonPrimitive(pluginId),
                 "pluginVersion" to JsonPrimitive(pluginVersion),
-                "hostVersion" to JsonPrimitive(host.appVersionName),
-                "hostVersionCode" to JsonPrimitive(host.appVersionCode),
-                "themeMode" to JsonPrimitive(host.themeMode.value.name),
+                "hostVersion" to JsonPrimitive(host?.appVersionName ?: BuildConfig.VERSION_NAME),
+                "hostVersionCode" to JsonPrimitive(host?.appVersionCode ?: BuildConfig.VERSION_CODE),
+                "themeMode" to JsonPrimitive(host?.themeMode?.value?.name ?: ToolboxThemeMode.SYSTEM.name),
                 "isDark" to JsonPrimitive(isDarkProvider()),
             ),
         )
@@ -461,29 +692,35 @@ private class ToolboxJsBridge(
 
     @JavascriptInterface
     fun toast(message: String) {
+        val h = host ?: return
         if (message.isNotBlank()) {
-            mainHandler.post { host.showToast(message) }
+            mainHandler.post { h.showToast(message) }
         }
     }
 
     @JavascriptInterface
     fun openSwitcher() {
-        mainHandler.post { host.openPluginSwitcher() }
+        val h = host ?: return
+        mainHandler.post { h.openPluginSwitcher() }
     }
 
     @JavascriptInterface
     fun openUpdateCenter() {
-        mainHandler.post { host.openUpdateCenter() }
+        val h = host ?: return
+        mainHandler.post { h.openUpdateCenter() }
     }
 
     @JavascriptInterface
     fun listActions(): String {
-        val items = host.actionBus.listEnabledActions().map { action ->
+        val bus = actionBusProvider() ?: return "[]"
+        val items = bus.listEnabledActions().map { action ->
             JsonObject(
                 mapOf(
                     "id" to JsonPrimitive(action.id),
+                    "pluginId" to JsonPrimitive(action.pluginId),
                     "title" to JsonPrimitive(action.title),
                     "description" to JsonPrimitive(action.description),
+                    "paramsSchemaJson" to JsonPrimitive(action.paramsSchemaJson),
                 ),
             )
         }
@@ -492,8 +729,10 @@ private class ToolboxJsBridge(
 
     @JavascriptInterface
     fun executeAction(actionId: String, argsJson: String, callbackId: String) {
+        val bus = actionBusProvider()
         scope.launch(Dispatchers.IO) {
-            val result = host.actionBus.execute(actionId, argsJson)
+            val result = bus?.execute(actionId, argsJson)
+                ?: PluginActionResult(ok = false, summary = "动作总线不可用")
             val payload = JsonObject(
                 mapOf(
                     "ok" to JsonPrimitive(result.ok),
@@ -510,5 +749,10 @@ private class ToolboxJsBridge(
                 )
             }
         }
+    }
+
+    @JavascriptInterface
+    fun resolvePluginAction(requestId: String, ok: Boolean, summary: String, payloadJson: String) {
+        onResolvePluginAction(requestId, ok, summary, payloadJson)
     }
 }

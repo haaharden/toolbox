@@ -41,6 +41,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -98,11 +99,19 @@ fun ToolboxHubScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(20.dp))
-                Button(
-                    onClick = onOpenSettings,
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("前往插件管理")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onOpenSettings,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("插件管理")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenUpdateCenter,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("安装插件")
+                    }
                 }
             } else {
                 Column(

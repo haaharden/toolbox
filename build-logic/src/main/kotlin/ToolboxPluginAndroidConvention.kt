@@ -71,6 +71,15 @@ class ToolboxPluginAndroidConvention : Plugin<Project> {
       }
     }
 
+    val pluginBundled = configurations.create("pluginBundled") {
+      description = "Pure Kotlin/Java third-party libraries bundled into this plugin's .tbx DEX (host shared runtimes are stripped automatically)."
+      isCanBeConsumed = false
+      isCanBeResolved = true
+    }
+    configurations.named("implementation").configure {
+      extendsFrom(pluginBundled)
+    }
+
     dependencies {
       add("implementation", project(":platform:sdk"))
       add("implementation", project(":platform:ui"))
@@ -136,6 +145,11 @@ class ToolboxPluginAndroidConvention : Plugin<Project> {
               attributes.attribute(Attribute.of("artifactType", String::class.java), "android-classes-jar")
             }.files
           },
+        )
+        bundledDependencyJars.from(
+          pluginBundled.incoming.artifactView {
+            lenient(true)
+          }.files.filter { it.isFile && it.extension.equals("jar", ignoreCase = true) },
         )
 
         val pem = rootProject.file("keystore/pi-hot-signing-private.pem")

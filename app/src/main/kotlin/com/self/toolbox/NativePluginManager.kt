@@ -39,6 +39,7 @@ data class NativePluginMeta(
     val installedAtMs: Long = 0L,
     val verifiedSha256: String = "",
     val source: String = SOURCE_BASELINE,
+    val signed: Boolean = true,
 ) {
     companion object {
         const val SOURCE_BASELINE = "baseline"
@@ -205,6 +206,7 @@ class NativePluginManager(
 
         val tbxNames = assetFiles.filter { it.endsWith(".tbx", ignoreCase = true) }.sorted()
         val installedById = refreshFromDisk().associateBy { it.manifest.id }
+        val uninstalledIds = readUninstalledIds()
         val seeded = mutableListOf<String>()
 
         for (tbxName in tbxNames) {
@@ -222,6 +224,9 @@ class NativePluginManager(
                     minSizeBytes = 22L,
                     publicKeySpkiBase64 = publicKeySpkiBase64,
                 ).getOrThrow()
+
+                // Respect explicit user uninstall so baseline plugins don't resurrect on restart
+                if (verified.id in uninstalledIds) return@runCatching
 
                 val existing = installedById[verified.id]
                 val shouldInstall = existing == null ||
@@ -326,29 +331,40 @@ class NativePluginManager(
      */
     fun installTbxBytes(
         tbxBytes: ByteArray,
-        signedManifestJson: String,
+        signedManifestJson: String?,
         expectedId: String = "",
         expectedVersion: String = "",
         stageOnly: Boolean = false,
         source: String = NativePluginMeta.SOURCE_REMOTE,
         markBootGuard: Boolean = true,
+        requireSignature: Boolean = true,
     ): Result<InstalledNativePluginRecord> = runCatching {
         require(tbxBytes.isNotEmpty()) { "插件包为空" }
         require(tbxBytes.size <= MAX_TBX_BYTES) { "插件包超过体积上限 (24 MB)" }
 
-        val verified = SignedBundleVerifier.verifyBundle(
-            manifestJson = signedManifestJson,
-            bundleBytes = tbxBytes,
-            expectedTag = expectedVersion,
-            expectedId = expectedId,
-            minSizeBytes = 22L,
-            publicKeySpkiBase64 = publicKeySpkiBase64,
-        ).getOrThrow()
+        var verifiedId = expectedId
+        var verifiedVersion = expectedVersion
+        var verifiedSha = SignedBundleVerifier.sha256Hex(tbxBytes)
+        var wasSigned = false
 
-        if (!stageOnly) {
-            require(verified.minHostApi <= hostApiLevel) {
-                "该插件版本需要更新 Toolbox 宿主（需要 API ${verified.minHostApi}，当前 $hostApiLevel）"
+        if (requireSignature || !signedManifestJson.isNullOrBlank()) {
+            val verified = SignedBundleVerifier.verifyBundle(
+                manifestJson = signedManifestJson.orEmpty(),
+                bundleBytes = tbxBytes,
+                expectedTag = expectedVersion,
+                expectedId = expectedId,
+                minSizeBytes = 22L,
+                publicKeySpkiBase64 = publicKeySpkiBase64,
+            ).getOrThrow()
+            if (!stageOnly) {
+                require(verified.minHostApi <= hostApiLevel) {
+                    "该插件版本需要更新 Toolbox 宿主（需要 API ${verified.minHostApi}，当前 $hostApiLevel）"
+                }
             }
+            verifiedId = expectedId.ifBlank { verified.id }
+            verifiedVersion = expectedVersion.ifBlank { verified.tag }
+            verifiedSha = verified.sha256Hex
+            wasSigned = true
         }
 
         baseDir.mkdirs()
@@ -357,8 +373,8 @@ class NativePluginManager(
             val parsedManifest = inspectAndExtractTbx(
                 tbxBytes = tbxBytes,
                 targetDir = workDir,
-                expectedId = expectedId.ifBlank { verified.id },
-                expectedVersion = expectedVersion.ifBlank { verified.tag },
+                expectedId = verifiedId,
+                expectedVersion = verifiedVersion,
             )
             if (!stageOnly) {
                 require(parsedManifest.minHostApi <= hostApiLevel) {
@@ -375,6 +391,9 @@ class NativePluginManager(
                 val stagedDir = File(pluginRoot, STAGED_DIR_NAME)
                 deleteTreeForce(stagedDir)
                 moveTree(workDir, stagedDir)
+                if (source != NativePluginMeta.SOURCE_BASELINE) {
+                    clearUninstalledId(parsedManifest.id)
+                }
                 refreshFromDisk()
                 return@runCatching _records.value.firstOrNull { it.manifest.id == parsedManifest.id }
                     ?: InstalledNativePluginRecord(
@@ -386,8 +405,9 @@ class NativePluginManager(
                         stagedVersion = parsedManifest.version,
                         meta = NativePluginMeta(
                             installedAtMs = System.currentTimeMillis(),
-                            verifiedSha256 = verified.sha256Hex,
+                            verifiedSha256 = verifiedSha,
                             source = source,
+                            signed = wasSigned,
                         ),
                     )
             }
@@ -409,10 +429,14 @@ class NativePluginManager(
 
             val meta = NativePluginMeta(
                 installedAtMs = System.currentTimeMillis(),
-                verifiedSha256 = verified.sha256Hex,
+                verifiedSha256 = verifiedSha,
                 source = source,
+                signed = wasSigned,
             )
             File(pluginRoot, META_FILE_NAME).writeText(json.encodeToString(meta), Charsets.UTF_8)
+            if (source != NativePluginMeta.SOURCE_BASELINE) {
+                clearUninstalledId(parsedManifest.id)
+            }
 
             if (markBootGuard) {
                 recordPendingBootPlugin(parsedManifest.id)
@@ -424,6 +448,25 @@ class NativePluginManager(
         } finally {
             runCatching { deleteTreeForce(workDir) }
         }
+    }
+
+    /**
+     * Uninstalls a dynamically installed native `.tbx` plugin and records a tombstone so APK
+     * baseline seeding will not silently reinstall it on the next cold start.
+     */
+    fun uninstall(pluginId: String): Result<Unit> = runCatching {
+        val cleanId = pluginId.trim()
+        require(PLUGIN_ID_REGEX.matches(cleanId)) { "插件 ID 格式无效：$pluginId" }
+        val pluginRoot = File(baseDir, cleanId)
+        deleteTreeForce(pluginRoot)
+        clearOptCache(cleanId)
+        PluginRuntimePaths.clearAssetsDir(cleanId)
+        recordUninstalledId(cleanId)
+        val curGuard = readBootGuard()
+        if (cleanId in curGuard.pendingPluginIds) {
+            writeBootGuard(curGuard.copy(pendingPluginIds = curGuard.pendingPluginIds - cleanId))
+        }
+        refreshFromDisk()
     }
 
     fun rollback(pluginId: String): Result<InstalledNativePluginRecord> = runCatching {
@@ -614,6 +657,31 @@ class NativePluginManager(
         if (f.exists()) f.delete()
     }
 
+    fun readUninstalledIds(): Set<String> {
+        val f = File(baseDir, UNINSTALLED_IDS_FILE)
+        if (!f.isFile) return emptySet()
+        return runCatching { json.decodeFromString<Set<String>>(f.readText(Charsets.UTF_8)) }
+            .getOrDefault(emptySet())
+    }
+
+    private fun recordUninstalledId(pluginId: String) {
+        val next = readUninstalledIds() + pluginId
+        baseDir.mkdirs()
+        File(baseDir, UNINSTALLED_IDS_FILE).writeText(json.encodeToString(next), Charsets.UTF_8)
+    }
+
+    private fun clearUninstalledId(pluginId: String) {
+        val cur = readUninstalledIds()
+        if (pluginId !in cur) return
+        val next = cur - pluginId
+        val f = File(baseDir, UNINSTALLED_IDS_FILE)
+        if (next.isEmpty()) {
+            if (f.exists()) f.delete()
+        } else {
+            f.writeText(json.encodeToString(next), Charsets.UTF_8)
+        }
+    }
+
     private fun clearOptCache(pluginId: String) {
         deleteTreeForce(File(baseDir, "$OPT_DIR_NAME/$pluginId"))
     }
@@ -658,6 +726,7 @@ class NativePluginManager(
         const val ASSETS_DIR_NAME = "assets"
         private const val OPT_DIR_NAME = "opt"
         private const val BOOT_GUARD_FILE = ".boot_guard.json"
+        private const val UNINSTALLED_IDS_FILE = ".uninstalled_plugins.json"
         private const val MAX_BOOT_FAILURES_BEFORE_ROLLBACK = 1
         private const val MAX_ZIP_ENTRIES = 512
         private const val MAX_TBX_BYTES = 24 * 1024 * 1024

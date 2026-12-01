@@ -288,6 +288,16 @@ class DynamicPluginManager(
             "入口文件路径非法：$entryRel"
         }
         require(entryFile.isFile) { "插件包缺少入口文件：$entryRel" }
+
+        val seenActionIds = hashSetOf<String>()
+        manifest.actions.forEach { action ->
+            val aid = action.id.trim()
+            require(ACTION_ID_REGEX.matches(aid)) {
+                "插件动作 ID 格式无效：$aid（需小写字母开头，2-64位字母/数字/_/-/.）"
+            }
+            require(seenActionIds.add(aid)) { "插件清单包含重复的动作 ID：$aid" }
+            require(action.title.isNotBlank()) { "插件动作「$aid」缺少标题 (title)" }
+        }
     }
 
     private fun extractZipSafely(zipBytes: ByteArray, targetDir: File) {
@@ -379,6 +389,7 @@ class DynamicPluginManager(
         private const val MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
         private const val MAX_UNCOMPRESSED_BYTES = 16L * 1024L * 1024L
         private val PLUGIN_ID_REGEX = Regex("^[a-z][a-z0-9_-]{1,31}$")
+        private val ACTION_ID_REGEX = Regex("^[a-z][a-z0-9_.-]{1,63}$")
         private val RESERVED_PLUGIN_IDS = setOf("zai", "todo", "hub", "toolbox", "settings", "updates")
     }
 }

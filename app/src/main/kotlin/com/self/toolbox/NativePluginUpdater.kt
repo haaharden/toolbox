@@ -49,8 +49,11 @@ data class NativePluginTarget(
     val displayName: String,
     val githubRepo: String,
     val installedVersion: String,
+    val isInstalled: Boolean = true,
     val isDynamicallyManaged: Boolean,
+    val isSigned: Boolean = true,
     val canRollback: Boolean,
+    val canUninstall: Boolean = false,
     val stagedVersion: String? = null,
 )
 
@@ -107,37 +110,42 @@ object NativePluginUpdater {
     ): List<NativePluginTarget> {
         val byId = linkedMapOf<String, NativePluginTarget>()
 
-        // 1. Dynamically managed native .tbx plugins
+        // 1. Dynamically managed native .tbx plugins (including locally side-loaded ones without a repo)
         installedRecords.forEach { rec ->
             val repo = rec.manifest.githubRepo.ifBlank {
                 registryEntries.firstOrNull { it.id == rec.manifest.id }?.repo.orEmpty()
             }
-            if (repo.isNotBlank()) {
-                byId[rec.manifest.id] = NativePluginTarget(
-                    id = rec.manifest.id,
-                    displayName = rec.manifest.name,
-                    githubRepo = repo,
-                    installedVersion = rec.manifest.version,
-                    isDynamicallyManaged = true,
-                    canRollback = rec.canRollback,
-                    stagedVersion = rec.stagedVersion,
-                )
-            }
+            byId[rec.manifest.id] = NativePluginTarget(
+                id = rec.manifest.id,
+                displayName = rec.manifest.name,
+                githubRepo = repo,
+                installedVersion = rec.manifest.version,
+                isInstalled = true,
+                isDynamicallyManaged = true,
+                isSigned = rec.meta.signed,
+                canRollback = rec.canRollback,
+                canUninstall = true,
+                stagedVersion = rec.stagedVersion,
+            )
         }
 
-        // 2. Official registry plugins currently loaded statically (e.g. Debug build) or not yet seeded
+        // 2. Official registry plugins currently loaded statically (e.g. Debug build) or not yet installed
         registryEntries.filter { it.type.equals("native", ignoreCase = true) && it.repo.isNotBlank() }
             .forEach { entry ->
                 if (entry.id !in byId) {
                     val live = loadedPlugins.firstOrNull { it.id == entry.id }
-                    val ver = live?.versionName?.ifBlank { "1.0.0" } ?: "0.0.0"
+                    val installed = live != null
+                    val ver = if (installed) live?.versionName?.ifBlank { "1.0.0" }.orEmpty() else ""
                     byId[entry.id] = NativePluginTarget(
                         id = entry.id,
                         displayName = live?.displayName ?: entry.name,
                         githubRepo = entry.repo,
                         installedVersion = ver,
+                        isInstalled = installed,
                         isDynamicallyManaged = false,
+                        isSigned = true,
                         canRollback = false,
+                        canUninstall = false,
                     )
                 }
             }
@@ -195,8 +203,10 @@ object NativePluginUpdater {
                     } ?: dto.assets.firstOrNull { it.name.endsWith(".tbx.manifest.json", ignoreCase = true) }
 
                     val hasAssets = tbxAsset != null && manifestAsset != null
-                    val newer = hasAssets &&
-                        SignedBundleVerifier.isRemoteVersionNewer(target.installedVersion, cleanVer)
+                    val newer = hasAssets && (
+                        !target.isInstalled ||
+                            SignedBundleVerifier.isRemoteVersionNewer(target.installedVersion, cleanVer)
+                        )
 
                     NativePluginUpdateInfo(
                         pluginId = target.id,
@@ -218,9 +228,46 @@ object NativePluginUpdater {
     suspend fun checkAllNativePlugins(
         targets: List<NativePluginTarget>,
     ): Map<String, Result<NativePluginUpdateInfo>> = coroutineScope {
-        targets.map { target ->
-            async { target.id to checkLatestRelease(target) }
-        }.awaitAll().toMap()
+        targets
+            .filter { it.githubRepo.isNotBlank() }
+            .map { target ->
+                async { target.id to checkLatestRelease(target) }
+            }.awaitAll().toMap()
+    }
+
+    /**
+     * Fetches the latest signed `.tbx` release from any GitHub repository (`owner/repo`) and
+     * verifies + installs it directly, allowing users to install brand-new native plugins without
+     * waiting for `registry/plugins.json` or a Host APK release.
+     */
+    suspend fun installFromRepo(
+        manager: NativePluginManager,
+        repoSlug: String,
+        onProgress: (Float) -> Unit = {},
+    ): Result<InstalledNativePluginRecord> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanRepo = repoSlug.trim().removePrefix("https://github.com/").trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains(' ')) {
+                "仓库地址格式无效，请输入 owner/repo"
+            }
+            val syntheticTarget = NativePluginTarget(
+                id = "",
+                displayName = cleanRepo.substringAfter('/'),
+                githubRepo = cleanRepo,
+                installedVersion = "",
+                isInstalled = false,
+                isDynamicallyManaged = false,
+                canRollback = false,
+            )
+            onProgress(0.05f)
+            val info = checkLatestRelease(syntheticTarget).getOrThrow()
+            downloadAndInstall(
+                manager = manager,
+                info = info,
+                stageOnly = false,
+                onProgress = onProgress,
+            ).getOrThrow()
+        }
     }
 
     suspend fun downloadAndInstall(

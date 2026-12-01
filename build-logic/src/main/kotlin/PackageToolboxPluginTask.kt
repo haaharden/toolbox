@@ -58,6 +58,11 @@ abstract class PackageToolboxPluginTask @Inject constructor(
   abstract val compileClasspath: ConfigurableFileCollection
 
   @get:Optional
+  @get:InputFiles
+  @get:PathSensitive(PathSensitivity.RELATIVE)
+  abstract val bundledDependencyJars: ConfigurableFileCollection
+
+  @get:Optional
   @get:InputFile
   @get:PathSensitive(PathSensitivity.NONE)
   abstract val signingPrivateKeyPem: RegularFileProperty
@@ -96,12 +101,55 @@ abstract class PackageToolboxPluginTask @Inject constructor(
       "okio/",
       "com/self/toolbox/",
     )
+    val ownClassNames = hashSetOf<String>()
     JarFile(jarFile).use { jf ->
-      val leaked = jf.entries().toList()
+      val classNames = jf.entries().toList()
         .map { it.name }
-        .filter { it.endsWith(".class") && forbiddenPrefixes.any { p -> it.startsWith(p) } }
+        .filter { it.endsWith(".class") }
+      ownClassNames += classNames
+      val leaked = classNames.filter { name -> forbiddenPrefixes.any { p -> name.startsWith(p) } }
       require(leaked.isEmpty()) {
         "Forbidden host shared-runtime classes found inside plugin '$id': ${leaked.take(10)}"
+      }
+    }
+
+    // 1b. Sanitize optional `pluginBundled` pure Kotlin/Java 3rd-party jars into a clean jar
+    //     so plugins can ship independent libraries without modifying the host APK.
+    val outRoot = outputDir.get().asFile.apply { mkdirs() }
+    val dexWorkDir = File(outRoot, ".dex_work").apply {
+      deleteRecursively()
+      mkdirs()
+    }
+    val extraIgnoredPrefixes = forbiddenPrefixes + listOf(
+      "org/intellij/lang/annotations/",
+      "org/jetbrains/annotations/",
+    )
+    val sanitizedBundledJar = File(dexWorkDir, "bundled_deps.jar")
+    var bundledClassCount = 0
+    val bundledJars = bundledDependencyJars.files
+      .filter { it.isFile && it.extension.equals("jar", ignoreCase = true) && it.absolutePath != jarFile.absolutePath }
+      .sortedBy { it.name }
+    if (bundledJars.isNotEmpty()) {
+      val seenBundledClasses = hashSetOf<String>().apply { addAll(ownClassNames) }
+      ZipOutputStream(FileOutputStream(sanitizedBundledJar)).use { zos ->
+        bundledJars.forEach { depJar ->
+          JarFile(depJar).use { jf ->
+            jf.entries().toList()
+              .sortedBy { it.name }
+              .forEach { entry ->
+                val name = entry.name
+                if (entry.isDirectory || !name.endsWith(".class")) return@forEach
+                if (name == "module-info.class" || name.startsWith("META-INF/")) return@forEach
+                if (extraIgnoredPrefixes.any { p -> name.startsWith(p) }) return@forEach
+                if (!seenBundledClasses.add(name)) return@forEach
+                val outEntry = ZipEntry(name).apply { time = 0L }
+                zos.putNextEntry(outEntry)
+                jf.getInputStream(entry).use { it.copyTo(zos) }
+                zos.closeEntry()
+                bundledClassCount++
+              }
+          }
+        }
       }
     }
 
@@ -123,12 +171,7 @@ abstract class PackageToolboxPluginTask @Inject constructor(
     val androidJar = File(sdkRoot, "platforms/android-${compileSdkVersion.get()}/android.jar")
     require(androidJar.isFile) { "android.jar not found at ${androidJar.absolutePath}" }
 
-    // 3. Compile plugin classes.jar -> classes.dex via D8 (with host compile classpath for desugaring)
-    val outRoot = outputDir.get().asFile.apply { mkdirs() }
-    val dexWorkDir = File(outRoot, ".dex_work").apply {
-      deleteRecursively()
-      mkdirs()
-    }
+    // 3. Compile plugin classes.jar (+ optional bundled 3rd-party jars) -> classes*.dex via D8
     val d8Args = mutableListOf(
       "--release",
       "--min-api", "29",
@@ -143,6 +186,9 @@ abstract class PackageToolboxPluginTask @Inject constructor(
         }
       }
     d8Args += jarFile.absolutePath
+    if (bundledClassCount > 0 && sanitizedBundledJar.isFile) {
+      d8Args += sanitizedBundledJar.absolutePath
+    }
 
     execOperations.javaexec {
       classpath = objectFactory.fileCollection().from(d8Jar)

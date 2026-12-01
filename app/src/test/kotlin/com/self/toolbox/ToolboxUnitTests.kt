@@ -423,11 +423,139 @@ class ToolboxUnitTests {
 
             val manualRollback = upgradedMgr.rollback("zai").getOrThrow()
             assertEquals("1.0.0", manualRollback.manifest.version)
+
+            // 7. Local unsigned .tbx side-load still verifies dexSha256 and sets read-only + signed=false
+            val localTbx = buildTestNativeTbx(
+                id = "ledger",
+                name = "记账本",
+                version = "0.5.0",
+                minHostApi = 1,
+                dexPayload = "local-dex",
+                githubRepo = "",
+            )
+            val localRec = upgradedMgr.installTbxBytes(
+                tbxBytes = localTbx,
+                signedManifestJson = null,
+                source = NativePluginMeta.SOURCE_LOCAL,
+                requireSignature = false,
+            ).getOrThrow()
+            assertEquals("0.5.0", localRec.manifest.version)
+            assertFalse(localRec.meta.signed)
+            assertFalse(localRec.tbxFile.canWrite())
+
+            // 8. Uninstall removes plugin and writes tombstone; re-installing clears tombstone
+            upgradedMgr.uninstall("zai").getOrThrow()
+            assertNull(upgradedMgr.recordFor("zai"))
+            assertTrue("zai" in upgradedMgr.readUninstalledIds())
+
+            // resolveTargets distinguishes installed local plugin vs uninstalled official catalog plugin
+            val targets = NativePluginUpdater.resolveTargets(
+                installedRecords = upgradedMgr.records.value,
+                loadedPlugins = emptyList(),
+                registryEntries = NativePluginUpdater.DEFAULT_OFFICIAL_PLUGINS,
+            )
+            val ledgerTarget = targets.first { it.id == "ledger" }
+            assertTrue(ledgerTarget.isInstalled)
+            assertTrue(ledgerTarget.canUninstall)
+            assertFalse(ledgerTarget.isSigned)
+            assertEquals("", ledgerTarget.githubRepo)
+
+            val zaiTarget = targets.first { it.id == "zai" }
+            assertFalse(zaiTarget.isInstalled)
+            assertFalse(zaiTarget.canUninstall)
+            assertEquals("", zaiTarget.installedVersion)
+
+            // Re-installing clears the tombstone
+            upgradedMgr.installTbxBytes(tbxV1, sigV1, expectedId = "zai", expectedVersion = "1.0.0").getOrThrow()
+            assertFalse("zai" in upgradedMgr.readUninstalledIds())
+            assertEquals("1.0.0", upgradedMgr.recordFor("zai")!!.manifest.version)
         } finally {
             tempDir.walkBottomUp().forEach {
                 it.setWritable(true)
                 it.delete()
             }
+        }
+    }
+
+    @Test
+    fun `dynamic web plugin exposes manifest actions onto action bus and validates manifest action ids`() = runTest {
+        val tempDir = Files.createTempDirectory("toolbox_dyn_actions_test").toFile()
+        try {
+            val mgr = DynamicPluginManager(
+                baseDir = tempDir,
+                pluginFactory = { record ->
+                    DynamicWebPlugin(record) { actionId, argsJson ->
+                        PluginActionResult(
+                            ok = true,
+                            summary = "ran:$actionId",
+                            payloadJson = argsJson,
+                        )
+                    }
+                },
+            )
+
+            // 1. Valid manifest with declared actions & expanded icon
+            val zip = buildZipBytes(
+                mapOf(
+                    "manifest.json" to """
+                        {
+                          "id": "ledger",
+                          "name": "轻记账",
+                          "version": "1.0.0",
+                          "entry": "index.html",
+                          "icon": "wallet",
+                          "actions": [
+                            {
+                              "id": "ledger_add_expense",
+                              "title": "记一笔支出",
+                              "description": "记录金额与分类",
+                              "paramsSchemaJson": "{\"type\":\"object\",\"properties\":{\"amount\":{\"type\":\"number\"}}}"
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    "index.html" to "<!doctype html><html><body>ledger</body></html>",
+                ),
+            )
+            mgr.installFromZipBytes(zipBytes = zip, signedManifestJson = null, requireSignature = false).getOrThrow()
+
+            val bus = DefaultPluginActionBus(
+                appProvider = { null },
+                pluginsProvider = { mgr.plugins.value },
+                isPluginEnabled = { true },
+            )
+            val specs = bus.listEnabledActions()
+            assertEquals(listOf("ledger_add_expense"), specs.map { it.id })
+            assertEquals("ledger", specs.first().pluginId)
+
+            val result = bus.execute("ledger_add_expense", """{"amount":42}""")
+            assertTrue(result.ok)
+            assertEquals("ran:ledger_add_expense", result.summary)
+            assertEquals("""{"amount":42}""", result.payloadJson)
+
+            // 2. Reject invalid / duplicate action IDs in manifest
+            val badActionZip = buildZipBytes(
+                mapOf(
+                    "manifest.json" to """
+                        {
+                          "id": "badact",
+                          "name": "Bad",
+                          "version": "1.0.0",
+                          "entry": "index.html",
+                          "actions": [
+                            {"id": "dup_act", "title": "A"},
+                            {"id": "dup_act", "title": "B"}
+                          ]
+                        }
+                    """.trimIndent(),
+                    "index.html" to "<h1>hi</h1>",
+                ),
+            )
+            assertTrue(
+                mgr.installFromZipBytes(zipBytes = badActionZip, signedManifestJson = null, requireSignature = false).isFailure,
+            )
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 
@@ -470,10 +598,11 @@ class ToolboxUnitTests {
         minHostApi: Int = 1,
         dexPayload: String = "fake-dex-bytes",
         assetEntries: Map<String, String> = emptyMap(),
+        githubRepo: String = "haaharden/toolbox-plugin-$id",
     ): ByteArray {
         val dexBytes = dexPayload.toByteArray(Charsets.UTF_8)
         val dexSha = SignedBundleVerifier.sha256Hex(dexBytes)
-        val pluginJson = """{"id":"$id","name":"$name","version":"$version","entryClass":"com.example.TestPlugin","minHostApi":$minHostApi,"githubRepo":"haaharden/toolbox-plugin-$id","dexSha256":"$dexSha"}"""
+        val pluginJson = """{"id":"$id","name":"$name","version":"$version","entryClass":"com.example.TestPlugin","minHostApi":$minHostApi,"githubRepo":"$githubRepo","dexSha256":"$dexSha"}"""
         val entries = linkedMapOf(
             "plugin.json" to pluginJson,
             "classes.dex" to dexPayload,

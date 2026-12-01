@@ -82,10 +82,14 @@ dependencies {
   implementation(project(":platform:ui"))
   implementation(project(":platform:shell-components"))
 
-  // Debug links plugins statically for rapid IDE iteration; Release loads signed `.tbx` DEX
-  // bundles dynamically via NativePluginManager (with baseline `.tbx` seeded from APK assets).
-  debugImplementation(project(":plugins:zai"))
-  debugImplementation(project(":plugins:todo"))
+  // Debug links all `:plugins:*` modules statically for rapid IDE iteration; Release loads signed
+  // `.tbx` DEX bundles dynamically via NativePluginManager (with baseline `.tbx` seeded from APK assets).
+  val discoveredPluginProjects = rootProject.subprojects
+    .filter { it.path.startsWith(":plugins:") }
+    .sortedBy { it.path }
+  discoveredPluginProjects.forEach { pluginProj ->
+    debugImplementation(project(pluginProj.path))
+  }
 
   // Host shared runtime provided to all dynamically loaded `.tbx` native plugins
   val composeBom = platform(libs.androidx.compose.bom)
@@ -115,11 +119,7 @@ dependencies {
 abstract class PrepareBaselinePluginsTask : DefaultTask() {
   @get:InputFiles
   @get:PathSensitive(PathSensitivity.RELATIVE)
-  abstract val zaiPluginDir: DirectoryProperty
-
-  @get:InputFiles
-  @get:PathSensitive(PathSensitivity.RELATIVE)
-  abstract val todoPluginDir: DirectoryProperty
+  abstract val pluginOutputDirs: ConfigurableFileCollection
 
   @get:OutputDirectory
   abstract val outputDir: DirectoryProperty
@@ -130,11 +130,15 @@ abstract class PrepareBaselinePluginsTask : DefaultTask() {
       deleteRecursively()
       mkdirs()
     }
-    listOf(
-      zaiPluginDir.get().asFile to listOf("zai.tbx", "zai.tbx.manifest.json"),
-      todoPluginDir.get().asFile to listOf("todo.tbx", "todo.tbx.manifest.json"),
-    ).forEach { (dir, names) ->
-      names.forEach { name ->
+    val idRegex = Regex("""\\?"id\\?"\s*:\s*\\?"([a-z][a-z0-9_-]{1,31})\\?"""")
+    pluginOutputDirs.files.sortedBy { it.absolutePath }.forEach { dir ->
+      if (!dir.isDirectory) return@forEach
+      val manifestFile = dir.listFiles()
+        ?.firstOrNull { it.isFile && it.name.endsWith(".tbx.manifest.json") }
+        ?: error("Missing packaged plugin manifest in: ${dir.absolutePath}")
+      val pluginId = idRegex.find(manifestFile.readText(Charsets.UTF_8))?.groupValues?.get(1)
+        ?: error("Unable to determine plugin id from: ${manifestFile.absolutePath}")
+      listOf("$pluginId.tbx", "$pluginId.tbx.manifest.json").forEach { name ->
         val src = dir.resolve(name)
         require(src.isFile) { "Missing packaged plugin artifact: ${src.absolutePath}" }
         src.copyTo(out.resolve(name), overwrite = true)
@@ -143,12 +147,17 @@ abstract class PrepareBaselinePluginsTask : DefaultTask() {
   }
 }
 
+val baselinePluginProjects = rootProject.subprojects
+  .filter { it.path.startsWith(":plugins:") }
+  .sortedBy { it.path }
+
 val prepareBaselinePlugins = tasks.register<PrepareBaselinePluginsTask>("prepareBaselinePlugins") {
   group = "toolbox"
-  description = "Bundles signed baseline .tbx native plugins into Release APK assets."
-  dependsOn(":plugins:zai:packagePlugin", ":plugins:todo:packagePlugin")
-  zaiPluginDir.set(project(":plugins:zai").layout.buildDirectory.dir("outputs/plugin"))
-  todoPluginDir.set(project(":plugins:todo").layout.buildDirectory.dir("outputs/plugin"))
+  description = "Auto-discovers and bundles signed baseline .tbx native plugins into Release APK assets."
+  baselinePluginProjects.forEach { pluginProj ->
+    dependsOn("${pluginProj.path}:packagePlugin")
+    pluginOutputDirs.from(pluginProj.layout.buildDirectory.dir("outputs/plugin"))
+  }
 }
 
 androidComponents {
