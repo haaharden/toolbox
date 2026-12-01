@@ -63,6 +63,16 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Separate-process helper activity for reliable app restart after native `.tbx` updates -->
+        <activity
+            android:name="com.self.toolbox.ToolboxRestartActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:process=":phoenix"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

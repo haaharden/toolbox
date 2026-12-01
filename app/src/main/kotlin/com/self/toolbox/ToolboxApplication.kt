@@ -71,6 +71,9 @@ class ToolboxApplication : Application(), ToolboxHostApp {
 
     override fun onCreate() {
         super.onCreate()
+        if (ToolboxRestartActivity.isRestartHelperProcess()) {
+            return
+        }
         settingsStore = ToolboxSettingsStore(this)
         ToolboxShellComponents.init(this, services)
 

@@ -1,10 +1,6 @@
 package com.self.toolbox
 
 import android.content.Context
-import android.content.Intent
-import android.os.Handler
-import android.os.Looper
-import android.os.Process
 import android.util.Log
 import com.self.toolbox.pluginapi.PluginRuntimePaths
 import com.self.toolbox.pluginapi.SignedBundleVerifier
@@ -735,28 +731,11 @@ class NativePluginManager(
         private val DEX_ENTRY_REGEX = Regex("^classes\\d*\\.dex$")
 
         /**
-         * Cleanly restarts Toolbox in ~1 second so updated native `.tbx` DEX classes take effect
-         * immediately without requiring the user to force-stop or reopen the app manually.
+         * Cleanly restarts Toolbox via [ToolboxRestartActivity] (`:phoenix` process) so updated
+         * native `.tbx` DEX classes take effect immediately without leaving the user on Home.
          */
         fun triggerAutoRestart(context: Context) {
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                ?.apply {
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP,
-                    )
-                }
-            Handler(Looper.getMainLooper()).postDelayed({
-                runCatching {
-                    if (launchIntent != null) {
-                        context.startActivity(launchIntent)
-                    }
-                }
-                Handler(Looper.getMainLooper()).postDelayed({
-                    Process.killProcess(Process.myPid())
-                }, 140L)
-            }, 220L)
+            ToolboxRestartActivity.trigger(context)
         }
     }
 }
