@@ -6,14 +6,17 @@ import android.app.assist.AssistStructure
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
 import androidx.activity.ComponentActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -23,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
  * before activating or updating a plugin.
  */
 object ToolboxSdkVersion {
-    const val HOST_API_LEVEL: Int = 1
+    const val HOST_API_LEVEL: Int = 2
 }
 
 /**
@@ -187,7 +190,20 @@ object HostComponentBridge {
 
 // ─── Host-Owned Accessibility Bridge ─────────────────────────────────────
 
+fun interface HostAccessibilityEventListener {
+    fun onAccessibilityEvent(service: AccessibilityService, event: AccessibilityEvent)
+}
+
+interface HostAccessibilityConnectionListener {
+    fun onServiceConnected(service: AccessibilityService) {}
+    fun onServiceDisconnected() {}
+}
+
 object HostAccessibilityBridge {
+    private val listenerLock = Any()
+    private val eventListeners = CopyOnWriteArrayList<Pair<String, HostAccessibilityEventListener>>()
+    private val connectionListeners = CopyOnWriteArrayList<Pair<String, HostAccessibilityConnectionListener>>()
+
     @Volatile
     var service: AccessibilityService? = null
         private set
@@ -206,16 +222,55 @@ object HostAccessibilityBridge {
     @Volatile
     var lastEventPackage: String = ""
 
+    fun registerEventListener(ownerPluginId: String, listener: HostAccessibilityEventListener) {
+        synchronized(listenerLock) {
+            if (eventListeners.none { (owner, registered) -> owner == ownerPluginId && registered === listener }) {
+                eventListeners.add(ownerPluginId to listener)
+            }
+        }
+    }
+
+    fun registerConnectionListener(ownerPluginId: String, listener: HostAccessibilityConnectionListener) {
+        synchronized(listenerLock) {
+            if (connectionListeners.none { (owner, registered) -> owner == ownerPluginId && registered === listener }) {
+                connectionListeners.add(ownerPluginId to listener)
+            }
+        }
+    }
+
+    fun unregisterOwnedBy(ownerPluginId: String) {
+        synchronized(listenerLock) {
+            eventListeners.removeIf { (owner, _) -> owner == ownerPluginId }
+            connectionListeners.removeIf { (owner, _) -> owner == ownerPluginId }
+        }
+    }
+
     fun onServiceConnected(svc: AccessibilityService) {
         service = svc
         _isConnected.value = true
+        for ((_, listener) in connectionListeners) {
+            runCatching { listener.onServiceConnected(svc) }
+        }
     }
 
     fun onServiceDisconnected(svc: AccessibilityService) {
-        if (service === svc) {
-            service = null
-        }
+        if (service !== svc) return
+        service = null
         _isConnected.value = false
+        for ((_, listener) in connectionListeners) {
+            runCatching { listener.onServiceDisconnected() }
+        }
+    }
+
+    fun dispatchEvent(service: AccessibilityService, event: AccessibilityEvent) {
+        recordEvent(
+            uptimeMs = SystemClock.uptimeMillis(),
+            packageName = event.packageName?.toString(),
+            isWindowStateChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+        )
+        for ((_, listener) in eventListeners) {
+            runCatching { listener.onAccessibilityEvent(service, event) }
+        }
     }
 
     fun recordEvent(uptimeMs: Long, packageName: String?, isWindowStateChanged: Boolean) {

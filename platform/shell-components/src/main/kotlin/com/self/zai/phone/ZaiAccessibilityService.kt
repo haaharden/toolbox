@@ -1,7 +1,6 @@
 package com.self.zai.phone
 
 import android.accessibilityservice.AccessibilityService
-import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import com.self.toolbox.pluginapi.HostAccessibilityBridge
 
@@ -18,11 +17,7 @@ class ZaiAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        HostAccessibilityBridge.recordEvent(
-            uptimeMs = SystemClock.uptimeMillis(),
-            packageName = event.packageName?.toString(),
-            isWindowStateChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-        )
+        HostAccessibilityBridge.dispatchEvent(this, event)
     }
 
     override fun onInterrupt() = Unit

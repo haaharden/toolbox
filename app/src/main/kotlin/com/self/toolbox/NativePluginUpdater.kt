@@ -96,6 +96,12 @@ object NativePluginUpdater {
             repo = "haaharden/toolbox-plugin-todo",
             minHostApi = 1,
         ),
+        OfficialNativePluginEntry(
+            id = "gkd",
+            name = "跳广告",
+            repo = "haaharden/toolbox-plugin-gkd",
+            minHostApi = 2,
+        ),
     )
 
     /**

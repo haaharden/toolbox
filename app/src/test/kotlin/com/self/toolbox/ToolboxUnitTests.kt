@@ -97,13 +97,13 @@ class ToolboxUnitTests {
     }
 
     @Test
-    fun `ServiceLoader auto-discovers Zai and Todo plugins in deterministic order`() {
+    fun `ServiceLoader auto-discovers Zai, Todo, and Gkd plugins in deterministic order`() {
         val discovered = ServiceLoader.load(ToolboxPlugin::class.java)
             .toList()
             .sortedWith(compareBy<ToolboxPlugin> { it.order }.thenBy { it.id })
         val ids = discovered.map { it.id }
-        assertEquals(listOf("zai", "todo"), ids)
-        assertEquals(listOf("Zai", "待办"), discovered.map { it.shortLabel })
+        assertEquals(listOf("zai", "todo", "gkd"), ids)
+        assertEquals(listOf("Zai", "待办", "去广告"), discovered.map { it.shortLabel })
         assertTrue(discovered.all { !it.isActivated })
         val zaiPlugin = discovered.first { it.id == "zai" }
         assertTrue("Zai should expose Pi hot-update unit", zaiPlugin.updatableUnits.any { it.id == "zai_pi_engine" })

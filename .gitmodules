@@ -4,3 +4,6 @@
 [submodule "plugins/todo"]
 	path = plugins/todo
 	url = https://github.com/haaharden/toolbox-plugin-todo.git
+[submodule "plugins/gkd"]
+	path = plugins/gkd
+	url = https://github.com/haaharden/toolbox-plugin-gkd.git
