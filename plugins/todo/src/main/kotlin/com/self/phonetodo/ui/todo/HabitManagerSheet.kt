@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -50,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,13 +62,15 @@ import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.HabitFrequencyKind
 import com.self.phonetodo.ui.components.TodoHaptics
+import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
+import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
 
 private val HABIT_COLOR_CHOICES: List<Pair<String, Color>> = listOf(
-    "pine" to Color(0xFF34C7A8),
-    "amber" to Color(0xFFFF9F0A),
-    "coral" to Color(0xFFFF6B63),
-    "sky" to Color(0xFF4DB2FF),
-    "violet" to Color(0xFFA78BFA),
+    "pine" to Color(0xFF2E8B64),
+    "amber" to Color(0xFFD48A2B),
+    "coral" to Color(0xFFC4613C),
+    "sky" to Color(0xFF4B83A6),
+    "violet" to Color(0xFF8B7AA8),
 )
 
 internal fun habitAccentColor(key: String, fallback: Color): Color =
@@ -86,9 +91,9 @@ fun HabitManagerScreen(
     onBack: () -> Unit,
 ) {
     val view = LocalView.current
-    BackHandler { onBack() }
 
     var editingHabit by remember { mutableStateOf<Habit?>(null) }
+    var pendingDeleteHabit by remember { mutableStateOf<Habit?>(null) }
     var name by remember { mutableStateOf("") }
     var freqKind by remember { mutableStateOf(HabitFrequencyKind.DAILY) }
     var weekdays by remember { mutableStateOf(listOf(1, 2, 3, 4, 5)) }
@@ -104,15 +109,25 @@ fun HabitManagerScreen(
         colorKey = "pine"
     }
 
+    BackHandler {
+        if (editingHabit != null) {
+            resetForm()
+        } else {
+            onBack()
+        }
+    }
+
     val weekDays = remember(todayKey) { PlannerEngine.daysOfWeek(PlannerEngine.weekKeyOfDay(todayKey)) }
     val dayLetters = remember { listOf("一", "二", "三", "四", "五", "六", "日") }
+    val chipColors = warmStudioFilterChipColors()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         // Header
         Row(
@@ -140,7 +155,7 @@ fun HabitManagerScreen(
             // Create / Edit Habit Form Card
             item(key = "habit_form") {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
@@ -182,13 +197,16 @@ fun HabitManagerScreen(
                                 HabitFrequencyKind.WEEKDAYS to "指定星期",
                                 HabitFrequencyKind.WEEKLY_COUNT to "每周 N 次",
                             ).forEach { (kind, label) ->
+                                val selected = freqKind == kind
                                 FilterChip(
-                                    selected = freqKind == kind,
+                                    selected = selected,
                                     onClick = {
                                         TodoHaptics.tick(view)
                                         freqKind = kind
                                     },
                                     label = { Text(label) },
+                                    colors = chipColors,
+                                    border = warmStudioFilterChipBorder(selected),
                                 )
                             }
                         }
@@ -333,7 +351,7 @@ fun HabitManagerScreen(
             if (habits.isEmpty()) {
                 item(key = "habits_empty") {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth(),
@@ -356,7 +374,7 @@ fun HabitManagerScreen(
                     val accent = habitAccentColor(habit.color, MaterialTheme.colorScheme.primary)
                     val chip = PlannerEngine.habitStatusChip(habit, todayKey)
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth(),
@@ -406,7 +424,7 @@ fun HabitManagerScreen(
                                 IconButton(
                                     onClick = {
                                         TodoHaptics.tick(view)
-                                        onDeleteHabit(habit.id)
+                                        pendingDeleteHabit = habit
                                     },
                                     modifier = Modifier.size(34.dp),
                                 ) {
@@ -453,7 +471,11 @@ fun HabitManagerScreen(
                                             text = dayLetters[idx],
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (done || isToday) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (done) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (done) {
+                                                if (accent.luminance() > 0.55f) MaterialTheme.colorScheme.onPrimary else Color.White
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
                                         )
                                     }
                                 }
@@ -463,5 +485,36 @@ fun HabitManagerScreen(
                 }
             }
         }
+    }
+
+    val deleteTarget = pendingDeleteHabit
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteHabit = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("删除习惯") },
+            text = { Text("确定删除「${deleteTarget.name}」吗？删除后将不再出现在每日习惯列表中。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        TodoHaptics.confirm(view)
+                        if (editingHabit?.id == deleteTarget.id) {
+                            resetForm()
+                        }
+                        onDeleteHabit(deleteTarget.id)
+                        pendingDeleteHabit = null
+                    },
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteHabit = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }

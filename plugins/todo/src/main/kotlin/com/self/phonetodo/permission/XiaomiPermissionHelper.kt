@@ -128,7 +128,7 @@ object XiaomiPermissionHelper {
                 title = "小米自启动",
                 subtitle = "系统私有项无法自动检测；已开启即生效，允许开机与后台拉起",
                 granted = null,
-                requiredFor = "小米 13 Ultra 专项保活",
+                requiredFor = "小米设备专项保活",
                 isXiaomiSpecific = true,
             )
             list += PermissionCheckItem(
@@ -136,7 +136,7 @@ object XiaomiPermissionHelper {
                 title = "小米后台弹出界面 & 锁屏显示",
                 subtitle = "系统私有项无法自动检测；在「其他权限」中勾选即可",
                 granted = null,
-                requiredFor = "小米 13 Ultra 弹窗必备",
+                requiredFor = "小米设备弹窗必备",
                 isXiaomiSpecific = true,
             )
         }

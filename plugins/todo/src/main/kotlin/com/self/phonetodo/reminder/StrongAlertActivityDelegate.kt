@@ -47,11 +47,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
 import com.self.phonetodo.model.ThemeMode
-import com.self.phonetodo.ui.theme.DialAmberDark
-import com.self.phonetodo.ui.theme.ObsidianGround
-import com.self.phonetodo.ui.theme.ObsidianSurface
+import com.self.phonetodo.ui.theme.HairlineStrongDark
+import com.self.phonetodo.ui.theme.OnPrimaryDark
 import com.self.phonetodo.ui.theme.PhoneToDoTheme
-import com.self.phonetodo.ui.theme.PineAccentDark
+import com.self.phonetodo.ui.theme.PrimaryIvoryDark
+import com.self.phonetodo.ui.theme.StudioWarningDark
+import com.self.phonetodo.ui.theme.WarmGroundDark
+import com.self.phonetodo.ui.theme.WarmInkDark
+import com.self.phonetodo.ui.theme.WarmMutedDark
+import com.self.phonetodo.ui.theme.WarmSurfaceDark
 import com.self.toolbox.pluginapi.HostStrongAlertState
 import com.self.toolbox.pluginapi.PluginActivityDelegate
 import com.self.toolbox.pluginapi.findToolboxService
@@ -75,14 +79,14 @@ class StrongAlertActivityDelegate : PluginActivityDelegate {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(ObsidianGround)
+                        .background(WarmGroundDark)
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = ObsidianSurface,
-                        border = BorderStroke(0.5.dp, Color(0xFF283238)),
+                        shape = RoundedCornerShape(24.dp),
+                        color = WarmSurfaceDark,
+                        border = BorderStroke(0.5.dp, HairlineStrongDark),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -94,13 +98,13 @@ class StrongAlertActivityDelegate : PluginActivityDelegate {
                                 modifier = Modifier
                                     .size(68.dp)
                                     .clip(CircleShape)
-                                    .background(DialAmberDark.copy(alpha = 0.16f)),
+                                    .background(StudioWarningDark.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Alarm,
                                     contentDescription = null,
-                                    tint = DialAmberDark,
+                                    tint = StudioWarningDark,
                                     modifier = Modifier.size(34.dp),
                                 )
                             }
@@ -108,14 +112,14 @@ class StrongAlertActivityDelegate : PluginActivityDelegate {
                             Text(
                                 text = "重要待办强提醒",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = DialAmberDark,
+                                color = StudioWarningDark,
                             )
 
                             Text(
                                 text = todoTextState.ifBlank { "待办事项已到提醒时间" },
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFEEF2F1),
+                                color = WarmInkDark,
                                 textAlign = TextAlign.Center,
                             )
 
@@ -168,8 +172,8 @@ class StrongAlertActivityDelegate : PluginActivityDelegate {
                                     modifier = Modifier.weight(1f).height(50.dp),
                                     shape = RoundedCornerShape(14.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = PineAccentDark,
-                                        contentColor = Color(0xFF07231E),
+                                        containerColor = PrimaryIvoryDark,
+                                        contentColor = OnPrimaryDark,
                                     ),
                                 ) {
                                     Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -189,7 +193,7 @@ class StrongAlertActivityDelegate : PluginActivityDelegate {
                                     activity.finish()
                                 },
                             ) {
-                                Text("先关闭响铃", color = Color(0xFF818C91))
+                                Text("先关闭响铃", color = WarmMutedDark)
                             }
                         }
                     }

@@ -70,6 +70,7 @@ import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.ui.components.AnimatedTodoCheckbox
+import com.self.phonetodo.ui.components.SubtaskCheckbox
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
 
@@ -112,14 +113,10 @@ fun PlanScreen(
         addingSubForPlanId = if (addingSubForPlanId == id) null else id
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 116.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 116.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (legacyWeekMonth.isNotEmpty()) {
@@ -231,13 +228,16 @@ fun PlanScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(22.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, bgColor))),
+                .background(Brush.verticalGradient(listOf(bgColor.copy(alpha = 0f), bgColor))),
         )
     }
 
     if (showLegacyDialog) {
         AlertDialog(
             onDismissRequest = { showLegacyDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(18.dp),
             title = { Text("整理旧版周/月项") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -323,10 +323,10 @@ private fun PlanPaperSheet(
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = containerColor,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = if (!isDark && !dimSurface) 1.5.dp else 0.dp,
+        shadowElevation = if (!isDark && !dimSurface) 0.5.dp else 0.dp,
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize(animationSpec = TodoMotion.SpringSizeSmooth),
@@ -428,7 +428,7 @@ private fun PlanPaperRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(start = 16.dp, end = 10.dp, top = 13.dp, bottom = 13.dp),
+                .padding(start = 7.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top,
         ) {
             AnimatedTodoCheckbox(
@@ -437,13 +437,14 @@ private fun PlanPaperRow(
                 checkmarkColor = MaterialTheme.colorScheme.onPrimary,
                 uncheckedBorderColor = if (plan.pinned) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
                 onToggle = onToggle,
-                modifier = Modifier.padding(top = 1.dp),
             )
 
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(3.dp))
 
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(top = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Row(
@@ -560,7 +561,9 @@ private fun PlanPaperRow(
                         TodoHaptics.confirm(view)
                         onSendToTodayTodo()
                     },
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .size(32.dp),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
@@ -574,7 +577,7 @@ private fun PlanPaperRow(
 
         // Expanded 2-level sub-plans drawer (zero permanent input box — input only appears when user taps '+')
         if ((isExpanded && subPlans.isNotEmpty()) || isAddingSub) {
-            val railColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            val railColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.32f)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -587,8 +590,8 @@ private fun PlanPaperRow(
                             size = Size(2.dp.toPx(), size.height),
                         )
                     }
-                    .padding(start = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(start = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (isExpanded) {
                     subPlans.forEach { sub ->
@@ -598,35 +601,14 @@ private fun PlanPaperRow(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { onEditSubPlan(sub) }
-                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                .padding(end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(if (subDone) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                    .border(
-                                        1.5.dp,
-                                        if (subDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        RoundedCornerShape(5.dp),
-                                    )
-                                    .clickable {
-                                        TodoHaptics.tick(view)
-                                        onToggleSubPlan(sub.id)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (subDone) {
-                                    Icon(
-                                        Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                }
-                            }
+                            SubtaskCheckbox(
+                                checked = subDone,
+                                onToggle = { onToggleSubPlan(sub.id) },
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = sub.title,

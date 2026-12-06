@@ -433,7 +433,9 @@ private fun WheelColumn(
         flingBehavior = flingBehavior,
         contentPadding = PaddingValues(vertical = itemHeight),
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier.height(itemHeight * 3),
+        modifier = modifier
+            .height(itemHeight * 3)
+            .isolateVerticalNestedScroll { true },
     ) {
         items(totalCount) { virtualIndex ->
             val logicalIndex = virtualToLogicalIndex(virtualIndex, items.size, isCircular)

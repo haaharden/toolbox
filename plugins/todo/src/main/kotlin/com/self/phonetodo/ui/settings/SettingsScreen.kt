@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,7 +61,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.self.phonetodo.importer.TodoDataPort
 import com.self.phonetodo.model.ThemeMode
 import com.self.phonetodo.permission.XiaomiPermissionHelper
-import com.self.phonetodo.ui.theme.JadeOk
+import com.self.phonetodo.ui.theme.studioColors
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
@@ -72,6 +73,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val studio = MaterialTheme.studioColors
     val settings = state.settings
     val todoData = state.todoData
 
@@ -141,6 +143,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
@@ -172,7 +175,7 @@ fun SettingsScreen(
             // 1. Xiaomi HyperOS Keep-alive & Permissions
             SettingsGroup(
                 title = if (XiaomiPermissionHelper.isXiaomiDevice()) {
-                    "小米 13 Ultra 保活与权限"
+                    "小米设备保活与权限"
                 } else {
                     "后台保活与权限"
                 },
@@ -185,7 +188,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .size(9.dp)
                             .clip(CircleShape)
-                            .background(if (state.isMonitorRunning) JadeOk else MaterialTheme.colorScheme.secondary),
+                            .background(if (state.isMonitorRunning) studio.success else MaterialTheme.colorScheme.secondary),
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -222,7 +225,7 @@ fun SettingsScreen(
                             null -> Icons.Rounded.Info
                         }
                         val tint = when (item.granted) {
-                            true -> JadeOk
+                            true -> studio.success
                             false -> MaterialTheme.colorScheme.secondary
                             null -> MaterialTheme.colorScheme.primary
                         }

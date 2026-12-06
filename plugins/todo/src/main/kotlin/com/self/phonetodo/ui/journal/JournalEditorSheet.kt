@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -54,6 +55,8 @@ import com.self.phonetodo.model.JournalMood
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
 import com.self.phonetodo.ui.components.TodoHaptics
+import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
+import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
 
 @Composable
 fun JournalEditorSheet(
@@ -82,6 +85,8 @@ fun JournalEditorSheet(
     }
     var selectedMood by remember(editingEntry?.id) { mutableStateOf(editingEntry?.mood) }
     var showTemplateMenu by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var activeController by remember { mutableStateOf<EditorSheetController?>(null) }
 
     val canSave = title.isNotBlank() || contentValue.text.isNotBlank()
 
@@ -136,7 +141,16 @@ fun JournalEditorSheet(
                     modifier = Modifier.weight(1f),
                 )
 
-                TextButton(onClick = { controller.closeWithAnimation(onDismiss) }) {
+                TextButton(
+                    onClick = {
+                        if (hasChanges()) {
+                            activeController = controller
+                            showDiscardDialog = true
+                        } else {
+                            controller.closeWithAnimation(onDismiss)
+                        }
+                    },
+                ) {
                     Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
@@ -272,6 +286,8 @@ fun JournalEditorSheet(
                                 TodoHaptics.tick(view)
                                 selectedMood = if (selected) null else mood
                             },
+                            colors = warmStudioFilterChipColors(),
+                            border = warmStudioFilterChipBorder(selected),
                             label = {
                                 Text(
                                     text = mood.label,
@@ -405,4 +421,31 @@ fun JournalEditorSheet(
             }
         },
     )
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("放弃未保存的修改？") },
+            text = { Text("当前日记内容尚未保存，确定放弃本次编辑吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        val ctrl = activeController
+                        if (ctrl != null) ctrl.closeWithAnimation(onDismiss) else onDismiss()
+                    },
+                ) {
+                    Text("放弃", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("继续编辑")
+                }
+            },
+        )
+    }
 }
