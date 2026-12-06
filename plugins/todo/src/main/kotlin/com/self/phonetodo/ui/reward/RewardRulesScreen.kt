@@ -43,10 +43,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,7 @@ import com.self.phonetodo.model.RewardTriggerKind
 import com.self.phonetodo.model.TodoMatchScope
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
 import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
@@ -342,6 +345,7 @@ private fun RewardRuleEditorSheet(
     var maxUnlocksText by remember(editing?.id) { mutableStateOf((editing?.maxUnlocks ?: 25).toString()) }
     var maxScreenText by remember(editing?.id) { mutableStateOf((editing?.maxScreenMinutes ?: 120).toString()) }
     var tierGroup by remember(editing?.id) { mutableStateOf(editing?.tierGroup ?: true) }
+    var draftResolved by remember(editing?.id, defaultKind) { mutableStateOf(false) }
 
     fun buildRuleOrNull(): RewardRule? {
         val trimmedName = name.trim()
@@ -391,13 +395,27 @@ private fun RewardRuleEditorSheet(
             tierGroup != current.tierGroup
     }
 
-    fun autoSaveAndClose(controller: EditorSheetController) {
-        if (controller.isClosing) return
+    fun flushPendingDraft() {
+        if (draftResolved) return
+        draftResolved = true
         val built = buildRuleOrNull()
         if (built != null && (editing == null || hasChanges())) {
             onSave(built)
         }
+    }
+
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        flushPendingDraft()
         controller.closeWithAnimation(onDismiss)
+    }
+
+    val flushRegistry = LocalEditorDraftFlushRegistry.current
+    val flushKey = remember(editing?.id, defaultKind) { Any() }
+    val latestFlush by rememberUpdatedState(::flushPendingDraft)
+    DisposableEffect(flushRegistry, flushKey) {
+        flushRegistry?.register(flushKey) { latestFlush() }
+        onDispose { flushRegistry?.unregister(flushKey) }
     }
 
     EditorSheetContainer(
@@ -417,12 +435,18 @@ private fun RewardRuleEditorSheet(
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { controller.closeWithAnimation(onDismiss) }) {
+                TextButton(
+                    onClick = {
+                        draftResolved = true
+                        controller.closeWithAnimation(onDismiss)
+                    },
+                ) {
                     Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (onDelete != null) {
                     TextButton(
                         onClick = {
+                            draftResolved = true
                             TodoHaptics.tap(view)
                             controller.closeWithAnimation(onDelete)
                         },
@@ -798,6 +822,7 @@ private fun RewardRuleEditorSheet(
                     enabled = name.isNotBlank() && parsedPoints > 0 && !controller.isClosing,
                     onClick = {
                         val built = buildRuleOrNull() ?: return@Button
+                        draftResolved = true
                         TodoHaptics.confirm(view)
                         onSave(built)
                         controller.closeWithAnimation(onDismiss)

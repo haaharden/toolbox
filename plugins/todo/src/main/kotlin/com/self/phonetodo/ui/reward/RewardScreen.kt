@@ -59,9 +59,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,7 @@ import com.self.phonetodo.model.RewardTriggerKind
 import com.self.phonetodo.model.UsageOverview
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.applePress
 import com.self.phonetodo.ui.theme.studioColors
@@ -744,6 +747,7 @@ fun RewardItemEditorSheet(
     var costText by remember(editing?.id) { mutableStateOf((editing?.cost ?: 50).toString()) }
     var note by remember(editing?.id) { mutableStateOf(editing?.note.orEmpty()) }
     var iconKey by remember(editing?.id) { mutableStateOf(editing?.iconKey ?: "gift") }
+    var draftResolved by remember(editing?.id) { mutableStateOf(false) }
 
     val iconChoices = remember {
         listOf(
@@ -777,13 +781,27 @@ fun RewardItemEditorSheet(
             iconKey != current.iconKey
     }
 
-    fun autoSaveAndClose(controller: EditorSheetController) {
-        if (controller.isClosing) return
+    fun flushPendingDraft() {
+        if (draftResolved) return
+        draftResolved = true
         val item = buildItemOrNull()
         if (item != null && (editing == null || hasChanges())) {
             onSave(item, true)
         }
+    }
+
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        flushPendingDraft()
         controller.closeWithAnimation(onDismiss)
+    }
+
+    val flushRegistry = LocalEditorDraftFlushRegistry.current
+    val flushKey = remember(editing?.id) { Any() }
+    val latestFlush by rememberUpdatedState(::flushPendingDraft)
+    DisposableEffect(flushRegistry, flushKey) {
+        flushRegistry?.register(flushKey) { latestFlush() }
+        onDispose { flushRegistry?.unregister(flushKey) }
     }
 
     EditorSheetContainer(
@@ -803,12 +821,18 @@ fun RewardItemEditorSheet(
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { controller.closeWithAnimation(onDismiss) }) {
+                TextButton(
+                    onClick = {
+                        draftResolved = true
+                        controller.closeWithAnimation(onDismiss)
+                    },
+                ) {
                     Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (onDelete != null) {
                     TextButton(
                         onClick = {
+                            draftResolved = true
                             TodoHaptics.tap(view)
                             controller.closeWithAnimation(onDelete)
                         },
@@ -940,6 +964,7 @@ fun RewardItemEditorSheet(
                     enabled = name.isNotBlank() && parsedCost > 0 && !controller.isClosing,
                     onClick = {
                         val item = buildItemOrNull() ?: return@Button
+                        draftResolved = true
                         TodoHaptics.confirm(view)
                         onSave(item, false)
                         controller.closeWithAnimation(onDismiss)

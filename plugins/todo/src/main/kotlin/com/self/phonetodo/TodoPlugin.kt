@@ -61,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -111,6 +112,8 @@ import com.self.phonetodo.reminder.StrongAlertActivityDelegate
 import com.self.phonetodo.service.TodoBackgroundServiceController
 import com.self.phonetodo.service.TodoBootBroadcastDelegate
 import com.self.phonetodo.sync.GithubSyncManager
+import com.self.phonetodo.ui.components.EditorDraftFlushRegistry
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
 import com.self.phonetodo.ui.components.applePress
@@ -703,6 +706,7 @@ private fun TodoPluginRoot(
     val scope = rememberCoroutineScope()
 
     val view = LocalView.current
+    val editorFlushRegistry = remember { EditorDraftFlushRegistry() }
     var currentTab by remember { mutableStateOf(MainTab.TODOS) }
     var overlayPage by remember { mutableStateOf(OverlayPage.NONE) }
     var lastOverlayPage by remember { mutableStateOf(OverlayPage.SETTINGS) }
@@ -883,6 +887,7 @@ private fun TodoPluginRoot(
 
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
+            editorFlushRegistry.flushAll()
             currentTab = requestedTab
             overlayPage = OverlayPage.NONE
             onRequestedTabConsumed()
@@ -891,6 +896,7 @@ private fun TodoPluginRoot(
 
     LaunchedEffect(requestedOpenStats) {
         if (requestedOpenStats) {
+            editorFlushRegistry.flushAll()
             openStatsOverlay()
             onRequestedOpenStatsConsumed()
         }
@@ -898,7 +904,13 @@ private fun TodoPluginRoot(
 
     LaunchedEffect(requestedTodoId, todoData) {
         if (requestedTodoId != null) {
-            val target = todoData.activeTodos().firstOrNull { it.id == requestedTodoId }
+            val alreadyEditingTarget = showTodoEditor && editingTodo?.id == requestedTodoId
+            // Flush valid unsaved edits from any open editor (RewardRule, RewardItem, Plan,
+            // Thought, Journal, or another Todo) synchronously before dismissing/replacing sheets.
+            editorFlushRegistry.flushAll(excludeKey = if (alreadyEditingTarget) requestedTodoId else null)
+            val latestTodos = plugin.todoRepository.data.value.activeTodos()
+            val target = latestTodos.firstOrNull { it.id == requestedTodoId }
+                ?: todoData.activeTodos().firstOrNull { it.id == requestedTodoId }
             currentTab = MainTab.TODOS
             overlayPage = OverlayPage.NONE
             // Dismiss any open editors/dialogs first so sheets never stack on notification open
@@ -912,11 +924,16 @@ private fun TodoPluginRoot(
             showRewardEditor = false
             editingRewardItem = null
             reschedulingTodo = null
-            returnToParentTodoId = null
-            if (target != null) {
-                editingTodo = target
-                todoEditorDefaultPlanId = target.planId
-                showTodoEditor = true
+            if (!alreadyEditingTarget) {
+                returnToParentTodoId = null
+                if (target != null) {
+                    editingTodo = target
+                    todoEditorDefaultPlanId = target.planId
+                    showTodoEditor = true
+                } else {
+                    showTodoEditor = false
+                    editingTodo = null
+                }
             }
             onRequestedTodoIdConsumed()
         }
@@ -971,6 +988,7 @@ private fun TodoPluginRoot(
         label = "todoScrimAlpha",
     )
 
+    CompositionLocalProvider(LocalEditorDraftFlushRegistry provides editorFlushRegistry) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2012,6 +2030,7 @@ private fun TodoPluginRoot(
                 onDismiss = { reschedulingTodo = null },
             )
         }
+    }
     }
 }
 

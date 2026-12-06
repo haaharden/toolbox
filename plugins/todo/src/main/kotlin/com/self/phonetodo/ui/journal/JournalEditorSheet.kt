@@ -34,9 +34,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import com.self.phonetodo.model.JournalEntry
 import com.self.phonetodo.model.JournalMood
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
 import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
@@ -87,6 +90,7 @@ fun JournalEditorSheet(
     var showTemplateMenu by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var activeController by remember { mutableStateOf<EditorSheetController?>(null) }
+    var draftResolved by remember(editingEntry?.id) { mutableStateOf(false) }
 
     val canSave = title.isNotBlank() || contentValue.text.isNotBlank()
 
@@ -100,8 +104,9 @@ fun JournalEditorSheet(
             selectedMood != current.mood
     }
 
-    fun autoSaveAndClose(controller: EditorSheetController) {
-        if (controller.isClosing) return
+    fun flushPendingDraft() {
+        if (draftResolved) return
+        draftResolved = true
         val cleanTitle = title.trim()
         val cleanContent = contentValue.text.trimEnd()
         val shouldSave = (cleanTitle.isNotEmpty() || cleanContent.trim().isNotEmpty()) &&
@@ -109,7 +114,20 @@ fun JournalEditorSheet(
         if (shouldSave) {
             onSave(dateKey, cleanTitle, cleanContent, selectedMood, true, false)
         }
+    }
+
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        flushPendingDraft()
         controller.closeWithAnimation(onDismiss)
+    }
+
+    val flushRegistry = LocalEditorDraftFlushRegistry.current
+    val flushKey = remember(editingEntry?.id) { Any() }
+    val latestFlush by rememberUpdatedState(::flushPendingDraft)
+    DisposableEffect(flushRegistry, flushKey) {
+        flushRegistry?.register(flushKey) { latestFlush() }
+        onDispose { flushRegistry?.unregister(flushKey) }
     }
 
     val charCount = remember(contentValue.text) {
@@ -147,6 +165,7 @@ fun JournalEditorSheet(
                             activeController = controller
                             showDiscardDialog = true
                         } else {
+                            draftResolved = true
                             controller.closeWithAnimation(onDismiss)
                         }
                     },
@@ -157,6 +176,7 @@ fun JournalEditorSheet(
                 if (onDelete != null) {
                     TextButton(
                         onClick = {
+                            draftResolved = true
                             TodoHaptics.tap(view)
                             controller.closeWithAnimation(onDelete)
                         },
@@ -169,6 +189,7 @@ fun JournalEditorSheet(
                     enabled = canSave,
                     onClick = {
                         if (canSave) {
+                            draftResolved = true
                             TodoHaptics.confirm(view)
                             onSave(dateKey, title.trim(), contentValue.text.trimEnd(), selectedMood, false, false)
                             controller.closeWithAnimation(onDismiss)
@@ -433,6 +454,7 @@ fun JournalEditorSheet(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        draftResolved = true
                         showDiscardDialog = false
                         val ctrl = activeController
                         if (ctrl != null) ctrl.closeWithAnimation(onDismiss) else onDismiss()

@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +53,32 @@ import androidx.compose.ui.unit.dp
 import com.self.phonetodo.ui.theme.studioColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+/**
+ * Registry allowing the host screen to synchronously flush valid unsaved drafts from any open
+ * editor sheet before an external navigation event (such as tapping a reminder notification)
+ * dismisses or replaces the sheet.
+ */
+class EditorDraftFlushRegistry {
+    private val flushers = LinkedHashMap<Any, () -> Unit>()
+
+    fun register(key: Any, flusher: () -> Unit) {
+        flushers[key] = flusher
+    }
+
+    fun unregister(key: Any) {
+        flushers.remove(key)
+    }
+
+    fun flushAll(excludeKey: Any? = null) {
+        val snapshot = flushers.entries
+            .filter { (k, _) -> excludeKey == null || k != excludeKey }
+            .map { it.value }
+        snapshot.forEach { it() }
+    }
+}
+
+val LocalEditorDraftFlushRegistry = staticCompositionLocalOf<EditorDraftFlushRegistry?> { null }
 
 /**
  * Controller exposed by [EditorSheetContainer] so child editors can trigger keyboard dismissal

@@ -46,11 +46,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,7 @@ import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanHorizonType
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.SubtaskCheckbox
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
@@ -142,6 +145,7 @@ fun PlanEditorSheet(
     // Compact "+ add sub-plan" input state (hidden until user taps "+")
     var addingSubPlan by remember(editingKey) { mutableStateOf(false) }
     var newSubDraft by remember(editingKey) { mutableStateOf("") }
+    var draftResolved by remember(editingKey) { mutableStateOf(false) }
     val subInputFocus = remember { FocusRequester() }
 
     LaunchedEffect(addingSubPlan, editingDraftIndex) {
@@ -187,17 +191,31 @@ fun PlanEditorSheet(
         }
     }
 
-    fun autoSaveAndClose(controller: EditorSheetController) {
-        if (controller.isClosing) return
+    fun flushPendingDraft() {
+        if (draftResolved) return
+        draftResolved = true
         commitSubDraftIfAny()
         val clean = titleState.text.toString().trim()
         val shouldSave = clean.isNotEmpty() && (editingPlan == null || hasMainChanges())
         if (shouldSave) {
-            // Persist synchronously BEFORE exit animation so edits can never be lost
+            // Persist synchronously BEFORE exit animation or external unmount so edits can never be lost
             val subsToCreate = if (editingPlan == null) draftSubPlans.toList() else emptyList()
             onSave(clean, noteState.text.toString().trim(), horizonType, periodKey, pinned, subsToCreate, true, false)
         }
+    }
+
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        flushPendingDraft()
         controller.closeWithAnimation(onDismiss)
+    }
+
+    val flushRegistry = LocalEditorDraftFlushRegistry.current
+    val flushKey = remember(editingKey) { Any() }
+    val latestFlush by rememberUpdatedState(::flushPendingDraft)
+    DisposableEffect(flushRegistry, flushKey) {
+        flushRegistry?.register(flushKey) { latestFlush() }
+        onDispose { flushRegistry?.unregister(flushKey) }
     }
 
     val chipColors = warmStudioFilterChipColors()
@@ -258,12 +276,18 @@ fun PlanEditorSheet(
                         )
                     }
                 }
-                TextButton(onClick = { controller.closeWithAnimation(onDismiss) }) {
+                TextButton(
+                    onClick = {
+                        draftResolved = true
+                        controller.closeWithAnimation(onDismiss)
+                    },
+                ) {
                     Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (onDelete != null) {
                     TextButton(
                         onClick = {
+                            draftResolved = true
                             if (onBackToParent != null) {
                                 hideKeyboard()
                                 onDelete()
@@ -657,6 +681,7 @@ fun PlanEditorSheet(
                             commitSubDraftIfAny()
                             val cleanTitle = titleState.text.toString().trim()
                             if (cleanTitle.isNotEmpty()) {
+                                draftResolved = true
                                 TodoHaptics.confirm(view)
                                 val subsToCreate = if (editingPlan == null) draftSubPlans.toList() else emptyList()
                                 if (onBackToParent != null) {

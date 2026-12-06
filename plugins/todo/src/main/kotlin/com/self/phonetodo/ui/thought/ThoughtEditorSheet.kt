@@ -27,9 +27,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,7 @@ import com.self.phonetodo.domain.ThoughtEngine
 import com.self.phonetodo.model.Thought
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
 import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
@@ -73,6 +76,7 @@ fun ThoughtEditorSheet(
     var pinned by remember(editingThought?.id) { mutableStateOf(editingThought?.pinned ?: false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var activeController by remember { mutableStateOf<EditorSheetController?>(null) }
+    var draftResolved by remember(editingThought?.id) { mutableStateOf(false) }
 
     fun resolvedTitle(): String {
         val trimmed = title.trim()
@@ -90,15 +94,29 @@ fun ThoughtEditorSheet(
             pinned != current.pinned
     }
 
-    fun autoSaveAndClose(controller: EditorSheetController) {
-        if (controller.isClosing) return
+    fun flushPendingDraft() {
+        if (draftResolved) return
+        draftResolved = true
         val cleanTitle = resolvedTitle()
         val cleanContent = contentValue.text.trimEnd()
         val shouldSave = cleanTitle.isNotEmpty() && (editingThought == null || hasChanges())
         if (shouldSave) {
             onSave(cleanTitle, cleanContent, pinned, true, false)
         }
+    }
+
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        flushPendingDraft()
         controller.closeWithAnimation(onDismiss)
+    }
+
+    val flushRegistry = LocalEditorDraftFlushRegistry.current
+    val flushKey = remember(editingThought?.id) { Any() }
+    val latestFlush by rememberUpdatedState(::flushPendingDraft)
+    DisposableEffect(flushRegistry, flushKey) {
+        flushRegistry?.register(flushKey) { latestFlush() }
+        onDispose { flushRegistry?.unregister(flushKey) }
     }
 
     val charCount = remember(contentValue.text) {
@@ -134,6 +152,7 @@ fun ThoughtEditorSheet(
                             activeController = controller
                             showDiscardDialog = true
                         } else {
+                            draftResolved = true
                             controller.closeWithAnimation(onDismiss)
                         }
                     },
@@ -144,6 +163,7 @@ fun ThoughtEditorSheet(
                 if (onDelete != null) {
                     TextButton(
                         onClick = {
+                            draftResolved = true
                             TodoHaptics.tap(view)
                             controller.closeWithAnimation(onDelete)
                         },
@@ -157,6 +177,7 @@ fun ThoughtEditorSheet(
                     onClick = {
                         val cleanTitle = resolvedTitle()
                         if (cleanTitle.isNotEmpty()) {
+                            draftResolved = true
                             TodoHaptics.confirm(view)
                             onSave(cleanTitle, contentValue.text.trimEnd(), pinned, false, false)
                             controller.closeWithAnimation(onDismiss)
@@ -309,6 +330,7 @@ fun ThoughtEditorSheet(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        draftResolved = true
                         showDiscardDialog = false
                         val ctrl = activeController
                         if (ctrl != null) ctrl.closeWithAnimation(onDismiss) else onDismiss()

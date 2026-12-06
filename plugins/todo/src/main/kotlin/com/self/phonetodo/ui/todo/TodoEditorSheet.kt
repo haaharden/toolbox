@@ -47,11 +47,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -84,6 +87,7 @@ import com.self.phonetodo.model.RepeatKind
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.SubtaskCheckbox
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.WheelDateTimePicker
@@ -222,10 +226,17 @@ fun TodoEditorSheet(
     var planTarget by remember(editingKey) { mutableStateOf(initialPlanTarget) }
     var addingSubtask by remember(editingKey) { mutableStateOf(false) }
     var newSubtaskDraft by remember(editingKey) { mutableStateOf("") }
+    var draftResolved by remember(editingKey) { mutableStateOf(false) }
     val subtaskFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(addingSubtask) {
-        if (addingSubtask) {
+    var sheetRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var textFieldCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var subtaskFieldCoords by remember(editingKey) { mutableStateOf<LayoutCoordinates?>(null) }
+
+    LaunchedEffect(editingKey, addingSubtask) {
+        if (!addingSubtask) {
+            subtaskFieldCoords = null
+        } else {
             runCatching { subtaskFocusRequester.requestFocus() }
         }
     }
@@ -304,46 +315,59 @@ fun TodoEditorSheet(
         }
     }
 
-    fun autoSaveAndClose(controller: EditorSheetController) {
-        if (controller.isClosing) return
+    fun flushPendingDraft() {
+        if (draftResolved) return
+        draftResolved = true
         commitSubtaskDraftIfAny()
         val trimmed = textFieldState.text.toString().trim()
         val shouldAutoSave = trimmed.isNotEmpty() && (editingTodo == null || computeHasChanges(trimmed))
         if (shouldAutoSave) {
-            // Persist synchronously BEFORE exit animation so edits can never be lost
+            // Persist synchronously BEFORE exit animation or external unmount so edits can never be lost
             val finalRem = buildFinalReminder()
             onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, linkedPlanId, true, false)
         }
+    }
+
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        flushPendingDraft()
         controller.closeWithAnimation(onDismiss)
     }
 
-    var sheetRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var textFieldCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var subtaskFieldCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-
-    fun isInsideCoords(root: LayoutCoordinates?, target: LayoutCoordinates?, pos: Offset): Boolean {
-        if (root == null || !root.isAttached || target == null || !target.isAttached) return false
-        return runCatching {
-            root.localBoundingBoxOf(target, clipBounds = true).contains(pos)
-        }.getOrDefault(false)
+    val flushRegistry = LocalEditorDraftFlushRegistry.current
+    val flushKey = remember(editingKey) { editingKey ?: Any() }
+    val latestFlush by rememberUpdatedState(::flushPendingDraft)
+    DisposableEffect(flushRegistry, flushKey) {
+        flushRegistry?.register(flushKey) { latestFlush() }
+        onDispose { flushRegistry?.unregister(flushKey) }
     }
+
+    val latestSheetRootCoords by rememberUpdatedState(sheetRootCoords)
+    val latestTextFieldCoords by rememberUpdatedState(textFieldCoords)
+    val latestSubtaskFieldCoords by rememberUpdatedState(subtaskFieldCoords)
+    val latestAddingSubtask by rememberUpdatedState(addingSubtask)
+    val latestHideKeyboard by rememberUpdatedState(::hideKeyboard)
 
     val keyboardDismissSurfaceModifier = Modifier
         .imePadding()
         .onGloballyPositioned { coords ->
             sheetRootCoords = coords
         }
-        .pointerInput(Unit) {
+        .pointerInput(editingKey) {
             val touchSlop = viewConfiguration.touchSlop
             awaitEachGesture {
                 val down = awaitFirstDown(
                     requireUnconsumed = false,
                     pass = PointerEventPass.Initial,
                 )
-                val rootCoords = sheetRootCoords
-                val tappedInsideInput = isInsideCoords(rootCoords, textFieldCoords, down.position) ||
-                    (addingSubtask && isInsideCoords(rootCoords, subtaskFieldCoords, down.position))
-                if (tappedInsideInput) {
+                if (isPointerInsideExemptInput(
+                        root = latestSheetRootCoords,
+                        position = down.position,
+                        mainField = latestTextFieldCoords,
+                        subtaskField = latestSubtaskFieldCoords,
+                        subtaskFieldActive = latestAddingSubtask,
+                    )
+                ) {
                     return@awaitEachGesture
                 }
 
@@ -353,13 +377,13 @@ fun TodoEditorSheet(
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) {
                         if (!movedBeyondSlop) {
-                            hideKeyboard()
+                            latestHideKeyboard()
                         }
                         break
                     }
                     if (!movedBeyondSlop && (change.position - down.position).getDistance() > touchSlop) {
                         movedBeyondSlop = true
-                        hideKeyboard()
+                        latestHideKeyboard()
                     }
                 }
             }
@@ -424,13 +448,17 @@ fun TodoEditorSheet(
                     }
                 }
                 TextButton(
-                    onClick = { controller.closeWithAnimation(onDismiss) },
+                    onClick = {
+                        draftResolved = true
+                        controller.closeWithAnimation(onDismiss)
+                    },
                 ) {
                     Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (onDelete != null) {
                     TextButton(
                         onClick = {
+                            draftResolved = true
                             if (onBackToParent != null) {
                                 hideKeyboard()
                                 onDelete()
@@ -650,6 +678,9 @@ fun TodoEditorSheet(
                                         .clickable(enabled = onEditSubtask != null) {
                                             hideKeyboard()
                                             saveInPlaceIfChanged()
+                                            addingSubtask = false
+                                            newSubtaskDraft = ""
+                                            subtaskFieldCoords = null
                                             onEditSubtask?.invoke(sub)
                                         },
                                     verticalAlignment = Alignment.CenterVertically,
@@ -702,6 +733,9 @@ fun TodoEditorSheet(
                             }
 
                             AnimatedVisibility(visible = addingSubtask) {
+                                DisposableEffect(editingKey) {
+                                    onDispose { subtaskFieldCoords = null }
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -999,7 +1033,10 @@ fun TodoEditorSheet(
                 ) {
                     if (showEndRepeat) {
                         OutlinedButton(
-                            onClick = { controller.closeWithAnimation { onFinishPermanently.invoke() } },
+                            onClick = {
+                                draftResolved = true
+                                controller.closeWithAnimation { onFinishPermanently.invoke() }
+                            },
                             enabled = !controller.isClosing,
                             modifier = Modifier.height(50.dp),
                             shape = RoundedCornerShape(14.dp),
@@ -1014,6 +1051,7 @@ fun TodoEditorSheet(
                             val trimmed = textFieldState.text.toString().trim()
                             if (trimmed.isNotEmpty()) {
                                 val finalRem = buildFinalReminder()
+                                draftResolved = true
                                 if (onBackToParent != null) {
                                     hideKeyboard()
                                     onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, linkedPlanId, false, false)
@@ -1042,5 +1080,27 @@ fun TodoEditorSheet(
                 }
             }
         },
+    )
+}
+
+internal fun isPointInsideAnyRect(point: Offset, vararg rects: Rect?): Boolean =
+    rects.any { rect -> rect != null && !rect.isEmpty && rect.contains(point) }
+
+private fun isPointerInsideExemptInput(
+    root: LayoutCoordinates?,
+    position: Offset,
+    mainField: LayoutCoordinates?,
+    subtaskField: LayoutCoordinates?,
+    subtaskFieldActive: Boolean,
+): Boolean {
+    if (root == null || !root.isAttached) return false
+    fun boundsOf(target: LayoutCoordinates?): Rect? {
+        if (target == null || !target.isAttached) return null
+        return runCatching { root.localBoundingBoxOf(target, clipBounds = true) }.getOrNull()
+    }
+    return isPointInsideAnyRect(
+        position,
+        boundsOf(mainField),
+        if (subtaskFieldActive) boundsOf(subtaskField) else null,
     )
 }
