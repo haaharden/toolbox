@@ -71,10 +71,17 @@ class EditorDraftFlushRegistry {
     }
 
     fun flushAll(excludeKey: Any? = null) {
+        flushMatching { key -> excludeKey == null || key != excludeKey }
+    }
+
+    fun flushMatching(predicate: (Any) -> Boolean) {
         val snapshot = flushers.entries
-            .filter { (k, _) -> excludeKey == null || k != excludeKey }
-            .map { it.value }
-        snapshot.forEach { it() }
+            .filter { (key, _) -> predicate(key) }
+            .map { it.key to it.value }
+        snapshot.forEach { (key, flusher) ->
+            flushers.remove(key)
+            flusher()
+        }
     }
 }
 

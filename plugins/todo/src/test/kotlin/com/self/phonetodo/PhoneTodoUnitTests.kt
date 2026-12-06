@@ -1236,16 +1236,32 @@ class PhoneTodoUnitTests {
         registry.flushAll(excludeKey = "todo_42")
         assertEquals(listOf("reward_rule", "reward_item"), flushed)
 
-        // Unregistered key is not flushed again; remaining keys flush cleanly
+        // Already-flushed entries are consumed once; excluded mounted editor remains registered
         flushed.clear()
         registry.flushAll()
-        assertEquals(listOf("reward_item", "todo_42"), flushed)
+        assertEquals(listOf("todo_42"), flushed)
 
-        registry.unregister("reward_item")
-        registry.unregister("todo_42")
+        // Subsequent flushAll is a no-op once every registered editor has been flushed
         flushed.clear()
         registry.flushAll()
         assertTrue(flushed.isEmpty())
+    }
+
+    @Test
+    fun editorDraftFlushRegistry_flushMatchingPreservesUnmatchedMountedEditors() {
+        val registry = EditorDraftFlushRegistry()
+        val flushed = mutableListOf<String>()
+
+        registry.register("overlay_rule") { flushed += "overlay_rule" }
+        registry.register("root_todo") { flushed += "root_todo" }
+
+        registry.flushMatching { it == "overlay_rule" }
+        assertEquals(listOf("overlay_rule"), flushed)
+
+        // Mounted root_todo was NOT flushed and still flushes cleanly later
+        flushed.clear()
+        registry.flushAll()
+        assertEquals(listOf("root_todo"), flushed)
     }
 
     @Test

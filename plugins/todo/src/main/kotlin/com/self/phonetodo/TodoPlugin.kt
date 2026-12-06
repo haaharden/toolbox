@@ -885,9 +885,31 @@ private fun TodoPluginRoot(
         }
     }
 
+    fun flushAndDismissEditors(keepTodoId: String? = null) {
+        val keepActiveTodo = keepTodoId != null && showTodoEditor && editingTodo?.id == keepTodoId
+        // Strict invariant: every flushed editor is immediately dismissed/unmounted below;
+        // any editor intentionally kept mounted (keepActiveTodo) is excluded from flushing.
+        editorFlushRegistry.flushAll(excludeKey = if (keepActiveTodo) keepTodoId else null)
+        showPlanEditor = false
+        editingPlan = null
+        returnToParentPlanId = null
+        showThoughtEditor = false
+        editingThought = null
+        showJournalEditor = false
+        editingJournal = null
+        showRewardEditor = false
+        editingRewardItem = null
+        reschedulingTodo = null
+        if (!keepActiveTodo) {
+            showTodoEditor = false
+            editingTodo = null
+            returnToParentTodoId = null
+        }
+    }
+
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            editorFlushRegistry.flushAll()
+            flushAndDismissEditors()
             currentTab = requestedTab
             overlayPage = OverlayPage.NONE
             onRequestedTabConsumed()
@@ -896,7 +918,7 @@ private fun TodoPluginRoot(
 
     LaunchedEffect(requestedOpenStats) {
         if (requestedOpenStats) {
-            editorFlushRegistry.flushAll()
+            flushAndDismissEditors()
             openStatsOverlay()
             onRequestedOpenStatsConsumed()
         }
@@ -905,35 +927,16 @@ private fun TodoPluginRoot(
     LaunchedEffect(requestedTodoId, todoData) {
         if (requestedTodoId != null) {
             val alreadyEditingTarget = showTodoEditor && editingTodo?.id == requestedTodoId
-            // Flush valid unsaved edits from any open editor (RewardRule, RewardItem, Plan,
-            // Thought, Journal, or another Todo) synchronously before dismissing/replacing sheets.
-            editorFlushRegistry.flushAll(excludeKey = if (alreadyEditingTarget) requestedTodoId else null)
+            flushAndDismissEditors(keepTodoId = if (alreadyEditingTarget) requestedTodoId else null)
             val latestTodos = plugin.todoRepository.data.value.activeTodos()
             val target = latestTodos.firstOrNull { it.id == requestedTodoId }
                 ?: todoData.activeTodos().firstOrNull { it.id == requestedTodoId }
             currentTab = MainTab.TODOS
             overlayPage = OverlayPage.NONE
-            // Dismiss any open editors/dialogs first so sheets never stack on notification open
-            showPlanEditor = false
-            editingPlan = null
-            returnToParentPlanId = null
-            showThoughtEditor = false
-            editingThought = null
-            showJournalEditor = false
-            editingJournal = null
-            showRewardEditor = false
-            editingRewardItem = null
-            reschedulingTodo = null
-            if (!alreadyEditingTarget) {
-                returnToParentTodoId = null
-                if (target != null) {
-                    editingTodo = target
-                    todoEditorDefaultPlanId = target.planId
-                    showTodoEditor = true
-                } else {
-                    showTodoEditor = false
-                    editingTodo = null
-                }
+            if (!alreadyEditingTarget && target != null) {
+                editingTodo = target
+                todoEditorDefaultPlanId = target.planId
+                showTodoEditor = true
             }
             onRequestedTodoIdConsumed()
         }
