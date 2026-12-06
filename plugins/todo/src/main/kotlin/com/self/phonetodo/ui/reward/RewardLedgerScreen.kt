@@ -44,8 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.model.RewardLedgerEntry
-import com.self.phonetodo.ui.theme.DialAmberLight
-import com.self.phonetodo.ui.theme.JadeOk
+import com.self.phonetodo.ui.theme.studioColors
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -61,6 +60,7 @@ fun RewardLedgerScreen(
     onRevokeEntry: (String) -> Unit,
     onBack: () -> Unit,
 ) {
+    val studio = MaterialTheme.studioColors
     var showCustomDialog by remember { mutableStateOf(false) }
     var bonusTitle by remember { mutableStateOf("") }
     var bonusPoints by remember { mutableStateOf("20") }
@@ -121,7 +121,7 @@ fun RewardLedgerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 grouped.forEach { (dayKey, dayEntries) ->
@@ -149,7 +149,7 @@ fun RewardLedgerScreen(
                                     text = if (dayNet >= 0) "+$dayNet" else "$dayNet",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (dayNet >= 0) JadeOk else DialAmberLight,
+                                    color = if (dayNet >= 0) studio.success else studio.warning,
                                 )
                             }
                             Surface(
@@ -206,7 +206,7 @@ fun RewardLedgerScreen(
                                                 text = if (entry.pointsDelta >= 0) "+${entry.pointsDelta}" else "${entry.pointsDelta}",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (entry.pointsDelta >= 0) JadeOk else DialAmberLight,
+                                                color = if (entry.pointsDelta >= 0) studio.success else studio.warning,
                                             )
                                             TextButton(
                                                 onClick = { onRevokeEntry(entry.id) },
@@ -233,6 +233,9 @@ fun RewardLedgerScreen(
     if (showCustomDialog) {
         AlertDialog(
             onDismissRequest = { showCustomDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(18.dp),
             title = { Text("记一笔临时加分") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
