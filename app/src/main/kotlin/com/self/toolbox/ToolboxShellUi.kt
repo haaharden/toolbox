@@ -585,19 +585,12 @@ fun ToolboxSettingsScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                     )
-                                    if (plugin.isDynamic) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        ) {
-                                            Text(
-                                                text = if (plugin.versionName.isNotBlank()) "独立 v${plugin.versionName}" else "独立",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                            )
-                                        }
+                                    if (plugin.versionName.isNotBlank()) {
+                                        Text(
+                                            text = "v${plugin.versionName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                                 Text(

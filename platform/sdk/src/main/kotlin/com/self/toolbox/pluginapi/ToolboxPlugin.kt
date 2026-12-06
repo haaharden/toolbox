@@ -32,7 +32,7 @@ data class PluginSummary(
 
 /**
  * Host capabilities exposed to every decoupled plugin.
- * Plugins depend ONLY on `:core-plugin-api` (+ optionally `:core-ui`) and never import `:app` or sibling plugins.
+ * Plugins depend on `:platform:sdk` and optionally `:platform:ui`, never on `:app` or siblings.
  */
 interface ToolboxHostContext {
     val application: Application
@@ -57,7 +57,7 @@ interface ToolboxHostContext {
     /** Opens global Toolbox settings (plugin manager, theme, launch mode). */
     fun openToolboxSettings()
 
-    /** Opens the unified Update Center (host APK, plugin hot-updates, and dynamic plugins). */
+    /** Opens the Toolbox APK update screen. */
     fun openUpdateCenter() {}
 
     /** Displays a short user toast. */
@@ -65,7 +65,7 @@ interface ToolboxHostContext {
 }
 
 /**
- * Standard contract for any decoupled Toolbox plugin (`:plugin-zai`, `:plugin-todo`, dynamic plugins).
+ * Standard contract for Toolbox’s built-in Gradle modules.
  *
  * Built-in plugins are auto-discovered by `:app` via `ServiceLoader` (`META-INF/services/com.self.toolbox.pluginapi.ToolboxPlugin`)
  * and lazily activated on first use — zero host code changes needed to add new plugins.
@@ -80,14 +80,8 @@ interface ToolboxPlugin {
     /** Short 2-4 char label shown inside the compact left vertical rail. */
     val shortLabel: String get() = displayName.take(4)
 
-    /** True for dynamically installed web/mini-app plugins that update independently of the APK. */
-    val isDynamic: Boolean get() = false
-
-    /** Independent version string (primarily used by dynamic plugins; empty for built-in plugins). */
+    /** Version of this built-in module. The APK is updated as a unit. */
     val versionName: String get() = ""
-
-    /** Minimum host SDK API level required by this plugin. */
-    val minHostApi: Int get() = ToolboxSdkVersion.HOST_API_LEVEL
 
     /** Display order in Rail / Plugin Manager (lower appears earlier). */
     val order: Int get() = 100
@@ -98,9 +92,6 @@ interface ToolboxPlugin {
 
     /** Cross-plugin actions exposed onto [PluginActionBus] (auto-discovered by AI / automations). */
     val actions: List<PluginAction> get() = emptyList()
-
-    /** Independently hot-updatable components exposed into Toolbox's unified Update Center. */
-    val updatableUnits: List<PluginUpdatableUnit> get() = emptyList()
 
     /** True once [onActivate] has completed. */
     val isActivated: Boolean get() = false

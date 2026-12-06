@@ -1,0 +1,181 @@
+package com.self.phonetodo.domain
+
+import com.self.phonetodo.model.JOURNAL_DATA_VERSION
+import com.self.phonetodo.model.JournalData
+import com.self.phonetodo.model.JournalEntry
+import com.self.phonetodo.model.JournalMood
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+
+enum class JournalTemplate(val label: String, val body: String, val cursorOffsetInBody: Int) {
+    DAILY_REFLECTION(
+        label = "日小结",
+        body = "【今天做得好的】\n\n\n【卡住或消耗精力的】\n\n\n【接下来想微调的】\n",
+        cursorOffsetInBody = "【今天做得好的】\n".length,
+    ),
+    STAGE_REVIEW(
+        label = "阶段复盘",
+        body = "【近期状态】\n\n\n【关键收获】\n\n\n【下一步重心】\n",
+        cursorOffsetInBody = "【近期状态】\n".length,
+    ),
+}
+
+data class JournalMonthGroup(
+    val monthKey: String,
+    val headerLabel: String,
+    val entries: List<JournalEntry>,
+)
+
+/**
+ * Pure domain helpers and LWW tombstone merge engine for Journal ("日记").
+ */
+object JournalEngine {
+
+    const val TOMBSTONE_TTL_MS = SyncMerger.TOMBSTONE_TTL_MS
+    private val recordOrder = syncRecordOrder(JournalEntry.serializer(), JournalEntry::deletedAt) {
+        maxOf(it.createdAt, it.updatedAt, it.deletedAt ?: 0L)
+    }
+
+    private val DAY_KEY_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+    private val DAY_FMT = DateTimeFormatter.ISO_LOCAL_DATE
+
+    fun normalizeDateKey(raw: String, fallbackDayKey: String): String {
+        val clean = raw.trim()
+        if (!DAY_KEY_REGEX.matches(clean)) return fallbackDayKey
+        return runCatching { LocalDate.parse(clean, DAY_FMT).format(DAY_FMT) }
+            .getOrDefault(fallbackDayKey)
+    }
+
+    fun shiftDateKey(dateKey: String, deltaDays: Long): String {
+        val parsed = runCatching { LocalDate.parse(dateKey, DAY_FMT) }.getOrNull() ?: LocalDate.now()
+        return parsed.plusDays(deltaDays).format(DAY_FMT)
+    }
+
+    /** Newest date first; within the same date, newest entry first. */
+    fun sortEntries(entries: List<JournalEntry>): List<JournalEntry> =
+        entries.sortedWith(
+            compareByDescending<JournalEntry> { it.dateKey }
+                .thenByDescending { it.createdAt }
+                .thenByDescending { it.updatedAt }
+                .thenBy { it.id },
+        )
+
+    /** Groups entries by month ("YYYY-MM") preserving reverse chronological order. */
+    fun groupByMonth(entries: List<JournalEntry>): List<JournalMonthGroup> {
+        val sorted = sortEntries(entries)
+        val grouped = LinkedHashMap<String, MutableList<JournalEntry>>()
+        for (entry in sorted) {
+            val monthKey = if (entry.dateKey.length >= 7) entry.dateKey.substring(0, 7) else "other"
+            grouped.getOrPut(monthKey) { mutableListOf() }.add(entry)
+        }
+        return grouped.map { (monthKey, items) ->
+            JournalMonthGroup(
+                monthKey = monthKey,
+                headerLabel = formatMonthHeader(monthKey),
+                entries = items,
+            )
+        }
+    }
+
+    fun formatMonthHeader(monthKey: String): String {
+        val parts = monthKey.split("-")
+        if (parts.size == 2) {
+            val year = parts[0].toIntOrNull()
+            val month = parts[1].toIntOrNull()
+            if (year != null && month != null) {
+                return "${year}年${month}月"
+            }
+        }
+        return monthKey
+    }
+
+    /** Formats a calm date badge like "12月1日 周二 · 今天" or "11月24日 周二". */
+    fun formatDateBadge(dateKey: String, todayKey: String): String {
+        val date = runCatching { LocalDate.parse(dateKey, DAY_FMT) }.getOrNull() ?: return dateKey
+        val today = runCatching { LocalDate.parse(todayKey, DAY_FMT) }.getOrNull()
+        val weekday = when (date.dayOfWeek) {
+            DayOfWeek.MONDAY -> "周一"
+            DayOfWeek.TUESDAY -> "周二"
+            DayOfWeek.WEDNESDAY -> "周三"
+            DayOfWeek.THURSDAY -> "周四"
+            DayOfWeek.FRIDAY -> "周五"
+            DayOfWeek.SATURDAY -> "周六"
+            DayOfWeek.SUNDAY -> "周日"
+        }
+        val base = if (today != null && date.year != today.year) {
+            "${date.year}年${date.monthValue}月${date.dayOfMonth}日 $weekday"
+        } else {
+            "${date.monthValue}月${date.dayOfMonth}日 $weekday"
+        }
+        val relativeSuffix = when {
+            today == null -> ""
+            date == today -> " · 今天"
+            date == today.minusDays(1) -> " · 昨天"
+            date == today.minusDays(2) -> " · 前天"
+            else -> ""
+        }
+        return base + relativeSuffix
+    }
+
+    /** Compacts reflection text for a clean 2-line collapsed preview. */
+    fun previewText(content: String): String =
+        content.lineSequence()
+            .map { it.trim().replace(Regex("""\s+"""), " ") }
+            .filter { it.isNotEmpty() }
+            .take(3)
+            .joinToString("  ")
+
+    /**
+     * Inserts a reflection template at [cursorIndex] and positions the cursor right under the
+     * first prompt heading so the user can start writing immediately.
+     */
+    fun insertTemplate(
+        content: String,
+        cursorIndex: Int = content.length,
+        template: JournalTemplate,
+    ): Pair<String, Int> {
+        val safeCursor = cursorIndex.coerceIn(0, content.length)
+        val before = content.substring(0, safeCursor)
+        val after = content.substring(safeCursor)
+
+        val leadingBreak = when {
+            before.isEmpty() -> ""
+            before.endsWith("\n\n") -> ""
+            before.endsWith("\n") -> "\n"
+            else -> "\n\n"
+        }
+        val trailingBreak = when {
+            after.isEmpty() || after.startsWith("\n") -> ""
+            else -> "\n"
+        }
+        val inserted = "$leadingBreak${template.body}$trailingBreak"
+        val nextText = before + inserted + after
+        val nextCursor = (before.length + leadingBreak.length + template.cursorOffsetInBody)
+            .coerceIn(0, nextText.length)
+        return nextText to nextCursor
+    }
+
+    fun parseMood(raw: String?): JournalMood? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        return JournalMood.entries.firstOrNull { mood ->
+            mood.name.equals(clean, ignoreCase = true) || mood.label == clean
+        }
+    }
+
+    fun isSemanticallyEqual(a: JournalData, b: JournalData): Boolean = a == b
+
+    /** Deterministic per-entry LWW + deletedAt tombstone merge with 30-day pruning. */
+    fun merge(
+        local: JournalData,
+        remote: JournalData,
+        nowMs: Long = System.currentTimeMillis(),
+    ): JournalData {
+        val merged = mergeSyncRecords(
+            local.entries, remote.entries, JournalEntry::id, JournalEntry::deletedAt,
+            nowMs - TOMBSTONE_TTL_MS, recordOrder,
+        )
+        return JournalData(version = JOURNAL_DATA_VERSION, entries = sortEntries(merged))
+    }
+}

@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import com.self.toolbox.pluginapi.HostShellBridge
 import com.self.toolbox.pluginapi.ToolboxServiceRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -19,7 +20,6 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 data class ToolboxReleaseInfo(
-    val tagName: String,
     val versionName: String,
     val releaseNotes: String,
     val apkDownloadUrl: String?,
@@ -49,13 +49,20 @@ object ToolboxUpdater {
         .followRedirects(true)
         .build()
 
+    private val repoPattern = Regex("[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
+
+    fun normalizeUpdateRepo(input: String): String? =
+        input.trim().removePrefix("https://github.com/").trim('/').takeIf {
+            repoPattern.matches(it) && it.substringAfter('/') !in listOf(".", "..")
+        }
+
     suspend fun checkLatestRelease(
         repoSlug: String,
         currentVersionName: String = BuildConfig.VERSION_NAME,
     ): Result<ToolboxReleaseInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val clean = repoSlug.trim().removePrefix("https://github.com/").trim('/')
-            require(clean.contains("/")) { "仓库格式应为 owner/repo，例如 haaharden/toolbox" }
+            val clean = normalizeUpdateRepo(repoSlug)
+            require(clean != null) { "请输入 owner/repo，例如 ${ToolboxSettings.DEFAULT_UPDATE_REPO}" }
 
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$clean/releases/latest")
@@ -70,9 +77,9 @@ object ToolboxUpdater {
                 val body = resp.body?.string().orEmpty()
                 val dto = json.decodeFromString<GhReleaseDto>(body)
                 val cleanVer = dto.tagName.trim().removePrefix("v").removePrefix("V")
+                check(cleanVer.isNotBlank()) { "Release 缺少版本号" }
                 val apkAsset = dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
                 ToolboxReleaseInfo(
-                    tagName = dto.tagName,
                     versionName = cleanVer,
                     releaseNotes = dto.body.orEmpty().trim(),
                     apkDownloadUrl = apkAsset?.downloadUrl,
@@ -96,29 +103,35 @@ object ToolboxUpdater {
                 .build()
 
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File(dir, "toolbox-update.apk")
+            val outFile = File.createTempFile("toolbox-update-", ".apk", dir)
 
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("下载失败：HTTP ${resp.code}")
-                val body = resp.body ?: error("响应为空")
-                val total = body.contentLength()
-                body.byteStream().use { input ->
-                    outFile.outputStream().use { output ->
-                        val buf = ByteArray(16 * 1024)
-                        var copied = 0L
-                        var n: Int
-                        while (input.read(buf).also { n = it } >= 0) {
-                            output.write(buf, 0, n)
-                            copied += n
-                            if (total > 0L) {
-                                onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("下载失败：HTTP ${resp.code}")
+                    val body = resp.body ?: error("响应为空")
+                    val total = body.contentLength()
+                    body.byteStream().use { input ->
+                        outFile.outputStream().use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            var copied = 0L
+                            var n: Int
+                            while (input.read(buf).also { n = it } >= 0) {
+                                ensureActive()
+                                output.write(buf, 0, n)
+                                copied += n
+                                if (total > 0L) {
+                                    onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                                }
                             }
                         }
                     }
                 }
+                onProgress(1f)
+                outFile
+            } catch (e: Exception) {
+                outFile.delete()
+                throw e
             }
-            onProgress(1f)
-            outFile
         }
     }
 
@@ -137,16 +150,13 @@ object ToolboxUpdater {
         services: ToolboxServiceRegistry,
         apkFile: File,
     ): Result<ApkInstallOutcome> {
+        val archive = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        if (archive?.packageName != context.packageName) {
+            return Result.failure(IllegalArgumentException("下载的 APK 不是 Toolbox 更新包"))
+        }
         val shell = services.find(HostShellBridge::class.java)
-        if (shell != null && runCatching { shell.ensureConnected() }.getOrDefault(false)) {
-            val size = apkFile.length()
-            val quotedPath = apkFile.absolutePath.replace("'", "'\\''")
-            val cmd = "pm install -r -S $size < '$quotedPath'"
-            val silentRes = runCatching { shell.exec(cmd, timeoutMs = 45_000) }.getOrNull()
-            val output = silentRes?.getOrNull().orEmpty()
-            if (silentRes?.isSuccess == true && output.contains("Success", ignoreCase = true)) {
-                return Result.success(ApkInstallOutcome.SHIZUKU_SILENT_SUCCESS)
-            }
+        if (shell?.installApk(apkFile)?.isSuccess == true) {
+            return Result.success(ApkInstallOutcome.SHIZUKU_SILENT_SUCCESS)
         }
         return installApk(context, apkFile).map { launched ->
             if (launched) ApkInstallOutcome.SYSTEM_INSTALLER_LAUNCHED

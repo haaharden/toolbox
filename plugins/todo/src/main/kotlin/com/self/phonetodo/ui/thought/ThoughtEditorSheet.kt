@@ -1,0 +1,284 @@
+package com.self.phonetodo.ui.thought
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.self.phonetodo.domain.ThoughtEngine
+import com.self.phonetodo.model.Thought
+import com.self.phonetodo.ui.components.EditorSheetContainer
+import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.TodoHaptics
+
+@Composable
+fun ThoughtEditorSheet(
+    editingThought: Thought?,
+    onDelete: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+    onSave: (
+        title: String,
+        content: String,
+        pinned: Boolean,
+        autoSaved: Boolean,
+        closeSheet: Boolean,
+    ) -> Unit,
+) {
+    val view = LocalView.current
+
+    var title by remember(editingThought?.id) { mutableStateOf(editingThought?.title.orEmpty()) }
+    var contentValue by remember(editingThought?.id) {
+        val initial = editingThought?.content.orEmpty()
+        mutableStateOf(TextFieldValue(text = initial, selection = TextRange(initial.length)))
+    }
+    var pinned by remember(editingThought?.id) { mutableStateOf(editingThought?.pinned ?: false) }
+
+    fun resolvedTitle(): String {
+        val trimmed = title.trim()
+        if (trimmed.isNotEmpty()) return trimmed
+        val preview = ThoughtEngine.previewLine(contentValue.text)
+        return preview.take(20)
+    }
+
+    fun hasChanges(): Boolean {
+        val cleanTitle = resolvedTitle()
+        val cleanContent = contentValue.text.trimEnd()
+        val current = editingThought ?: return cleanTitle.isNotEmpty() || cleanContent.isNotEmpty()
+        return cleanTitle != current.title.trim() ||
+            cleanContent != current.content.trimEnd() ||
+            pinned != current.pinned
+    }
+
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        val cleanTitle = resolvedTitle()
+        val cleanContent = contentValue.text.trimEnd()
+        val shouldSave = cleanTitle.isNotEmpty() && (editingThought == null || hasChanges())
+        if (shouldSave) {
+            onSave(cleanTitle, cleanContent, pinned, true, false)
+        }
+        controller.closeWithAnimation(onDismiss)
+    }
+
+    val charCount = remember(contentValue.text) {
+        contentValue.text.count { !it.isWhitespace() }
+    }
+    val canSave = title.isNotBlank() || contentValue.text.isNotBlank()
+
+    EditorSheetContainer(
+        topInsetPadding = 28.dp,
+        initialHeightDp = 720.dp,
+        surfaceModifier = Modifier
+            .fillMaxHeight()
+            .imePadding(),
+        onAutoSaveAndClose = { controller -> autoSaveAndClose(controller) },
+        headerContent = { controller ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (editingThought == null) "新建思考" else "编辑思考",
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+
+                TextButton(onClick = { controller.closeWithAnimation(onDismiss) }) {
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                if (onDelete != null) {
+                    TextButton(
+                        onClick = {
+                            TodoHaptics.tap(view)
+                            controller.closeWithAnimation(onDelete)
+                        },
+                    ) {
+                        Text("删除", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+
+                TextButton(
+                    enabled = canSave,
+                    onClick = {
+                        val cleanTitle = resolvedTitle()
+                        if (cleanTitle.isNotEmpty()) {
+                            TodoHaptics.confirm(view)
+                            onSave(cleanTitle, contentValue.text.trimEnd(), pinned, false, false)
+                            controller.closeWithAnimation(onDismiss)
+                        }
+                    },
+                ) {
+                    Text(
+                        text = "保存",
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (canSave) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        },
+                    )
+                }
+            }
+        },
+        bodyContent = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    placeholder = {
+                        Text(
+                            text = "思考主题，例如：关于下一阶段的工作节奏",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.titleMedium,
+                    maxLines = 3,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = pinned,
+                        onClick = {
+                            TodoHaptics.tick(view)
+                            pinned = !pinned
+                        },
+                        label = {
+                            Text(
+                                text = if (pinned) "已置顶" else "置顶",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .graphicsLayer { rotationZ = 35f },
+                            )
+                        },
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                TodoHaptics.tick(view)
+                                val cursor = contentValue.selection.end
+                                val (nextText, nextCursor) = ThoughtEngine.insertDateDivider(
+                                    content = contentValue.text,
+                                    cursorIndex = cursor,
+                                )
+                                contentValue = TextFieldValue(
+                                    text = nextText,
+                                    selection = TextRange(nextCursor),
+                                )
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarToday,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "插入日期分隔",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    Text(
+                        text = "$charCount 字",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = contentValue,
+                    onValueChange = { contentValue = it },
+                    placeholder = {
+                        Text(
+                            text = "在这里展开写下关于这个主题的思考、拆解或阶段结论…",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+
+                Spacer(Modifier.height(2.dp))
+            }
+        },
+    )
+}

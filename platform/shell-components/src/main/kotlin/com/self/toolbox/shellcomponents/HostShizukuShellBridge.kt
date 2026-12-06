@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import com.self.toolbox.pluginapi.HostShellBridge
 import com.self.toolbox.pluginapi.HostShellStatus
 import com.self.zai.shell.IZaiShellService
@@ -19,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
+import java.io.File
 
 /**
  * Host-owned Shizuku UserService bridge.
@@ -182,6 +184,20 @@ internal class HostShizukuShellBridge(private val context: Context) : HostShellB
             Result.failure(IllegalStateException(raw))
         } else {
             Result.success(raw)
+        }
+    }
+
+    override suspend fun installApk(apk: File): Result<Unit> = withContext(Dispatchers.IO) {
+        val svc = ensureService()
+            ?: return@withContext Result.failure(IllegalStateException("Shizuku 未连接或未授权"))
+        runCatching {
+            // The shell UID cannot open the app's private cache by path. Pass the open file instead.
+            val output = ParcelFileDescriptor.open(apk, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                svc.installApk(fd, apk.length())
+            }
+            check(output.lineSequence().any { it.trim() == "Success" }) {
+                output.ifBlank { "Shizuku 安装失败" }
+            }
         }
     }
 
