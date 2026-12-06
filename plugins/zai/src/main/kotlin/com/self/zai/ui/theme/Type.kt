@@ -7,8 +7,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * Clean geometric Sans-Serif hierarchy inspired by Apple Human Interface Guidelines:
- * tight tracking on display/large titles, crisp tabular numerals on metrics, generous line-height on body.
+ * Clean geometric Sans-Serif hierarchy aligned with Toolbox Warm Studio & Apple HIG:
+ * tight tracking on display/large titles, crisp tabular numerals on numeric/title/label scales,
+ * generous line-height on body copy.
  */
 val ZaiTypography = Typography(
     displaySmall = TextStyle(
@@ -17,13 +18,15 @@ val ZaiTypography = Typography(
         fontSize = 30.sp,
         lineHeight = 36.sp,
         letterSpacing = (-0.8).sp,
+        fontFeatureSettings = "tnum",
     ),
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 24.sp,
         lineHeight = 30.sp,
-        letterSpacing = (-0.5).sp,
+        letterSpacing = (-0.4).sp,
+        fontFeatureSettings = "tnum",
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -31,6 +34,7 @@ val ZaiTypography = Typography(
         fontSize = 20.sp,
         lineHeight = 25.sp,
         letterSpacing = (-0.35).sp,
+        fontFeatureSettings = "tnum",
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -38,6 +42,7 @@ val ZaiTypography = Typography(
         fontSize = 16.sp,
         lineHeight = 21.sp,
         letterSpacing = (-0.2).sp,
+        fontFeatureSettings = "tnum",
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -45,6 +50,7 @@ val ZaiTypography = Typography(
         fontSize = 14.5.sp,
         lineHeight = 20.sp,
         letterSpacing = (-0.1).sp,
+        fontFeatureSettings = "tnum",
     ),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,

@@ -8,10 +8,8 @@ import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -22,10 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -47,6 +41,7 @@ import com.self.gkd.ui.GkdHomeScreen
 import com.self.gkd.ui.GkdSettingsScreen
 import com.self.gkd.ui.GkdSubscriptionsScreen
 import com.self.toolbox.coreui.ToolboxPluginTopBar
+import com.self.toolbox.coreui.ToolboxSegmentedBar
 import com.self.toolbox.coreui.ToolboxSettingsButton
 import com.self.toolbox.coreui.ToolboxTheme
 import com.self.toolbox.pluginapi.HostAccessibilityBridge
@@ -79,7 +74,7 @@ class GkdPlugin : ToolboxPlugin {
     override val shortLabel: String = "去广告"
     override val subtitle: String = "GKD 订阅规则 · 开屏与弹窗自动跳过"
     override val icon = Icons.Rounded.Bolt
-    override val accentColor: Color = Color(0xFF1B8E76)
+    override val accentColor: Color = Color(0xFFA45C17)
     override val versionName: String = BuildConfig.PLUGIN_VERSION
     override val order: Int = 30
     override val shortcuts: List<PluginShortcut> = listOf(
@@ -365,7 +360,11 @@ class GkdPlugin : ToolboxPlugin {
                         },
                     )
                     if (!loaded && loadError == null) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = ToolboxTheme.colors.warm,
+                            trackColor = ToolboxTheme.colors.segmentTrack,
+                        )
                         return@Column
                     }
                     GkdSectionTabs(
@@ -484,27 +483,10 @@ private fun GkdSectionTabs(
     onSelectSubscriptions: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val segmentColors = SegmentedButtonDefaults.colors(
-        activeContainerColor = colors.primaryContainer,
-        activeContentColor = colors.onPrimaryContainer,
-        inactiveContainerColor = colors.surface,
-        inactiveContentColor = colors.onSurfaceVariant,
+    ToolboxSegmentedBar(
+        items = listOf("主页", "订阅与规则"),
+        selectedIndex = if (subscriptionsSelected) 1 else 0,
+        onSelect = { index -> onSelectSubscriptions(index == 1) },
+        modifier = modifier.fillMaxWidth(),
     )
-    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
-        listOf("主页", "订阅与规则").forEachIndexed { index, label ->
-            val selected = subscriptionsSelected == (index == 1)
-            SegmentedButton(
-                selected = selected,
-                onClick = { onSelectSubscriptions(index == 1) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
-                border = BorderStroke(1.dp, colors.outlineVariant),
-                colors = segmentColors,
-                icon = {},
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-            ) {
-                Text(label, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-    }
 }

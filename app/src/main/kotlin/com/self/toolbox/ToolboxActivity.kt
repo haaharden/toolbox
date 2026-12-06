@@ -2,9 +2,12 @@ package com.self.toolbox
 
 import android.app.Application
 import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -18,8 +21,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,9 +31,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.core.view.WindowCompat
+import com.self.toolbox.coreui.LocalToolboxExtendedColors
 import com.self.toolbox.coreui.ToolboxTheme
 import com.self.toolbox.coreui.isToolboxDarkTheme
+import com.self.toolbox.coreui.resolveToolboxExtendedColors
 import com.self.toolbox.pluginapi.PluginActionBus
 import com.self.toolbox.pluginapi.PluginStorageSandbox
 import com.self.toolbox.pluginapi.ToolboxHostContext
@@ -49,7 +54,13 @@ class ToolboxActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         val app = toolboxApp
         val claimedId = dispatchIntentToPlugins(intent)
@@ -127,6 +138,10 @@ class ToolboxActivity : ComponentActivity() {
                 onOpenHub = { hostContext.openHub() },
                 onOpenSettings = { hostContext.openToolboxSettings() },
                 onOpenUpdateCenter = { hostContext.openUpdateCenter() },
+                onOpenUpdateCenterFromSettings = {
+                    showVerticalRail = false
+                    showUpdateCenter = true
+                },
             )
         }
     }
@@ -199,6 +214,7 @@ private fun ToolboxAppHost(
     onOpenHub: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenUpdateCenter: () -> Unit,
+    onOpenUpdateCenterFromSettings: () -> Unit,
 ) {
     val settings by app.settingsStore.settings.collectAsState()
     val allPlugins = app.plugins
@@ -239,84 +255,97 @@ private fun ToolboxAppHost(
     }
 
     val isDark = isToolboxDarkTheme(settings.themeMode)
-    SideEffect {
-        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        controller.isAppearanceLightStatusBars = !isDark
-        controller.isAppearanceLightNavigationBars = !isDark
+    DisposableEffect(activity, isDark) {
+        val barStyle = if (isDark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        activity.enableEdgeToEdge(
+            statusBarStyle = barStyle,
+            navigationBarStyle = barStyle,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            activity.window.isNavigationBarContrastEnforced = false
+        }
+        onDispose {}
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = route,
-            transitionSpec = {
-                fadeIn(tween(170)) togetherWith fadeOut(tween(130))
-            },
-            label = "toolboxRoute",
-        ) { target ->
-            val activePlugin = (target as? ResolvedRoute.Plugin)
-                ?.let { r -> enabledPlugins.firstOrNull { it.id == r.pluginId } }
+    val extendedColors = resolveToolboxExtendedColors(settings.themeMode)
+    CompositionLocalProvider(LocalToolboxExtendedColors provides extendedColors) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedContent(
+                targetState = route,
+                transitionSpec = {
+                    fadeIn(tween(170)) togetherWith fadeOut(tween(130))
+                },
+                label = "toolboxRoute",
+            ) { target ->
+                val activePlugin = (target as? ResolvedRoute.Plugin)
+                    ?.let { r -> enabledPlugins.firstOrNull { it.id == r.pluginId } }
 
-            if (activePlugin != null) {
-                activePlugin.Content(host = host, activity = activity)
-            } else {
-                ToolboxTheme(themeMode = settings.themeMode) {
-                    ToolboxHubScreen(
-                        enabledPlugins = enabledPlugins,
-                        hasAnyUpdate = hasAnyUpdate,
-                        onOpenPlugin = onSelectPlugin,
-                        onOpenUpdateCenter = onOpenUpdateCenter,
-                        onOpenSettings = onOpenSettings,
-                    )
+                if (activePlugin != null) {
+                    activePlugin.Content(host = host, activity = activity)
+                } else {
+                    ToolboxTheme(themeMode = settings.themeMode) {
+                        ToolboxHubScreen(
+                            enabledPlugins = enabledPlugins,
+                            hasAnyUpdate = hasAnyUpdate,
+                            onOpenPlugin = onSelectPlugin,
+                            onOpenUpdateCenter = onOpenUpdateCenter,
+                            onOpenSettings = onOpenSettings,
+                        )
+                    }
                 }
             }
-        }
 
-        ToolboxTheme(themeMode = settings.themeMode) {
-            PluginVerticalRail(
-                visible = showRail,
-                enabledPlugins = enabledPlugins,
-                activePluginId = (route as? ResolvedRoute.Plugin)?.pluginId,
-                hasAnyUpdate = hasAnyUpdate,
-                onDismiss = onDismissRail,
-                onSelectPlugin = onSelectPlugin,
-                onOpenUpdateCenter = onOpenUpdateCenter,
-                onOpenSettings = onOpenSettings,
-            )
-
-            AnimatedVisibility(
-                visible = showSettings,
-                enter = slideInHorizontally(tween(210)) { it } + fadeIn(tween(150)),
-                exit = slideOutHorizontally(tween(170)) { it } + fadeOut(tween(130)),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                ToolboxSettingsScreen(
-                    settings = settings,
-                    allPlugins = allPlugins,
+            ToolboxTheme(themeMode = settings.themeMode) {
+                PluginVerticalRail(
+                    visible = showRail,
+                    enabledPlugins = enabledPlugins,
+                    activePluginId = (route as? ResolvedRoute.Plugin)?.pluginId,
                     hasAnyUpdate = hasAnyUpdate,
-                    onTogglePlugin = { id, enabled -> app.setPluginEnabled(id, enabled) },
-                    onUpdateSettings = { app.settingsStore.update(it) },
+                    onDismiss = onDismissRail,
+                    onSelectPlugin = onSelectPlugin,
                     onOpenUpdateCenter = onOpenUpdateCenter,
-                    onBack = onDismissSettings,
+                    onOpenSettings = onOpenSettings,
                 )
-            }
 
-            AnimatedVisibility(
-                visible = showUpdateCenter,
-                enter = slideInHorizontally(tween(210)) { it } + fadeIn(tween(150)),
-                exit = slideOutHorizontally(tween(170)) { it } + fadeOut(tween(130)),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                ToolboxUpdateCenterScreen(
-                    services = app.services,
-                    repo = repo,
-                    release = latestHostRelease,
-                    checking = checking,
-                    checkError = checkError,
-                    onCheck = { checkRequest++ },
-                    onSaveRepo = { next -> app.settingsStore.update { it.copy(githubUpdateRepo = next) } },
-                    onToast = { host.showToast(it) },
-                    onBack = onDismissUpdateCenter,
-                )
+                AnimatedVisibility(
+                    visible = showSettings,
+                    enter = slideInHorizontally(tween(210)) { it } + fadeIn(tween(150)),
+                    exit = slideOutHorizontally(tween(170)) { it } + fadeOut(tween(130)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    ToolboxSettingsScreen(
+                        settings = settings,
+                        allPlugins = allPlugins,
+                        hasAnyUpdate = hasAnyUpdate,
+                        onTogglePlugin = { id, enabled -> app.setPluginEnabled(id, enabled) },
+                        onUpdateSettings = { app.settingsStore.update(it) },
+                        onOpenUpdateCenter = onOpenUpdateCenterFromSettings,
+                        onBack = onDismissSettings,
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showUpdateCenter,
+                    enter = slideInHorizontally(tween(210)) { it } + fadeIn(tween(150)),
+                    exit = slideOutHorizontally(tween(170)) { it } + fadeOut(tween(130)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    ToolboxUpdateCenterScreen(
+                        services = app.services,
+                        repo = repo,
+                        release = latestHostRelease,
+                        checking = checking,
+                        checkError = checkError,
+                        onCheck = { checkRequest++ },
+                        onSaveRepo = { next -> app.settingsStore.update { it.copy(githubUpdateRepo = next) } },
+                        onToast = { host.showToast(it) },
+                        onBack = onDismissUpdateCenter,
+                    )
+                }
             }
         }
     }
