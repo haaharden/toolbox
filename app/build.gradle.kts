@@ -64,6 +64,7 @@ android {
 
   packaging {
     resources {
+      merges += "META-INF/services/com.self.toolbox.pluginapi.ToolboxPlugin"
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
   }
@@ -82,16 +83,11 @@ dependencies {
   implementation(project(":platform:ui"))
   implementation(project(":platform:shell-components"))
 
-  // Debug links all `:plugins:*` modules statically for rapid IDE iteration; Release loads signed
-  // `.tbx` DEX bundles dynamically via NativePluginManager (with baseline `.tbx` seeded from APK assets).
-  val discoveredPluginProjects = rootProject.subprojects
-    .filter { it.path.startsWith(":plugins:") }
-    .sortedBy { it.path }
-  discoveredPluginProjects.forEach { pluginProj ->
-    debugImplementation(project(pluginProj.path))
+  // Both APK variants include every built-in plugin as an Android library.
+  rootProject.subprojects.filter { it.path.startsWith(":plugins:") }.forEach {
+    implementation(project(it.path))
   }
 
-  // Host shared runtime provided to all dynamically loaded `.tbx` native plugins
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
 
@@ -100,8 +96,6 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.androidx.activity.compose)
-  implementation(libs.androidx.webkit)
-  implementation(libs.androidx.browser)
 
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.tooling.preview)
@@ -114,57 +108,4 @@ dependencies {
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-}
-
-abstract class PrepareBaselinePluginsTask : DefaultTask() {
-  @get:InputFiles
-  @get:PathSensitive(PathSensitivity.RELATIVE)
-  abstract val pluginOutputDirs: ConfigurableFileCollection
-
-  @get:OutputDirectory
-  abstract val outputDir: DirectoryProperty
-
-  @TaskAction
-  fun copyBaselines() {
-    val out = outputDir.get().asFile.resolve("baseline_plugins").apply {
-      deleteRecursively()
-      mkdirs()
-    }
-    val idRegex = Regex("""\\?"id\\?"\s*:\s*\\?"([a-z][a-z0-9_-]{1,31})\\?"""")
-    pluginOutputDirs.files.sortedBy { it.absolutePath }.forEach { dir ->
-      if (!dir.isDirectory) return@forEach
-      val manifestFile = dir.listFiles()
-        ?.firstOrNull { it.isFile && it.name.endsWith(".tbx.manifest.json") }
-        ?: error("Missing packaged plugin manifest in: ${dir.absolutePath}")
-      val pluginId = idRegex.find(manifestFile.readText(Charsets.UTF_8))?.groupValues?.get(1)
-        ?: error("Unable to determine plugin id from: ${manifestFile.absolutePath}")
-      listOf("$pluginId.tbx", "$pluginId.tbx.manifest.json").forEach { name ->
-        val src = dir.resolve(name)
-        require(src.isFile) { "Missing packaged plugin artifact: ${src.absolutePath}" }
-        src.copyTo(out.resolve(name), overwrite = true)
-      }
-    }
-  }
-}
-
-val baselinePluginProjects = rootProject.subprojects
-  .filter { it.path.startsWith(":plugins:") }
-  .sortedBy { it.path }
-
-val prepareBaselinePlugins = tasks.register<PrepareBaselinePluginsTask>("prepareBaselinePlugins") {
-  group = "toolbox"
-  description = "Auto-discovers and bundles signed baseline .tbx native plugins into Release APK assets."
-  baselinePluginProjects.forEach { pluginProj ->
-    dependsOn("${pluginProj.path}:packagePlugin")
-    pluginOutputDirs.from(pluginProj.layout.buildDirectory.dir("outputs/plugin"))
-  }
-}
-
-androidComponents {
-  onVariants(selector().withBuildType("release")) { variant ->
-    variant.sources.assets?.addGeneratedSourceDirectory(
-      prepareBaselinePlugins,
-      PrepareBaselinePluginsTask::outputDir,
-    )
-  }
 }

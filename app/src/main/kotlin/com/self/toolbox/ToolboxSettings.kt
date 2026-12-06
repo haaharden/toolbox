@@ -18,12 +18,11 @@ data class ToolboxSettings(
     val lastPluginId: String = "zai",
     val disabledPluginIds: Set<String> = emptySet(),
     val githubUpdateRepo: String = DEFAULT_UPDATE_REPO,
-    val dynamicPluginRegistryUrl: String = "",
 ) {
     fun isPluginEnabled(pluginId: String): Boolean = pluginId !in disabledPluginIds
 
     companion object {
-        const val DEFAULT_UPDATE_REPO = "haaharden/toolbox"
+        const val DEFAULT_UPDATE_REPO = "haaharden/toolbox-mobile"
     }
 }
 
@@ -63,13 +62,21 @@ object ToolboxRouter {
     }
 }
 
+private val settingsJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+internal fun decodeToolboxSettings(raw: String): Pair<ToolboxSettings, Boolean> {
+    val settings = settingsJson.decodeFromString<ToolboxSettings>(raw)
+    val repo = settings.githubUpdateRepo.trim().removePrefix("https://github.com/").trim('/')
+    val legacyRepo = repo.equals("haaharden/toolbox", ignoreCase = true)
+    return if (legacyRepo) settings.copy(githubUpdateRepo = ToolboxSettings.DEFAULT_UPDATE_REPO) to true
+    else settings to false
+}
+
 class ToolboxSettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<ToolboxSettings> = _settings.asStateFlow()
 
@@ -78,15 +85,22 @@ class ToolboxSettingsStore(context: Context) {
 
     private fun load(): ToolboxSettings {
         val raw = prefs.getString(KEY_SETTINGS_JSON, null) ?: return ToolboxSettings()
-        return runCatching { json.decodeFromString<ToolboxSettings>(raw) }
-            .getOrDefault(ToolboxSettings())
+        return runCatching { decodeToolboxSettings(raw) }
+            .onSuccess { (settings, migrated) ->
+                if (migrated) persist(settings)
+            }
+            .getOrNull()?.first ?: ToolboxSettings()
     }
 
     fun update(transform: (ToolboxSettings) -> ToolboxSettings) {
         val next = transform(_settings.value)
         _settings.value = next
         _themeMode.value = next.themeMode
-        prefs.edit().putString(KEY_SETTINGS_JSON, json.encodeToString(next)).apply()
+        persist(next)
+    }
+
+    private fun persist(settings: ToolboxSettings) {
+        prefs.edit().putString(KEY_SETTINGS_JSON, settingsJson.encodeToString(settings)).apply()
     }
 
     fun recordLastPlugin(pluginId: String) {

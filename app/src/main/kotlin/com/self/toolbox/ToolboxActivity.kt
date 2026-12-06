@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,8 +35,6 @@ import com.self.toolbox.pluginapi.PluginStorageSandbox
 import com.self.toolbox.pluginapi.ToolboxHostContext
 import com.self.toolbox.pluginapi.ToolboxServiceRegistry
 import com.self.toolbox.pluginapi.ToolboxThemeMode
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.StateFlow
 
 class ToolboxActivity : ComponentActivity() {
@@ -202,57 +201,32 @@ private fun ToolboxAppHost(
     onOpenUpdateCenter: () -> Unit,
 ) {
     val settings by app.settingsStore.settings.collectAsState()
-    val allPlugins by app.pluginsFlow.collectAsState()
-    val nativeRecords by app.nativePluginManager.records.collectAsState()
+    val allPlugins = app.plugins
     val enabledPlugins = remember(allPlugins, settings.disabledPluginIds) {
         allPlugins.filter { settings.isPluginEnabled(it.id) }
     }
-    var latestHostRelease by remember { mutableStateOf<ToolboxReleaseInfo?>(null) }
-    var nativePluginUpdates by remember { mutableStateOf<Map<String, NativePluginUpdateInfo>>(emptyMap()) }
-    var officialNativeRegistry by remember { mutableStateOf(NativePluginUpdater.DEFAULT_OFFICIAL_PLUGINS) }
-    var hasComponentUpdate by remember { mutableStateOf(false) }
-    val hasAnyUpdate = (latestHostRelease?.isNewer == true) ||
-        nativePluginUpdates.values.any { it.isNewer && it.installedVersion.isNotBlank() } ||
-        hasComponentUpdate
+    val repo = settings.githubUpdateRepo
+    var latestHostRelease by remember(repo) { mutableStateOf<ToolboxReleaseInfo?>(null) }
+    var checkError by remember(repo) { mutableStateOf<String?>(null) }
+    var checking by remember(repo) { mutableStateOf(true) }
+    var checkRequest by remember(repo) { mutableIntStateOf(0) }
+    val hasAnyUpdate = latestHostRelease?.isNewer == true
 
-    // Confirm healthy first-frame render for the 2-boot crash-loop watchdog
-    LaunchedEffect(Unit) {
-        app.nativePluginManager.confirmBootSuccess()
-        app.nativePluginManager.consumeAutoRollbackNotice()?.let { notice ->
-            host.showToast(notice)
+    // Run a silent check at startup and whenever the saved update source changes.
+    LaunchedEffect(repo, checkRequest) {
+        checking = true
+        checkError = null
+        try {
+            ToolboxUpdater.checkLatestRelease(repo).fold(
+                onSuccess = { latestHostRelease = it },
+                onFailure = { checkError = it.message ?: "无法检查更新" },
+            )
+        } finally {
+            checking = false
         }
     }
 
-    // Centralized concurrent startup check across Host APK + native `.tbx` plugins
-    LaunchedEffect(settings.githubUpdateRepo) {
-        val repo = settings.githubUpdateRepo.trim()
-        if (repo.isNotBlank()) {
-            coroutineScope {
-                val hostDeferred = async { ToolboxUpdater.checkLatestRelease(repo) }
-                val registryDeferred = async {
-                    NativePluginUpdater.fetchOfficialRegistry(repo)
-                        .getOrDefault(NativePluginUpdater.DEFAULT_OFFICIAL_PLUGINS)
-                }
-                hostDeferred.await().onSuccess { latestHostRelease = it }
-                val entries = registryDeferred.await()
-                officialNativeRegistry = entries
-                val targets = NativePluginUpdater.resolveTargets(
-                    installedRecords = nativeRecords,
-                    loadedPlugins = allPlugins,
-                    registryEntries = entries,
-                )
-                val results = NativePluginUpdater.checkAllNativePlugins(targets)
-                val okMap = buildMap<String, NativePluginUpdateInfo> {
-                    results.forEach { (id, res) -> res.getOrNull()?.let { put(id, it) } }
-                }
-                if (okMap.isNotEmpty()) {
-                    nativePluginUpdates = nativePluginUpdates + okMap
-                }
-            }
-        }
-    }
-
-    // If current plugin was disabled or uninstalled, switch cleanly to another enabled plugin or Hub
+    // Switch to another enabled plugin or the Hub if the current plugin was disabled.
     LaunchedEffect(route, enabledPlugins) {
         if (route is ResolvedRoute.Plugin && enabledPlugins.none { it.id == route.pluginId }) {
             val fallback = enabledPlugins.firstOrNull()
@@ -333,18 +307,13 @@ private fun ToolboxAppHost(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 ToolboxUpdateCenterScreen(
-                    app = app,
-                    settings = settings,
-                    allPlugins = allPlugins,
-                    latestHostRelease = latestHostRelease,
-                    nativePluginUpdates = nativePluginUpdates,
-                    officialNativeRegistry = officialNativeRegistry,
-                    onHostReleaseChecked = { latestHostRelease = it },
-                    onNativePluginUpdatesChanged = { nativePluginUpdates = it },
-                    onOfficialNativeRegistryChanged = { officialNativeRegistry = it },
-                    onComponentUpdateStatusChanged = { hasComponentUpdate = it },
-                    onUpdateSettings = { app.settingsStore.update(it) },
-                    onOpenPlugin = onSelectPlugin,
+                    services = app.services,
+                    repo = repo,
+                    release = latestHostRelease,
+                    checking = checking,
+                    checkError = checkError,
+                    onCheck = { checkRequest++ },
+                    onSaveRepo = { next -> app.settingsStore.update { it.copy(githubUpdateRepo = next) } },
                     onToast = { host.showToast(it) },
                     onBack = onDismissUpdateCenter,
                 )

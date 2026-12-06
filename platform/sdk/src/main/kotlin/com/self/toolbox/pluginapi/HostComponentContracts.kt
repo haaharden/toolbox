@@ -15,23 +15,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Host SDK API compatibility level.
- * Native `.tbx` plugins declare `minHostApi` in `plugin.json`; Toolbox verifies compatibility
- * before activating or updating a plugin.
- */
-object ToolboxSdkVersion {
-    const val HOST_API_LEVEL: Int = 2
-}
-
-/**
  * Resource IDs owned by `:platform:shell-components` and injected at `Application.onCreate()`
- * so dynamically loaded plugins never need their own Android `R.*` resource table.
+ * so plugins can reuse resources owned by the host components.
  */
 object HostResourceIds {
     @Volatile
@@ -45,25 +35,6 @@ object HostResourceIds {
 
     @Volatile
     var todoThemeRes: Int = 0
-}
-
-/**
- * Optional unpacked asset directory registry for dynamically loaded `.tbx` plugins.
- * When a plugin runs statically (Debug), its entry is absent and it reads APK assets directly.
- */
-object PluginRuntimePaths {
-    private val assetDirs = ConcurrentHashMap<String, File>()
-
-    fun registerAssetsDir(pluginId: String, dir: File) {
-        assetDirs[pluginId] = dir
-    }
-
-    fun clearAssetsDir(pluginId: String) {
-        assetDirs.remove(pluginId)
-    }
-
-    fun assetsDirFor(pluginId: String): File? =
-        assetDirs[pluginId]?.takeIf { it.isDirectory }
 }
 
 // ─── Activity & Service Delegation Contracts ─────────────────────────────
@@ -354,5 +325,6 @@ interface HostShellBridge {
     fun bindAsync()
     suspend fun ensureConnected(): Boolean
     suspend fun exec(command: String, timeoutMs: Int = 10_000): Result<String>
+    suspend fun installApk(apk: File): Result<Unit>
     suspend fun screencapPng(): Result<ByteArray>
 }

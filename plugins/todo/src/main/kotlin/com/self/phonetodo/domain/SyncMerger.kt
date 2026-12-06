@@ -1,0 +1,103 @@
+package com.self.phonetodo.domain
+
+import com.self.phonetodo.model.Category
+import com.self.phonetodo.model.DATA_VERSION
+import com.self.phonetodo.model.Habit
+import com.self.phonetodo.model.Memo
+import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.StageFocus
+import com.self.phonetodo.model.Todo
+import com.self.phonetodo.model.TodoData
+
+/** LWW document merge with per-date habit check-ins and support for pre-v6 plan links. */
+object SyncMerger {
+    const val TOMBSTONE_TTL_MS = 30L * 86_400_000L
+    const val HABIT_LOG_TTL_MS = 90L * 86_400_000L
+    private const val PLAN_SCHEMA_MIN_VERSION = 6
+
+    private val categoryOrder = syncRecordOrder(Category.serializer(), Category::deletedAt) {
+        maxOf(it.updatedAt, it.deletedAt ?: 0L)
+    }
+    private val todoOrder = syncRecordOrder(Todo.serializer(), Todo::deletedAt) {
+        maxOf(it.createdAt, it.updatedAt, it.doneAt ?: 0L, it.deletedAt ?: 0L)
+    }
+    private val habitOrder = syncRecordOrder(Habit.serializer(), Habit::deletedAt) {
+        maxOf(it.createdAt, it.updatedAt, it.deletedAt ?: 0L)
+    }
+    private val memoOrder = syncRecordOrder(Memo.serializer(), Memo::deletedAt) {
+        maxOf(it.createdAt, it.updatedAt, it.archivedAt ?: 0L, it.deletedAt ?: 0L)
+    }
+    private val planOrder = syncRecordOrder(Plan.serializer(), Plan::deletedAt) {
+        maxOf(it.createdAt, it.updatedAt, it.deletedAt ?: 0L)
+    }
+    private val focusOrder = compareBy(StageFocus::updatedAt)
+        .thenComparator { a, b -> compareSyncPayload(a, b, StageFocus.serializer()) }
+
+    fun isSemanticallyEqual(a: TodoData, b: TodoData): Boolean =
+        a.version == b.version && a.todos == b.todos && a.habits == b.habits && a.memos == b.memos &&
+            a.memoLastTidiedAt == b.memoLastTidiedAt && a.plans == b.plans && a.stageFocus == b.stageFocus &&
+            a.categories.map { it.copy(collapsed = false) } == b.categories.map { it.copy(collapsed = false) }
+
+    fun merge(local: TodoData, remote: TodoData, nowMs: Long = System.currentTimeMillis()): TodoData {
+        val cutoff = nowMs - TOMBSTONE_TTL_MS
+        val logCutoff = nowMs - HABIT_LOG_TTL_MS
+        val left = withLegacyPlanLinks(local, remote)
+        val right = withLegacyPlanLinks(remote, local)
+        val collapsed = (left.categories.asSequence() + right.categories.asSequence())
+            .filter { it.collapsed }.map { it.id }.toSet()
+        val categories = mergeSyncRecords(
+            left.categories.map { it.copy(collapsed = false) },
+            right.categories.map { it.copy(collapsed = false) },
+            Category::id, Category::deletedAt, cutoff, categoryOrder,
+        ).map { it.copy(collapsed = it.id in collapsed) }.sortedBy { it.id }
+
+        val habits = (left.habits + right.habits).groupBy { it.id }.values.map { mergeHabit(it, logCutoff) }
+            .filter { (it.deletedAt ?: Long.MAX_VALUE) >= cutoff }
+            .sortedWith(compareByDescending(Habit::createdAt).thenBy(Habit::id))
+
+        return TodoData(
+            version = DATA_VERSION,
+            categories = categories,
+            inboxCollapsed = left.inboxCollapsed || right.inboxCollapsed,
+            todos = mergeSyncRecords(left.todos, right.todos, Todo::id, Todo::deletedAt, cutoff, todoOrder)
+                .sortedWith(compareByDescending(Todo::createdAt).thenBy(Todo::id)),
+            habits = habits,
+            memos = mergeSyncRecords(left.memos, right.memos, Memo::id, Memo::deletedAt, cutoff, memoOrder)
+                .sortedWith(compareByDescending(Memo::createdAt).thenBy(Memo::id)),
+            memoLastTidiedAt = listOfNotNull(left.memoLastTidiedAt, right.memoLastTidiedAt).maxOrNull(),
+            plans = mergeSyncRecords(left.plans, right.plans, Plan::id, Plan::deletedAt, cutoff, planOrder)
+                .sortedWith(compareByDescending(Plan::createdAt).thenBy(Plan::id)),
+            stageFocus = maxOf(left.stageFocus, right.stageFocus, focusOrder),
+        )
+    }
+
+    private fun withLegacyPlanLinks(data: TodoData, other: TodoData): TodoData {
+        if (data.version >= PLAN_SCHEMA_MIN_VERSION || other.version < PLAN_SCHEMA_MIN_VERSION) return data
+        val todos = other.todos.associateBy { it.id }
+        val habits = other.habits.associateBy { it.id }
+        return data.copy(
+            todos = data.todos.map { it.copy(planId = it.planId ?: todos[it.id]?.planId) },
+            habits = data.habits.map { it.copy(planId = it.planId ?: habits[it.id]?.planId) },
+        )
+    }
+
+    private fun mergeHabit(records: List<Habit>, logCutoff: Long): Habit {
+        val metadata = records.map { it.copy(completedDates = emptyList(), checkUpdatedAt = emptyMap()) }
+            .maxWith(habitOrder)
+        val completed = sortedSetOf<String>()
+        val log = sortedMapOf<String, Long>()
+        for (record in records) {
+            val done = record.completedDates.toHashSet()
+            // An unlogged completion is baseline state. Explicit ticks and unticks supersede it.
+            completed.addAll(done.filterNot { it in log })
+            for ((day, at) in record.checkUpdatedAt) {
+                val previous = log[day]
+                if (previous == null || at > previous || (at == previous && day in done)) {
+                    log[day] = at
+                    if (day in done) completed.add(day) else completed.remove(day)
+                }
+            }
+        }
+        return metadata.copy(completedDates = completed.toList(), checkUpdatedAt = log.filterValues { it >= logCutoff })
+    }
+}
