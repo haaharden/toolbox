@@ -834,17 +834,26 @@ fun TodoEditorSheet(
                             },
                         )
                         if (reminderEnabled) {
+                            val previewNow = System.currentTimeMillis()
                             val preview = ReminderCalculator.buildReminder(
                                 pickedDate,
                                 pickedHour,
                                 pickedMinute,
                                 editingTodo?.reminder?.timeZone ?: defaultTimeZone,
                                 repeat,
+                                nowMs = previewNow,
                             )
+                            val previewOverdue = editingTodo?.done != true &&
+                                ReminderCalculator.isFiredOrOverdue(preview, previewNow)
                             Text(
                                 text = ReminderCalculator.summary(preview),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.tertiary,
+                                fontWeight = if (previewOverdue) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (previewOverdue) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                         }
                     }
