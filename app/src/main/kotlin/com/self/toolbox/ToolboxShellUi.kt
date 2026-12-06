@@ -757,7 +757,7 @@ fun ToolboxSettingsScreen(
                                 color = colors.onSurface,
                             )
                             Text(
-                                text = "Toolbox v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                text = "Toolbox v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · 含全部内置插件",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )

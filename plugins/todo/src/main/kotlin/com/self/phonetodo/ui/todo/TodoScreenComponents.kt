@@ -899,11 +899,16 @@ internal fun TodoPaperRow(
                             }
                         }
                         if (reminder != null) {
-                            val tint = when {
+                            val iconTint = when {
                                 todo.done -> MaterialTheme.colorScheme.onSurfaceVariant
                                 isFiredRed -> MaterialTheme.colorScheme.error
                                 todo.strongAlert -> MaterialTheme.colorScheme.secondary
-                                else -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            val timeColor = if (isFiredRed) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -913,15 +918,15 @@ internal fun TodoPaperRow(
                                         Icons.Rounded.Alarm
                                     },
                                     contentDescription = null,
-                                    tint = tint,
+                                    tint = iconTint,
                                     modifier = Modifier.size(13.dp),
                                 )
                                 Spacer(Modifier.width(3.dp))
                                 Text(
                                     text = ReminderCalculator.summary(reminder),
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isFiredRed) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = tint,
+                                    fontWeight = if (isFiredRed) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = timeColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -930,7 +935,7 @@ internal fun TodoPaperRow(
                             Text(
                                 text = pastUnscheduledText,
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.error,
                                 maxLines = 1,
                             )

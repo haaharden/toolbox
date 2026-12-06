@@ -271,13 +271,13 @@ fun TodoEditorSheet(
         strongAlert != initialStrongAlert ||
         pinned != initialPinned
 
-    fun buildFinalReminder(): Reminder? {
+    fun buildFinalReminder(nowMs: Long = System.currentTimeMillis()): Reminder? {
         if (!reminderEnabled) return null
         if (editingTodo?.reminder != null && !computeReminderFieldsChanged()) {
             return editingTodo.reminder
         }
         val tz = editingTodo?.reminder?.timeZone ?: defaultTimeZone
-        return ReminderCalculator.buildReminder(pickedDate, pickedHour, pickedMinute, tz, repeat)
+        return ReminderCalculator.buildReminder(pickedDate, pickedHour, pickedMinute, tz, repeat, nowMs = nowMs)
     }
 
     fun selectExecutionDay(dayKey: String) {
@@ -834,18 +834,22 @@ fun TodoEditorSheet(
                             },
                         )
                         if (reminderEnabled) {
-                            val preview = ReminderCalculator.buildReminder(
-                                pickedDate,
-                                pickedHour,
-                                pickedMinute,
-                                editingTodo?.reminder?.timeZone ?: defaultTimeZone,
-                                repeat,
-                            )
-                            Text(
-                                text = ReminderCalculator.summary(preview),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.tertiary,
-                            )
+                            val previewNow = System.currentTimeMillis()
+                            val preview = buildFinalReminder(nowMs = previewNow)
+                            if (preview != null) {
+                                val previewOverdue = editingTodo?.done != true &&
+                                    ReminderCalculator.isFiredOrOverdue(preview, previewNow)
+                                Text(
+                                    text = ReminderCalculator.summary(preview),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (previewOverdue) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (previewOverdue) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
                         }
                     }
                     TextButton(

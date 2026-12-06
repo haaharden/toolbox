@@ -149,6 +149,11 @@ fun ToolboxUpdateCenterScreen(
                                     },
                                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 )
+                                Text(
+                                    text = "已内置 Todo · Zai · GKD，更新应用即同步升级全部插件",
+                                    style = type.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
                             }
 
                             if (newer != null && newer.releaseNotes.isNotBlank()) {
