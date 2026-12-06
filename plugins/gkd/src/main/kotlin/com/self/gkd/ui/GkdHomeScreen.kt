@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.self.gkd.model.GkdSettings
 import com.self.gkd.model.GkdTriggerLog
+import com.self.toolbox.coreui.toolboxSwitchColors
 
 @Composable
 internal fun GkdHomeScreen(
@@ -215,6 +216,7 @@ private fun SkipControlCard(
                 Switch(
                     checked = enabled,
                     onCheckedChange = onEnabledChange,
+                    colors = toolboxSwitchColors(),
                     modifier = Modifier.semantics { contentDescription = "自动跳过广告" },
                 )
             }

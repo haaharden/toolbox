@@ -68,7 +68,6 @@ fun JournalScreen(
     val view = LocalView.current
     val monthGroups = remember(entries) { JournalEngine.groupByMonth(entries) }
     var toggledIds by remember(expandByDefault) { mutableStateOf(setOf<String>()) }
-    val bgColor = MaterialTheme.colorScheme.background
 
     fun isExpanded(id: String): Boolean = (id in toggledIds) xor expandByDefault
 
@@ -77,20 +76,17 @@ fun JournalScreen(
         toggledIds = if (id in toggledIds) toggledIds - id else toggledIds + id
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         if (monthGroups.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(horizontal = 18.dp)
                     .padding(bottom = 96.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
@@ -152,7 +148,7 @@ fun JournalScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 116.dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 116.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 monthGroups.forEach { group ->
@@ -194,14 +190,6 @@ fun JournalScreen(
                 }
             }
         }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(22.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, bgColor))),
-        )
     }
 }
 
@@ -226,7 +214,7 @@ private fun JournalCard(
     )
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier

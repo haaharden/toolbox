@@ -6,21 +6,26 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -44,22 +49,21 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,10 +83,12 @@ import com.self.phonetodo.model.RewardItem
 import com.self.phonetodo.model.RewardRule
 import com.self.phonetodo.model.RewardTriggerKind
 import com.self.phonetodo.model.UsageOverview
+import com.self.phonetodo.ui.components.EditorSheetContainer
+import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.applePress
-import com.self.phonetodo.ui.theme.DialAmberLight
-import com.self.phonetodo.ui.theme.JadeOk
+import com.self.phonetodo.ui.theme.studioColors
 
 @Composable
 fun RewardScreen(
@@ -92,14 +98,14 @@ fun RewardScreen(
     yesterdayKey: String,
     onTriggerManualRule: (RewardRule) -> Unit,
     onRedeemReward: (RewardItem) -> Unit,
-    onSaveRewardItem: (RewardItem) -> Unit,
-    onDeleteRewardItem: (String) -> Unit,
+    onOpenRewardEditor: (RewardItem?) -> Unit,
     onSettleYesterdayUsage: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenAddManualRule: () -> Unit,
     onOpenLedger: () -> Unit,
 ) {
     val view = LocalView.current
+    val studio = MaterialTheme.studioColors
     val balance = remember(rewardData) { rewardData.availableBalance() }
     val todayEarned = remember(rewardData, todayKey) { rewardData.todayEarned(todayKey) }
     val todaySpent = remember(rewardData, todayKey) { rewardData.todaySpent(todayKey) }
@@ -122,18 +128,15 @@ fun RewardScreen(
     val canSettleYesterday = yesterdayKey !in rewardData.settledUsageDays &&
         (usageOverview.yesterdayUnlocks > 0 || usageOverview.yesterdayScreenMillis > 0L)
 
-    var showRewardEditor by remember { mutableStateOf(false) }
-    var editingRewardItem by remember { mutableStateOf<RewardItem?>(null) }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 1. Balance & Phone-Discipline Guard Card
         item(key = "hero_card") {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
@@ -221,7 +224,7 @@ fun RewardScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.PhoneAndroid,
                                     contentDescription = null,
-                                    tint = if (usagePreview.projectedPoints > 0) JadeOk else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (usagePreview.projectedPoints > 0) studio.success else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
@@ -319,7 +322,7 @@ fun RewardScreen(
                                             )
                                             LinearProgressIndicator(
                                                 progress = { ratio },
-                                                color = if (holding) MaterialTheme.colorScheme.primary else DialAmberLight,
+                                                color = if (holding) studio.success else studio.warning,
                                                 trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -423,8 +426,7 @@ fun RewardScreen(
                 actionLabel = "新增奖励",
                 onAction = {
                     TodoHaptics.tap(view)
-                    editingRewardItem = null
-                    showRewardEditor = true
+                    onOpenRewardEditor(null)
                 },
             )
         }
@@ -455,8 +457,7 @@ fun RewardScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .clickable {
                             TodoHaptics.tap(view)
-                            editingRewardItem = item
-                            showRewardEditor = true
+                            onOpenRewardEditor(item)
                         },
                 ) {
                     Column(
@@ -549,23 +550,6 @@ fun RewardScreen(
                 }
             }
         }
-    }
-
-    if (showRewardEditor) {
-        RewardItemEditorSheet(
-            editing = editingRewardItem,
-            onDismiss = { showRewardEditor = false },
-            onSave = { saved ->
-                onSaveRewardItem(saved)
-                showRewardEditor = false
-            },
-            onDelete = editingRewardItem?.let { target ->
-                {
-                    onDeleteRewardItem(target.id)
-                    showRewardEditor = false
-                }
-            },
-        )
     }
 }
 
@@ -750,19 +734,20 @@ private fun EmptyHintCard(text: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RewardItemEditorSheet(
+fun RewardItemEditorSheet(
     editing: RewardItem?,
     onDismiss: () -> Unit,
-    onSave: (RewardItem) -> Unit,
+    onSave: (RewardItem, autoSaved: Boolean) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
-    var costText by remember(editing) { mutableStateOf((editing?.cost ?: 50).toString()) }
-    var note by remember(editing) { mutableStateOf(editing?.note.orEmpty()) }
-    var iconKey by remember(editing) { mutableStateOf(editing?.iconKey ?: "gift") }
+    val view = LocalView.current
+    var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
+    var costText by remember(editing?.id) { mutableStateOf((editing?.cost ?: 50).toString()) }
+    var note by remember(editing?.id) { mutableStateOf(editing?.note.orEmpty()) }
+    var iconKey by remember(editing?.id) { mutableStateOf(editing?.iconKey ?: "gift") }
+    var draftResolved by remember(editing?.id) { mutableStateOf(false) }
 
     val iconChoices = remember {
         listOf(
@@ -775,30 +760,83 @@ private fun RewardItemEditorSheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    fun buildItemOrNull(): RewardItem? {
+        val trimmedName = name.trim()
+        val parsedCost = costText.toIntOrNull() ?: 0
+        if (trimmedName.isEmpty() || parsedCost <= 0) return null
+        val base = editing ?: RewardItem(id = "", name = trimmedName, cost = parsedCost)
+        return base.copy(
+            name = trimmedName,
+            cost = parsedCost,
+            note = note.trim(),
+            iconKey = iconKey,
+        )
+    }
+
+    fun hasChanges(): Boolean {
+        val current = editing ?: return name.trim().isNotEmpty()
+        return name.trim() != current.name.trim() ||
+            (costText.toIntOrNull() ?: 0) != current.cost ||
+            note.trim() != current.note.trim() ||
+            iconKey != current.iconKey
+    }
+
+    fun flushPendingDraft() {
+        if (draftResolved) return
+        draftResolved = true
+        val item = buildItemOrNull()
+        if (item != null && (editing == null || hasChanges())) {
+            onSave(item, true)
+        }
+    }
+
+    fun autoSaveAndClose(controller: EditorSheetController) {
+        if (controller.isClosing) return
+        flushPendingDraft()
+        controller.closeWithAnimation(onDismiss)
+    }
+
+    val flushRegistry = LocalEditorDraftFlushRegistry.current
+    val flushKey = remember(editing?.id) { Any() }
+    val latestFlush by rememberUpdatedState(::flushPendingDraft)
+    DisposableEffect(flushRegistry, flushKey) {
+        flushRegistry?.register(flushKey) { latestFlush() }
+        onDispose { flushRegistry?.unregister(flushKey) }
+    }
+
+    EditorSheetContainer(
+        topInsetPadding = 96.dp,
+        initialHeightDp = 500.dp,
+        surfaceModifier = Modifier.imePadding(),
+        onAutoSaveAndClose = { controller -> autoSaveAndClose(controller) },
+        headerContent = { controller ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = if (editing == null) "新建奖励项" else "编辑奖励项",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
+                TextButton(
+                    onClick = {
+                        draftResolved = true
+                        controller.closeWithAnimation(onDismiss)
+                    },
+                ) {
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) {
+                    TextButton(
+                        onClick = {
+                            draftResolved = true
+                            TodoHaptics.tap(view)
+                            controller.closeWithAnimation(onDelete)
+                        },
+                    ) {
                         Icon(
                             Icons.Rounded.DeleteOutline,
                             contentDescription = null,
@@ -810,124 +848,137 @@ private fun RewardItemEditorSheet(
                     }
                 }
             }
-
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("奖励名称") },
-                placeholder = { Text("例如：心安理得看一集剧") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            OutlinedTextField(
-                value = costText,
-                onValueChange = { s -> costText = s.filter { it.isDigit() }.take(5) },
-                label = { Text("所需积分") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(20, 30, 50, 80, 120, 200).forEach { preset ->
-                    val selected = costText.toIntOrNull() == preset
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { costText = preset.toString() },
-                    ) {
-                        Text(
-                            text = "$preset",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                label = { Text("备注（可选）") },
-                placeholder = { Text("例如：不带愧疚感地享受") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        },
+        bodyContent = { controller ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 4.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                iconChoices.forEach { (key, label) ->
-                    val selected = iconKey == key
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { iconKey = key },
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("奖励名称") },
+                    placeholder = { Text("例如：心安理得看一集剧") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = costText,
+                    onValueChange = { s -> costText = s.filter { it.isDigit() }.take(5) },
+                    label = { Text("所需积分") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(20, 30, 50, 80, 120, 200).forEach { preset ->
+                        val selected = costText.toIntOrNull() == preset
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                width = 0.5.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    TodoHaptics.tick(view)
+                                    costText = preset.toString()
+                                },
                         ) {
-                            Icon(
-                                imageVector = rewardIconFor(key),
-                                contentDescription = label,
-                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
                             Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "$preset",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("备注（可选）") },
+                    placeholder = { Text("例如：不带愧疚感地享受") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("取消")
+                    iconChoices.forEach { (key, label) ->
+                        val selected = iconKey == key
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)) else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    TodoHaptics.tick(view)
+                                    iconKey = key
+                                },
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(
+                                    imageVector = rewardIconFor(key),
+                                    contentDescription = label,
+                                    tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
+
                 val parsedCost = costText.toIntOrNull() ?: 0
                 Button(
-                    enabled = name.isNotBlank() && parsedCost > 0,
+                    enabled = name.isNotBlank() && parsedCost > 0 && !controller.isClosing,
                     onClick = {
-                        val base = editing ?: RewardItem(id = "", name = name.trim(), cost = parsedCost)
-                        onSave(
-                            base.copy(
-                                name = name.trim(),
-                                cost = parsedCost,
-                                note = note.trim(),
-                                iconKey = iconKey,
-                            ),
-                        )
+                        val item = buildItemOrNull() ?: return@Button
+                        draftResolved = true
+                        TodoHaptics.confirm(view)
+                        onSave(item, false)
+                        controller.closeWithAnimation(onDismiss)
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
                 ) {
-                    Text("保存")
+                    Text(if (editing == null) "添加奖励" else "保存", fontWeight = FontWeight.SemiBold)
                 }
             }
-            Spacer(Modifier.height(10.dp))
-        }
-    }
+        },
+    )
 }
 
 internal fun rewardIconFor(key: String): ImageVector = when (key.trim().lowercase()) {

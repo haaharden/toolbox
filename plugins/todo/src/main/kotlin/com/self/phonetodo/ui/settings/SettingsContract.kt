@@ -45,11 +45,11 @@ data class SettingsActions(
 internal fun sleekSwitchColors(): SwitchColors {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     return SwitchDefaults.colors(
-        checkedThumbColor = Color.White,
+        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
         checkedTrackColor = MaterialTheme.colorScheme.primary,
         checkedBorderColor = Color.Transparent,
-        uncheckedThumbColor = Color.White,
-        uncheckedTrackColor = if (isDark) Color(0xFF39393D) else Color(0xFFE5E5EA),
+        uncheckedThumbColor = if (isDark) Color(0xFFD6D3CC) else Color.White,
+        uncheckedTrackColor = if (isDark) Color(0xFF34332F) else Color(0xFFE2DFD7),
         uncheckedBorderColor = Color.Transparent,
     )
 }
@@ -68,10 +68,10 @@ internal fun SettingsGroup(
             modifier = Modifier.padding(start = 4.dp),
         )
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = if (isDark) 0.dp else 1.5.dp,
+            shadowElevation = if (isDark) 0.dp else 0.5.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(

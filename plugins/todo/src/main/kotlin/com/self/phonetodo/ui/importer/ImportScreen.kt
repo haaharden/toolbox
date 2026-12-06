@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -46,7 +49,8 @@ import com.self.phonetodo.importer.ImportPreview
 import com.self.phonetodo.importer.TodoDataPort
 import com.self.phonetodo.model.Category
 import com.self.phonetodo.model.Todo
-import com.self.phonetodo.ui.theme.JadeOk
+import com.self.phonetodo.ui.components.isolateVerticalNestedScroll
+import com.self.phonetodo.ui.theme.studioColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,7 +61,9 @@ fun ImportScreen(
     onConfirmImport: (categories: List<Category>, todos: List<Todo>) -> Pair<Int, Int>,
 ) {
     val context = LocalContext.current
-    var pastedText by remember { mutableStateOf("") }
+    val studio = MaterialTheme.studioColors
+    val pasteState = remember { TextFieldState() }
+    val pasteScrollState = rememberScrollState()
     var preview by remember { mutableStateOf<ImportPreview?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var resultBanner by remember { mutableStateOf<String?>(null) }
@@ -116,12 +122,13 @@ fun ImportScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
@@ -152,7 +159,7 @@ fun ImportScreen(
             }
 
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
@@ -166,14 +173,19 @@ fun ImportScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     OutlinedTextField(
-                        value = pastedText,
-                        onValueChange = { pastedText = it },
+                        state = pasteState,
+                        scrollState = pasteScrollState,
                         placeholder = { Text("粘贴 JSON / CSV，或每行一条待办（支持 - [ ] 清单）") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 4,
-                        maxLines = 8,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .isolateVerticalNestedScroll { pasteScrollState.maxValue > 0 },
+                        lineLimits = TextFieldLineLimits.MultiLine(
+                            minHeightInLines = 4,
+                            maxHeightInLines = 8,
+                        ),
                         shape = RoundedCornerShape(12.dp),
                     )
+                    val pastedText = pasteState.text.toString()
                     OutlinedButton(
                         onClick = { parseRaw(pastedText) },
                         enabled = pastedText.isNotBlank(),
@@ -202,12 +214,12 @@ fun ImportScreen(
             resultBanner?.let { ok ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = JadeOk.copy(alpha = 0.14f),
+                    color = studio.success.copy(alpha = 0.14f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = ok,
-                        color = JadeOk,
+                        color = studio.success,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(14.dp),
                     )
@@ -216,7 +228,7 @@ fun ImportScreen(
 
             preview?.let { p ->
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),

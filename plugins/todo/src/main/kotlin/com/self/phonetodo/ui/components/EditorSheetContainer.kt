@@ -5,10 +5,13 @@ import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,11 +37,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -46,7 +50,42 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.self.phonetodo.ui.theme.studioColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+/**
+ * Registry allowing the host screen to synchronously flush valid unsaved drafts from any open
+ * editor sheet before an external navigation event (such as tapping a reminder notification)
+ * dismisses or replaces the sheet.
+ */
+class EditorDraftFlushRegistry {
+    private val flushers = LinkedHashMap<Any, () -> Unit>()
+
+    fun register(key: Any, flusher: () -> Unit) {
+        flushers[key] = flusher
+    }
+
+    fun unregister(key: Any) {
+        flushers.remove(key)
+    }
+
+    fun flushAll(excludeKey: Any? = null) {
+        flushMatching { key -> excludeKey == null || key != excludeKey }
+    }
+
+    fun flushMatching(predicate: (Any) -> Boolean) {
+        val snapshot = flushers.entries
+            .filter { (key, _) -> predicate(key) }
+            .map { it.key to it.value }
+        snapshot.forEach { (key, flusher) ->
+            flushers.remove(key)
+            flusher()
+        }
+    }
+}
+
+val LocalEditorDraftFlushRegistry = staticCompositionLocalOf<EditorDraftFlushRegistry?> { null }
 
 /**
  * Controller exposed by [EditorSheetContainer] so child editors can trigger keyboard dismissal
@@ -69,13 +108,15 @@ class EditorSheetController internal constructor(
 }
 
 /**
- * Single shared in-window bottom editor sheet container used across Todo & Plan editors.
+ * Single shared in-window bottom editor sheet container used across Todo, Plan, Thought, Journal & Reward editors.
  *
  * Key guarantees:
  * 1. Tapping the dimmed backdrop uses standard [Modifier.clickable] (never stale `pointerInput(Unit)`).
  * 2. [onAutoSaveAndClose] is invoked synchronously on tap-outside, swipe-down, or Back so edits
  *    can be persisted BEFORE the exit animation finishes.
- * 3. Taps on empty whitespace inside the sheet are absorbed and hide the keyboard cleanly.
+ * 3. Smooth synchronous drag offset with zero coroutine-snap race and zero dismiss overshoot.
+ * 4. Taps on empty whitespace inside the sheet hide the keyboard via `detectTapGestures` without
+ *    polluting accessibility semantics on the whole sheet container.
  */
 @Composable
 fun EditorSheetContainer(
@@ -94,6 +135,7 @@ fun EditorSheetContainer(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val rootView = LocalView.current
+    val studio = MaterialTheme.studioColors
 
     fun hideKeyboard() {
         focusManager.clearFocus(force = true)
@@ -103,7 +145,8 @@ fun EditorSheetContainer(
     }
 
     val enterProgress = remember { Animatable(0f) }
-    val dragOffsetPx = remember { Animatable(0f) }
+    var currentDragPx by remember { mutableFloatStateOf(0f) }
+    var bounceJob by remember { mutableStateOf<Job?>(null) }
     var sheetHeightPx by remember { mutableFloatStateOf(with(density) { initialHeightDp.toPx() }) }
     var isClosing by remember { mutableStateOf(false) }
 
@@ -117,11 +160,18 @@ fun EditorSheetContainer(
     fun closeWithAnimation(afterClose: () -> Unit) {
         if (isClosing) return
         isClosing = true
+        bounceJob?.cancel()
         hideKeyboard()
+        val h = sheetHeightPx.coerceAtLeast(1f)
+        val startOffset = ((1f - enterProgress.value) * h + currentDragPx).coerceIn(0f, h)
+        val remainingFrac = (1f - startOffset / h).coerceIn(0f, 1f)
+        val durationMs = (165f * remainingFrac).toInt().coerceIn(70, 165)
         scope.launch {
+            enterProgress.snapTo(remainingFrac)
+            currentDragPx = 0f
             enterProgress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 165, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
             )
             afterClose()
         }
@@ -146,21 +196,21 @@ fun EditorSheetContainer(
     val dismissThresholdPx = with(density) { 105.dp.toPx() }
     val handleDragState = rememberDraggableState { delta ->
         if (!isClosing) {
-            scope.launch {
-                dragOffsetPx.snapTo((dragOffsetPx.value + delta).coerceAtLeast(0f))
-            }
+            bounceJob?.cancel()
+            currentDragPx = (currentDragPx + delta).coerceAtLeast(0f)
         }
     }
 
-    val scrimAlpha = (0.44f * enterProgress.value * (1f - (dragOffsetPx.value / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)))
-        .coerceIn(0f, 0.44f)
+    val maxScrim = if (studio.isDark) 0.56f else 0.36f
+    val dragFade = (1f - (currentDragPx / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f))
+    val scrimAlpha = (maxScrim * enterProgress.value * dragFade).coerceIn(0f, maxScrim)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Full-screen dimmed backdrop — standard clickable guarantees fresh onClick on every recomposition
+        // Full-screen warm dimmed backdrop — standard clickable guarantees fresh onClick on every recomposition
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
+                .background(studio.scrimBase.copy(alpha = scrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -170,10 +220,11 @@ fun EditorSheetContainer(
         )
 
         Surface(
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            shadowElevation = 16.dp,
+            border = BorderStroke(0.5.dp, studio.hairlineStrong),
+            tonalElevation = 0.dp,
+            shadowElevation = if (studio.isDark) 0.dp else 12.dp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .statusBarsPadding()
@@ -188,14 +239,12 @@ fun EditorSheetContainer(
                     }
                 }
                 .graphicsLayer {
-                    translationY = (1f - enterProgress.value) * sheetHeightPx + dragOffsetPx.value + extraTranslationYPx
+                    translationY = (1f - enterProgress.value) * sheetHeightPx + currentDragPx + extraTranslationYPx
                 }
-                // Absorb unhandled taps on empty sheet whitespace & dismiss keyboard cleanly
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { hideKeyboard() },
-                ),
+                // Absorb unhandled taps on empty sheet whitespace & dismiss keyboard cleanly without a11y clickable role
+                .pointerInput(Unit) {
+                    detectTapGestures { hideKeyboard() }
+                },
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Drag handle + swipe-down-to-auto-save header zone
@@ -205,16 +254,24 @@ fun EditorSheetContainer(
                         .draggable(
                             state = handleDragState,
                             orientation = Orientation.Vertical,
-                            onDragStarted = { hideKeyboard() },
+                            onDragStarted = {
+                                bounceJob?.cancel()
+                                hideKeyboard()
+                            },
                             onDragStopped = { velocity ->
-                                if (dragOffsetPx.value > dismissThresholdPx || velocity > 900f) {
+                                if (currentDragPx > dismissThresholdPx || velocity > 900f) {
                                     latestAutoSave(controller)
-                                } else {
-                                    scope.launch {
-                                        dragOffsetPx.animateTo(
+                                } else if (currentDragPx > 0f) {
+                                    val start = currentDragPx
+                                    bounceJob?.cancel()
+                                    bounceJob = scope.launch {
+                                        animate(
+                                            initialValue = start,
                                             targetValue = 0f,
                                             animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-                                        )
+                                        ) { value, _ ->
+                                            currentDragPx = value
+                                        }
                                     }
                                 }
                             },
@@ -231,7 +288,7 @@ fun EditorSheetContainer(
                                 .width(36.dp)
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)),
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)),
                         )
                     }
                     headerContent(controller)

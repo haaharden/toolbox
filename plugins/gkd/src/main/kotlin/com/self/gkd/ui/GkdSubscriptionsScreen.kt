@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.self.gkd.data.GkdRepository
 import com.self.gkd.launchMutation
+import com.self.toolbox.coreui.toolboxSwitchColors
 import com.self.gkd.model.GkdGroupPolicy
 import com.self.gkd.model.GkdRawApp
 import com.self.gkd.model.GkdRawGroup
@@ -238,7 +239,12 @@ private fun SubscriptionCard(
                         color = colors.onSurfaceVariant,
                     )
                 }
-                Switch(meta.enabled, onEnabledChange, modifier = Modifier.semantics { contentDescription = meta.name })
+                Switch(
+                    checked = meta.enabled,
+                    onCheckedChange = onEnabledChange,
+                    colors = toolboxSwitchColors(),
+                    modifier = Modifier.semantics { contentDescription = meta.name },
+                )
             }
             Text(
                 text = "${meta.appCount} 个应用 · ${meta.groupCount} 组 · ${meta.ruleCount} 条规则",
@@ -623,6 +629,11 @@ private fun GroupToggle(group: GkdRawGroup, enabled: Boolean, onCheckedChange: (
                 )
             }
         }
-        Switch(enabled, onCheckedChange, modifier = Modifier.semantics { contentDescription = group.name })
+        Switch(
+            checked = enabled,
+            onCheckedChange = onCheckedChange,
+            colors = toolboxSwitchColors(),
+            modifier = Modifier.semantics { contentDescription = group.name },
+        )
     }
 }

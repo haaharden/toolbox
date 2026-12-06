@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,6 +80,7 @@ fun TodoScreen(
     hasOverlayPermission: Boolean,
     isMonitorRunning: Boolean,
     isTopScreen: Boolean,
+    initialPage: Int = 0,
     selectedCategoryFilter: String?,
     onSelectCategoryFilter: (String?) -> Unit,
     onTodoContextChanged: (isAllView: Boolean, viewedDay: String, isToday: Boolean) -> Unit,
@@ -107,13 +109,16 @@ fun TodoScreen(
     var showNewCatDialog by remember { mutableStateOf(false) }
     var newCatName by remember { mutableStateOf("") }
 
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val pagerState = rememberPagerState(
+        initialPage = initialPage.coerceIn(0, 1),
+        pageCount = { 2 },
+    )
     val scope = rememberCoroutineScope()
-    var lastHapticPage by remember { mutableStateOf(0) }
+    var lastHapticPage by remember { mutableIntStateOf(pagerState.currentPage) }
 
-    LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage != lastHapticPage) {
-            lastHapticPage = pagerState.currentPage
+    LaunchedEffect(pagerState.settledPage) {
+        if (pagerState.settledPage != lastHapticPage) {
+            lastHapticPage = pagerState.settledPage
             TodoHaptics.tick(view)
         }
     }
@@ -153,9 +158,7 @@ fun TodoScreen(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp),
+        modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // 1. Compact Watch-Dial Telemetry Strip (taps through to Usage Rhythm Stats)
@@ -164,6 +167,7 @@ fun TodoScreen(
             settings = settings,
             pendingCount = allTopPendingCount,
             onClick = onOpenStats,
+            modifier = Modifier.padding(horizontal = 18.dp),
         )
 
         // 2. Quiet actionable permission nudge only when enabled & needed
@@ -174,7 +178,9 @@ fun TodoScreen(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.11f),
                 border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
             ) {
                 Row(
                     modifier = Modifier
@@ -203,15 +209,23 @@ fun TodoScreen(
             }
         }
 
-        // 3. Clean 2-tab Segmented Bar (今日 | 所有)
+        // 3. Clean 2-tab Sliding Segmented Bar (今日 | 所有)
+        val pagerProgress = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
         TodoSegmentedBar(
-            selectedPage = pagerState.currentPage,
+            progress = pagerProgress,
             todayCount = todayPendingCount,
             allCount = allTopPendingCount,
-            onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+            onSelectPage = { idx ->
+                if (idx != pagerState.currentPage) {
+                    lastHapticPage = idx
+                    TodoHaptics.tick(view)
+                }
+                scope.launch { pagerState.animateScrollToPage(idx) }
+            },
+            modifier = Modifier.padding(horizontal = 18.dp),
         )
 
-        // 4. Swipeable 2-Page Pager (今日 / 所有)
+        // 4. Full-width Swipeable 2-Page Pager (今日 / 所有)
         val bgColor = MaterialTheme.colorScheme.background
         Box(
             modifier = Modifier
@@ -220,8 +234,9 @@ fun TodoScreen(
         ) {
             HorizontalPager(
                 state = pagerState,
+                beyondViewportPageCount = 1,
                 modifier = Modifier.fillMaxSize(),
-                pageSpacing = 14.dp,
+                pageSpacing = 0.dp,
                 verticalAlignment = Alignment.Top,
             ) { page ->
                 when (page) {
@@ -285,7 +300,7 @@ fun TodoScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(22.dp)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, bgColor))),
+                    .background(Brush.verticalGradient(listOf(bgColor.copy(alpha = 0f), bgColor))),
             )
         }
     }
@@ -293,6 +308,9 @@ fun TodoScreen(
     if (showNewCatDialog) {
         AlertDialog(
             onDismissRequest = { showNewCatDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(18.dp),
             title = { Text("新建分类") },
             text = {
                 OutlinedTextField(
@@ -364,7 +382,7 @@ private fun TodayTodosPage(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 2.dp, bottom = 116.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 116.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "day_nav") {
@@ -567,6 +585,7 @@ private fun AllTodosPage(
         item(key = "all_filters") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 LazyRow(
+                    contentPadding = PaddingValues(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -580,6 +599,7 @@ private fun AllTodosPage(
                 }
 
                 LazyRow(
+                    contentPadding = PaddingValues(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -610,49 +630,53 @@ private fun AllTodosPage(
         }
 
         item(key = "all_sheet") {
-            TodoPaperSheet(
-                todos = pendingRows.topLevel,
-                categoryNameMap = categoryNameMap,
-                nowMillis = nowMillis,
-                showCategoryName = selectedCategoryFilter == null,
-                emptyTitle = when (allFilter) {
-                    AllTodoFilter.UNSCHEDULED -> "暂无未排期待办"
-                    AllTodoFilter.SCHEDULED -> "暂无已排期待办"
-                    AllTodoFilter.ALL -> "暂无待办"
-                },
-                emptySubtitle = "",
-                emptyActionLabel = null,
-                onEmptyAction = {},
-                onToggleTodo = onToggleTodo,
-                onEditTodo = onEditTodo,
-                showPlanBadge = true,
-                todayKey = todayKey,
-                childrenByParent = pendingRows.childrenByParent,
-                parentById = pendingRows.parentById,
-                planById = planById,
-                expandedParentIds = expandedParentIds,
-                onToggleExpandParent = onToggleExpandParent,
-                onAddSubtask = onAddSubtask,
-                onQuickReschedule = onQuickReschedule,
-                onOpenPlan = onOpenPlan,
-            )
+            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                TodoPaperSheet(
+                    todos = pendingRows.topLevel,
+                    categoryNameMap = categoryNameMap,
+                    nowMillis = nowMillis,
+                    showCategoryName = selectedCategoryFilter == null,
+                    emptyTitle = when (allFilter) {
+                        AllTodoFilter.UNSCHEDULED -> "暂无未排期待办"
+                        AllTodoFilter.SCHEDULED -> "暂无已排期待办"
+                        AllTodoFilter.ALL -> "暂无待办"
+                    },
+                    emptySubtitle = "",
+                    emptyActionLabel = null,
+                    onEmptyAction = {},
+                    onToggleTodo = onToggleTodo,
+                    onEditTodo = onEditTodo,
+                    showPlanBadge = true,
+                    todayKey = todayKey,
+                    childrenByParent = pendingRows.childrenByParent,
+                    parentById = pendingRows.parentById,
+                    planById = planById,
+                    expandedParentIds = expandedParentIds,
+                    onToggleExpandParent = onToggleExpandParent,
+                    onAddSubtask = onAddSubtask,
+                    onQuickReschedule = onQuickReschedule,
+                    onOpenPlan = onOpenPlan,
+                )
+            }
         }
 
         if (done.isNotEmpty()) {
             item(key = "all_done") {
-                CollapsibleDoneBlock(
-                    label = "已完成  ${done.size}",
-                    expanded = showDone,
-                    todos = done.take(60),
-                    categoryNameMap = categoryNameMap,
-                    planById = planById,
-                    nowMillis = nowMillis,
-                    todayKey = todayKey,
-                    onToggleExpand = onToggleShowDone,
-                    onToggleTodo = onToggleTodo,
-                    onEditTodo = onEditTodo,
-                    onOpenPlan = onOpenPlan,
-                )
+                Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                    CollapsibleDoneBlock(
+                        label = "已完成  ${done.size}",
+                        expanded = showDone,
+                        todos = done.take(60),
+                        categoryNameMap = categoryNameMap,
+                        planById = planById,
+                        nowMillis = nowMillis,
+                        todayKey = todayKey,
+                        onToggleExpand = onToggleShowDone,
+                        onToggleTodo = onToggleTodo,
+                        onEditTodo = onEditTodo,
+                        onOpenPlan = onOpenPlan,
+                    )
+                }
             }
         }
     }

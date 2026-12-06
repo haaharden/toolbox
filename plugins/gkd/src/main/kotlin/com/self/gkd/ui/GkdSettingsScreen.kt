@@ -52,6 +52,7 @@ import com.self.gkd.model.GkdTriggerLog
 import com.self.gkd.runGkdOperation
 import com.self.toolbox.coreui.ToolboxHeaderIconButton
 import com.self.toolbox.coreui.ToolboxSettingsGroup
+import com.self.toolbox.coreui.toolboxSwitchColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,7 +130,12 @@ private fun GkdSettingToggle(label: String, checked: Boolean, onCheckedChange: (
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked, onCheckedChange, modifier = Modifier.semantics { contentDescription = label })
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = toolboxSwitchColors(),
+            modifier = Modifier.semantics { contentDescription = label },
+        )
     }
 }
 

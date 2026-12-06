@@ -60,6 +60,9 @@ fun QuickPlanDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(18.dp),
         title = {
             Column {
                 Text("安排执行日期", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

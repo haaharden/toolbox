@@ -69,7 +69,6 @@ fun ThoughtScreen(
     val view = LocalView.current
     val sorted = remember(thoughts) { ThoughtEngine.sortThoughts(thoughts) }
     var toggledIds by remember(expandByDefault) { mutableStateOf(setOf<String>()) }
-    val bgColor = MaterialTheme.colorScheme.background
 
     fun isExpanded(id: String): Boolean = (id in toggledIds) xor expandByDefault
 
@@ -78,20 +77,17 @@ fun ThoughtScreen(
         toggledIds = if (id in toggledIds) toggledIds - id else toggledIds + id
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         if (sorted.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(horizontal = 18.dp)
                     .padding(bottom = 96.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
@@ -153,7 +149,7 @@ fun ThoughtScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 116.dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 116.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(items = sorted, key = { it.id }) { thought ->
@@ -174,14 +170,6 @@ fun ThoughtScreen(
                 }
             }
         }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(22.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, bgColor))),
-        )
     }
 }
 
@@ -205,7 +193,7 @@ private fun ThoughtCard(
     )
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = if (thought.pinned) 0.8.dp else 0.5.dp,

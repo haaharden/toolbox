@@ -79,7 +79,7 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
     override val shortLabel: String = "Zai"
     override val subtitle: String = "个人 AI 对话与手机自动化操控"
     override val icon = Icons.Rounded.AutoAwesome
-    override val accentColor: Color = Color(0xFF34C7A8)
+    override val accentColor: Color = Color(0xFFC4613C)
     override val versionName: String = BuildConfig.PLUGIN_VERSION
     override val order: Int = 10
 
@@ -301,7 +301,7 @@ private fun ZaiPluginRoot(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(MaterialTheme.colorScheme.background),
     ) {
         Box(
             modifier = Modifier
@@ -323,7 +323,7 @@ private fun ZaiPluginRoot(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = scrimAlpha)),
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha)),
                 )
             }
         }

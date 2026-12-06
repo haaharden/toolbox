@@ -28,10 +28,14 @@ import com.self.phonetodo.reminder.NotificationHelper
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.sync.GithubSyncManager
 import com.self.phonetodo.domain.SyncMerger
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import com.self.phonetodo.ui.components.CIRCULAR_LOOP_REPEATS
+import com.self.phonetodo.ui.components.EditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.circularInitialIndex
 import com.self.phonetodo.ui.components.nearestCircularTargetIndex
 import com.self.phonetodo.ui.components.virtualToLogicalIndex
+import com.self.phonetodo.ui.todo.isPointInsideAnyRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1210,5 +1214,66 @@ class PhoneTodoUnitTests {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun editorDraftFlushRegistry_flushesActiveEditorsHonorsExcludeAndReentrancy() {
+        val registry = EditorDraftFlushRegistry()
+        val flushed = mutableListOf<String>()
+
+        registry.register("reward_rule") {
+            flushed += "reward_rule"
+            registry.unregister("reward_rule")
+        }
+        registry.register("reward_item") {
+            flushed += "reward_item"
+        }
+        registry.register("todo_42") {
+            flushed += "todo_42"
+        }
+
+        // Excluding the already-open target todo flushes other editors without disturbing it
+        registry.flushAll(excludeKey = "todo_42")
+        assertEquals(listOf("reward_rule", "reward_item"), flushed)
+
+        // Already-flushed entries are consumed once; excluded mounted editor remains registered
+        flushed.clear()
+        registry.flushAll()
+        assertEquals(listOf("todo_42"), flushed)
+
+        // Subsequent flushAll is a no-op once every registered editor has been flushed
+        flushed.clear()
+        registry.flushAll()
+        assertTrue(flushed.isEmpty())
+    }
+
+    @Test
+    fun editorDraftFlushRegistry_flushMatchingPreservesUnmatchedMountedEditors() {
+        val registry = EditorDraftFlushRegistry()
+        val flushed = mutableListOf<String>()
+
+        registry.register("overlay_rule") { flushed += "overlay_rule" }
+        registry.register("root_todo") { flushed += "root_todo" }
+
+        registry.flushMatching { it == "overlay_rule" }
+        assertEquals(listOf("overlay_rule"), flushed)
+
+        // Mounted root_todo was NOT flushed and still flushes cleanly later
+        flushed.clear()
+        registry.flushAll()
+        assertEquals(listOf("root_todo"), flushed)
+    }
+
+    @Test
+    fun todoEditor_exemptInputHitTestRespectsActiveMainAndSubtaskBounds() {
+        val mainRect = Rect(left = 20f, top = 40f, right = 300f, bottom = 140f)
+        val subtaskRect = Rect(left = 20f, top = 260f, right = 300f, bottom = 320f)
+
+        assertTrue(isPointInsideAnyRect(Offset(100f, 80f), mainRect, subtaskRect))
+        assertTrue(isPointInsideAnyRect(Offset(120f, 290f), mainRect, subtaskRect))
+        // When subtask field is inactive (null), touches in its former area are NOT exempt
+        assertFalse(isPointInsideAnyRect(Offset(120f, 290f), mainRect, null))
+        assertFalse(isPointInsideAnyRect(Offset(120f, 200f), mainRect, subtaskRect))
+        assertFalse(isPointInsideAnyRect(Offset(10f, 10f), null, Rect.Zero))
     }
 }

@@ -14,6 +14,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -37,9 +39,9 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -57,7 +59,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.self.toolbox.coreui.ToolboxHeaderIconButton
+import com.self.toolbox.coreui.ToolboxSegmentedBar
 import com.self.toolbox.coreui.ToolboxSettingsGroup
+import com.self.toolbox.coreui.ToolboxTheme
+import com.self.toolbox.coreui.toolboxSwitchColors
 import com.self.toolbox.pluginapi.ToolboxPlugin
 import com.self.toolbox.pluginapi.ToolboxStartDestination
 import com.self.toolbox.pluginapi.ToolboxThemeMode
@@ -73,9 +79,11 @@ fun ToolboxHubScreen(
     onOpenUpdateCenter: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val ext = ToolboxTheme.colors
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
+        color = colors.background,
     ) {
         Column(
             modifier = Modifier
@@ -91,26 +99,35 @@ fun ToolboxHubScreen(
                     text = "Toolbox",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = "当前没有启用的插件",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = onOpenSettings,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                        ),
                     ) {
                         Text("插件管理")
                     }
                     OutlinedButton(
                         onClick = onOpenUpdateCenter,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ext.borderStrong),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = colors.onSurface,
+                        ),
                     ) {
-                        Text("安装插件")
+                        Text("检查更新")
                     }
                 }
             } else {
@@ -121,41 +138,40 @@ fun ToolboxHubScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = "Toolbox",
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.SemiBold,
+                            color = colors.onBackground,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = onOpenUpdateCenter) {
-                            Box {
-                                Icon(Icons.Rounded.SystemUpdateAlt, contentDescription = "更新中心")
-                                if (hasAnyUpdate) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary),
-                                    )
-                                }
-                            }
-                        }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Rounded.Tune, contentDescription = "全局设置")
-                        }
+                        ToolboxHeaderIconButton(
+                            icon = Icons.Rounded.SystemUpdateAlt,
+                            contentDescription = "更新中心",
+                            showDot = hasAnyUpdate,
+                            onClick = onOpenUpdateCenter,
+                        )
+                        ToolboxHeaderIconButton(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = "全局设置",
+                            onClick = onOpenSettings,
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                     enabledPlugins.forEach { plugin ->
                         val summary = plugin.rememberSummary()
+                        val cardShape = RoundedCornerShape(14.dp)
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = cardShape,
+                            color = colors.surface,
+                            border = BorderStroke(0.5.dp, ext.border),
+                            shadowElevation = 0.dp,
+                            tonalElevation = 0.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(cardShape)
                                 .clickable { onOpenPlugin(plugin.id) },
                         ) {
                             Row(
@@ -167,7 +183,7 @@ fun ToolboxHubScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(plugin.accentColor.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -175,7 +191,7 @@ fun ToolboxHubScreen(
                                         imageVector = plugin.icon,
                                         contentDescription = null,
                                         tint = plugin.accentColor,
-                                        modifier = Modifier.size(21.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                                 Spacer(Modifier.width(12.dp))
@@ -184,12 +200,13 @@ fun ToolboxHubScreen(
                                         text = plugin.displayName,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
                                     )
                                     if (summary.statusText.isNotBlank()) {
                                         Text(
                                             text = summary.statusText,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = colors.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -198,7 +215,7 @@ fun ToolboxHubScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = colors.onSurfaceVariant,
                                 )
                             }
                         }
@@ -225,6 +242,7 @@ fun PluginVerticalRail(
     onOpenUpdateCenter: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val ext = ToolboxTheme.colors
     BackHandler(enabled = visible, onBack = onDismiss)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -238,7 +256,7 @@ fun PluginVerticalRail(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.28f))
+                    .background(ext.overlay)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -257,10 +275,11 @@ fun PluginVerticalRail(
                 .fillMaxHeight(),
         ) {
             Surface(
-                shape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                shadowElevation = 10.dp,
+                shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp),
+                color = ext.rail,
+                border = BorderStroke(0.5.dp, ext.border),
+                shadowElevation = 4.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .width(78.dp)
                     .fillMaxHeight(),
@@ -280,7 +299,7 @@ fun PluginVerticalRail(
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         enabledPlugins.forEach { plugin ->
                             val isActive = plugin.id == activePluginId
@@ -302,7 +321,7 @@ fun PluginVerticalRail(
 
                     HorizontalDivider(
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
+                        color = ext.border,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
 
@@ -340,6 +359,8 @@ private fun RailPluginItem(
     hasAlertDot: Boolean,
     onClick: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val ext = ToolboxTheme.colors
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -352,9 +373,9 @@ private fun RailPluginItem(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .width(3.dp)
-                    .height(26.dp)
+                    .height(16.dp)
                     .clip(RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp))
-                    .background(plugin.accentColor),
+                    .background(ext.warm),
             )
         }
 
@@ -365,24 +386,18 @@ private fun RailPluginItem(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isActive) {
-                        plugin.accentColor.copy(alpha = 0.16f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                    },
-                    border = if (isActive) {
-                        BorderStroke(1.dp, plugin.accentColor.copy(alpha = 0.45f))
-                    } else {
-                        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isActive) ext.segmentActive else Color.Transparent,
+                    border = if (isActive) BorderStroke(0.5.dp, ext.controlBorder) else null,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
                     modifier = Modifier.size(44.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = plugin.icon,
                             contentDescription = plugin.displayName,
-                            tint = if (isActive) plugin.accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isActive) colors.onSurface else colors.onSurfaceVariant,
                             modifier = Modifier.size(21.dp),
                         )
                     }
@@ -394,13 +409,13 @@ private fun RailPluginItem(
                             .align(Alignment.TopEnd)
                             .offset(x = 4.dp, y = (-4).dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                            .background(colors.primary)
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = if (badgeCount > 99) "99+" else badgeCount.toString(),
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = colors.onPrimary,
                             fontSize = 9.sp,
                             lineHeight = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -411,9 +426,9 @@ private fun RailPluginItem(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .offset(x = 1.dp, y = (-1).dp)
-                            .size(8.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
+                            .background(ext.warm),
                     )
                 }
             }
@@ -422,7 +437,7 @@ private fun RailPluginItem(
                 text = plugin.shortLabel,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (isActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isActive) colors.onSurface else colors.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -438,6 +453,8 @@ private fun RailUtilityItem(
     showDot: Boolean,
     onClick: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val ext = ToolboxTheme.colors
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -446,34 +463,37 @@ private fun RailUtilityItem(
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-            contentAlignment = Alignment.Center,
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = ext.surfaceSubtle,
+            border = BorderStroke(0.5.dp, ext.border),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.size(40.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(19.dp),
-            )
-            if (showDot) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = (-6).dp, y = 6.dp)
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp),
                 )
+                if (showDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = (-6).dp, y = 6.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(ext.warm),
+                    )
+                }
             }
         }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.onSurfaceVariant,
             maxLines = 1,
         )
     }
@@ -486,6 +506,7 @@ private fun RailUtilityItem(
  * - Unified Appearance (single source of truth for all plugins)
  * - Shortcut link to Update Center
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ToolboxSettingsScreen(
     settings: ToolboxSettings,
@@ -496,6 +517,8 @@ fun ToolboxSettingsScreen(
     onOpenUpdateCenter: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val ext = ToolboxTheme.colors
     BackHandler(onBack = onBack)
 
     val enabledPlugins = remember(allPlugins, settings.disabledPluginIds) {
@@ -504,7 +527,7 @@ fun ToolboxSettingsScreen(
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
+        color = colors.background,
     ) {
         Column(
             modifier = Modifier
@@ -515,23 +538,24 @@ fun ToolboxSettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                    )
-                }
+                ToolboxHeaderIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "返回",
+                    onClick = onBack,
+                )
                 Text(
                     text = "全局设置",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground,
                 )
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(thickness = 0.5.dp, color = ext.border)
 
             Column(
                 modifier = Modifier
@@ -546,7 +570,7 @@ fun ToolboxSettingsScreen(
                         if (idx > 0) {
                             HorizontalDivider(
                                 thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant,
+                                color = ext.border,
                                 modifier = Modifier.padding(horizontal = 14.dp),
                             )
                         }
@@ -563,14 +587,14 @@ fun ToolboxSettingsScreen(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
                                         if (enabled) plugin.accentColor.copy(alpha = 0.14f)
-                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                        else ext.surfaceSubtle,
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = plugin.icon,
                                     contentDescription = null,
-                                    tint = if (enabled) plugin.accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (enabled) plugin.accentColor else colors.onSurfaceVariant,
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
@@ -584,19 +608,20 @@ fun ToolboxSettingsScreen(
                                         text = plugin.displayName,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
                                     )
                                     if (plugin.versionName.isNotBlank()) {
                                         Text(
                                             text = "v${plugin.versionName}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = colors.onSurfaceVariant,
                                         )
                                     }
                                 }
                                 Text(
                                     text = plugin.subtitle,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = colors.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -604,6 +629,7 @@ fun ToolboxSettingsScreen(
                             Switch(
                                 checked = enabled,
                                 onCheckedChange = { onTogglePlugin(plugin.id, it) },
+                                colors = toolboxSwitchColors(),
                             )
                         }
                     }
@@ -619,7 +645,7 @@ fun ToolboxSettingsScreen(
                         if (idx > 0) {
                             HorizontalDivider(
                                 thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant,
+                                color = ext.border,
                                 modifier = Modifier.padding(horizontal = 14.dp),
                             )
                         }
@@ -636,13 +662,14 @@ fun ToolboxSettingsScreen(
                                 text = label,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                color = colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = colors.primary,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -652,32 +679,27 @@ fun ToolboxSettingsScreen(
                     if (settings.startDestination == ToolboxStartDestination.FIXED_PLUGIN && enabledPlugins.isNotEmpty()) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant,
+                            color = ext.border,
                             modifier = Modifier.padding(horizontal = 14.dp),
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             enabledPlugins.forEach { plugin ->
                                 val isFixed = settings.fixedStartPluginId == plugin.id
+                                val pillShape = RoundedCornerShape(999.dp)
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isFixed) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    },
-                                    border = if (isFixed) {
-                                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                                    } else {
-                                        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-                                    },
+                                    shape = pillShape,
+                                    color = if (isFixed) colors.primary else ext.surfaceSubtle,
+                                    border = if (isFixed) null else BorderStroke(0.5.dp, ext.border),
+                                    shadowElevation = 0.dp,
+                                    tonalElevation = 0.dp,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(pillShape)
                                         .clickable {
                                             onUpdateSettings { it.copy(fixedStartPluginId = plugin.id) }
                                         },
@@ -685,12 +707,9 @@ fun ToolboxSettingsScreen(
                                     Text(
                                         text = plugin.shortLabel,
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (isFixed) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        fontWeight = if (isFixed) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isFixed) colors.onPrimary else colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                     )
                                 }
                             }
@@ -700,55 +719,25 @@ fun ToolboxSettingsScreen(
 
                 // ── 3. Unified Appearance ────────────────────────────────
                 ToolboxSettingsGroup(title = "统一外观") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val modes = listOf(
+                    val modes = remember {
+                        listOf(
                             ToolboxThemeMode.SYSTEM to "系统",
                             ToolboxThemeMode.LIGHT to "浅色",
                             ToolboxThemeMode.DARK to "深色",
                             ToolboxThemeMode.AMOLED to "纯黑",
                         )
-                        modes.forEach { (mode, label) ->
-                            val selected = settings.themeMode == mode
-                            Surface(
-                                shape = RoundedCornerShape(11.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                },
-                                border = if (selected) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                                } else {
-                                    BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .clickable { onUpdateSettings { it.copy(themeMode = mode) } },
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    )
-                                }
-                            }
-                        }
                     }
+                    val selectedIndex = modes.indexOfFirst { it.first == settings.themeMode }.coerceAtLeast(0)
+                    ToolboxSegmentedBar(
+                        items = modes.map { it.second },
+                        selectedIndex = selectedIndex,
+                        onSelect = { idx ->
+                            onUpdateSettings { it.copy(themeMode = modes[idx].first) }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                    )
                 }
 
                 // ── 4. Quick link to Update Center ───────────────────────
@@ -765,11 +754,12 @@ fun ToolboxSettingsScreen(
                                 text = "更新中心",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
+                                color = colors.onSurface,
                             )
                             Text(
                                 text = "Toolbox v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.onSurfaceVariant,
                             )
                         }
                         if (hasAnyUpdate) {
@@ -777,14 +767,14 @@ fun ToolboxSettingsScreen(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
+                                    .background(ext.warm),
                             )
                             Spacer(Modifier.width(8.dp))
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = colors.onSurfaceVariant,
                         )
                     }
                 }
