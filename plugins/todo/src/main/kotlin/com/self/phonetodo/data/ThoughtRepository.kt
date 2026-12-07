@@ -1,6 +1,8 @@
 package com.self.phonetodo.data
 
 import android.content.Context
+import com.self.phonetodo.domain.effectiveTs
+import com.self.phonetodo.domain.monotonicTs
 import com.self.phonetodo.domain.ThoughtEngine
 import com.self.phonetodo.model.THOUGHT_DATA_VERSION
 import com.self.phonetodo.model.Thought
@@ -67,7 +69,9 @@ class ThoughtRepository internal constructor(private val dataDir: File) {
         transform: (ThoughtData) -> ThoughtData,
     ): ThoughtData {
         val next = synchronized(lock) {
-            val updated = transform(_data.value).copy(version = THOUGHT_DATA_VERSION)
+            val current = _data.value
+            val updated = transform(current).copy(version = THOUGHT_DATA_VERSION)
+            if (updated == current) return current
             writeAtomically(updated)
             _data.value = updated
             updated
@@ -108,21 +112,27 @@ class ThoughtRepository internal constructor(private val dataDir: File) {
     ): Thought? {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return null
+        return updateThought(thoughtId, nowMs) {
+            it.copy(title = cleanTitle, content = content.trimEnd(), pinned = pinned)
+        }
+    }
+
+    internal fun updateThought(
+        thoughtId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        edit: (Thought) -> Thought,
+    ): Thought? {
         var updatedItem: Thought? = null
         mutate { cur ->
             val nextList = cur.thoughts.map { existing ->
-                if (existing.id == thoughtId && existing.deletedAt == null) {
-                    existing.copy(
-                        title = cleanTitle,
-                        content = content.trimEnd(),
-                        pinned = pinned,
-                        updatedAt = nowMs,
-                    ).also { updatedItem = it }
-                } else {
-                    existing
-                }
+                if (existing.id != thoughtId || existing.deletedAt != null) return@map existing
+                val draft = edit(existing)
+                if (draft.title.isBlank() && draft.title != existing.title) return@map existing
+                val updated = if (draft == existing) existing
+                else draft.copy(updatedAt = monotonicTs(nowMs, existing.effectiveTs()))
+                updated.also { updatedItem = it }
             }
-            if (updatedItem == null) cur else cur.copy(thoughts = nextList)
+            cur.copy(thoughts = nextList)
         }
         return updatedItem
     }
@@ -134,7 +144,7 @@ class ThoughtRepository internal constructor(private val dataDir: File) {
                 if (existing.id == thoughtId && existing.deletedAt == null) {
                     existing.copy(
                         pinned = !existing.pinned,
-                        updatedAt = nowMs,
+                        updatedAt = monotonicTs(nowMs, existing.effectiveTs()),
                     ).also { updatedItem = it }
                 } else {
                     existing
@@ -150,10 +160,11 @@ class ThoughtRepository internal constructor(private val dataDir: File) {
         mutate { cur ->
             val target = cur.thoughts.firstOrNull { it.id == thoughtId && it.deletedAt == null }
                 ?: return@mutate cur
+            val at = monotonicTs(nowMs, target.effectiveTs())
             previous = target
             cur.copy(
                 thoughts = cur.thoughts.map { item ->
-                    if (item.id == thoughtId) item.copy(deletedAt = nowMs, updatedAt = nowMs) else item
+                    if (item.id == thoughtId) item.copy(deletedAt = at, updatedAt = at) else item
                 },
             )
         }
@@ -162,10 +173,11 @@ class ThoughtRepository internal constructor(private val dataDir: File) {
 
     fun restoreThought(snapshot: Thought, nowMs: Long = System.currentTimeMillis()) {
         mutate { cur ->
-            val exists = cur.thoughts.any { it.id == snapshot.id }
-            val restored = snapshot.copy(deletedAt = null, updatedAt = nowMs)
+            val previous = cur.thoughts.firstOrNull { it.id == snapshot.id }
+            val at = monotonicTs(nowMs, maxOf(snapshot.effectiveTs(), previous?.effectiveTs() ?: 0L))
+            val restored = snapshot.copy(deletedAt = null, updatedAt = at)
             cur.copy(
-                thoughts = if (exists) {
+                thoughts = if (previous != null) {
                     cur.thoughts.map { if (it.id == snapshot.id) restored else it }
                 } else {
                     listOf(restored) + cur.thoughts

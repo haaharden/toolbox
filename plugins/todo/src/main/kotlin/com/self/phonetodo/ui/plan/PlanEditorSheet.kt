@@ -684,14 +684,12 @@ fun PlanEditorSheet(
                                 draftResolved = true
                                 TodoHaptics.confirm(view)
                                 val subsToCreate = if (editingPlan == null) draftSubPlans.toList() else emptyList()
-                                if (onBackToParent != null) {
-                                    hideKeyboard()
+                                if (onBackToParent != null) hideKeyboard()
+                                if (editingPlan == null || hasMainChanges()) {
                                     onSave(cleanTitle, noteState.text.toString().trim(), horizonType, periodKey, pinned, subsToCreate, false, false)
-                                    onBackToParent()
-                                } else {
-                                    onSave(cleanTitle, noteState.text.toString().trim(), horizonType, periodKey, pinned, subsToCreate, false, false)
-                                    controller.closeWithAnimation(onDismiss)
                                 }
+                                if (onBackToParent != null) onBackToParent()
+                                else controller.closeWithAnimation(onDismiss)
                             }
                         },
                         enabled = currentTitle.isNotBlank() && !controller.isClosing,

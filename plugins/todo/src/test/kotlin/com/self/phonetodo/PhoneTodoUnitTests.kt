@@ -18,6 +18,7 @@ import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.model.Reminder
 import com.self.phonetodo.model.Repeat
 import com.self.phonetodo.model.RepeatKind
+import com.self.phonetodo.model.RewardData
 import com.self.phonetodo.model.RewardRule
 import com.self.phonetodo.model.RewardTriggerKind
 import com.self.phonetodo.model.StageFocus
@@ -48,6 +49,125 @@ import java.nio.file.Files
 import java.time.ZonedDateTime
 
 class PhoneTodoUnitTests {
+
+    @Test
+    fun reminderFireChangesOnlyProgressAndRejectsStaleAlarms() {
+        val folder = Files.createTempDirectory("todo-reminder-fire").toFile()
+        try {
+            val repo = TodoRepository(folder)
+            val firedAt = 10_000L
+            val reminder = Reminder("2026-12-05", "09:00", "UTC", nextAt = firedAt)
+            val pending = Todo("pending", "Task", createdAt = 10L, updatedAt = 500L, reminder = reminder)
+            val done = pending.copy(id = "done", done = true)
+            val deleted = pending.copy(id = "deleted", deletedAt = 800L)
+            val moved = pending.copy(id = "moved", reminder = reminder.copy(nextAt = firedAt + 1L))
+            repo.updateData { it.copy(todos = listOf(pending, done, deleted, moved)) }
+            var mutations = 0
+            repo.onDataMutated = { _, _ -> mutations++ }
+
+            assertEquals(pending, repo.advanceReminderAfterFired(pending.id, firedAt, nowMs = firedAt))
+            for (todo in listOf(done, deleted, moved, pending)) {
+                assertNull(repo.advanceReminderAfterFired(todo.id, firedAt, nowMs = firedAt))
+            }
+            assertEquals(1, mutations)
+            assertEquals(listOf(pending.copy(reminder = reminder.copy(nextAt = null, lastFiredAt = firedAt)), done, deleted, moved),
+                repo.data.value.todos)
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun todoAndHabitMutationsUseMonotonicClocksAfterRemoteWrites() {
+        val folder = Files.createTempDirectory("todo-sync-clock").toFile()
+        try {
+            val repo = TodoRepository(folder)
+            val day = "2026-12-05"
+            val todo = Todo("todo", "Original", createdAt = 101L, updatedAt = 200L, done = true, doneAt = 300L)
+            val habit = Habit("habit", "Habit", createdAt = 101L, updatedAt = 200L,
+                completedDates = listOf(day), checkUpdatedAt = mapOf(day to 400L))
+            val remote = TodoData(todos = listOf(todo), habits = listOf(habit))
+            repo.mergeFromSync(remote, nowMs = 500L)
+            assertTrue(repo.updateTodo(todo.copy(text = "Edited"), nowMs = 100L))
+            assertEquals(301L, repo.data.value.todos.single().updatedAt)
+            assertFalse(repo.toggleHabitCheck(habit.id, day, now = 100L))
+            assertEquals(401L, repo.data.value.habits.single().checkUpdatedAt[day])
+            assertEquals(200L, repo.data.value.habits.single().updatedAt)
+            assertEquals(repo.data.value, repo.mergeFromSync(remote, nowMs = 500L))
+            repo.deleteTodo(todo.id, now = 90L)
+            assertEquals(302L, repo.data.value.todos.single().deletedAt)
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun settledPhoneRewardsAreAWriteFreeNoOpAndSeedsYieldToRemoteRecords() {
+        val folder = Files.createTempDirectory("reward-sync-defaults").toFile()
+        try {
+            val repo = RewardRepository(folder)
+            val defaults = repo.data.value
+            val defaultRuleTimestamps = listOf(1L, 2L, 3L, 4L, 11L, 12L, 13L, 14L, 21L, 22L, 23L, 31L, 32L, 33L, 34L)
+            assertEquals(defaultRuleTimestamps, defaults.rules.map { it.createdAt })
+            assertEquals(defaultRuleTimestamps, defaults.rules.map { it.updatedAt })
+            for ((index, item) in defaults.rewards.withIndex()) {
+                assertEquals(index + 1L, item.createdAt)
+                assertEquals(item.createdAt, item.updatedAt)
+            }
+            val changed = defaults.rules[0].copy(name = "Customized", updatedAt = 120L)
+            val deletedRule = defaults.rules[1].copy(updatedAt = 121L, deletedAt = 121L)
+            val deleted = defaults.rewards[0].copy(updatedAt = 122L, deletedAt = 122L)
+            val initialItem = defaults.rewards[1]
+            val changedItem = initialItem.copy(note = "Remote note", updatedAt = 123L)
+            val merged = repo.mergeFromSync(
+                RewardData(rules = listOf(changed, deletedRule), rewards = listOf(deleted, changedItem)), nowMs = 200L,
+            )
+            assertEquals(changed, merged.rules.first())
+            assertEquals(deleted, merged.rewards.first())
+            repo.saveRewardItem(defaults.rewards.first().copy(name = "Stale draft"), nowMs = 1_000L)
+            repo.saveRule(defaults.rules[1].copy(name = "Stale rule"), nowMs = 1_000L)
+            repo.toggleRuleEnabled(deletedRule.id, !deletedRule.enabled, nowMs = 2_000L)
+            assertEquals(deleted, repo.data.value.rewards.first())
+            assertEquals(deletedRule, repo.data.value.rules[1])
+            val saved = repo.saveRewardItem(initialItem, initialItem.copy(name = "Local name"))!!
+            assertEquals("Local name", saved.name)
+            assertEquals("Remote note", saved.note)
+
+            val day = "2026-12-05"
+            repo.settlePhoneUsageForDay(day, unlocks = 100, screenMillis = 100_000L, nowMs = 200L)
+            val primary = File(folder, "rewards.json")
+            val backup = File(folder, "rewards.json.bak")
+            assertTrue(backup.delete())
+            val modifiedAt = primary.lastModified()
+            var mutations = 0
+            repo.onDataMutated = { _, _ -> mutations++ }
+            assertTrue(repo.settlePhoneUsageForDay(day, unlocks = 100, screenMillis = 100_000L, nowMs = 300L).alreadySettled)
+            assertEquals(0, mutations)
+            assertFalse(backup.exists())
+            assertEquals(modifiedAt, primary.lastModified())
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun todoUncheckRevokesLatestDayAndNormalizesDuplicateAwards() {
+        val folder = Files.createTempDirectory("todo-reward-uncheck").toFile()
+        try {
+            val repo = RewardRepository(folder)
+            val todo = Todo("todo", "Task")
+            val earlier = repo.awardForTodoCompleted(todo, "2026-12-04", 100L).entries.single()
+            val latest = repo.awardForTodoCompleted(todo, "2026-12-05", 200L).entries.single()
+            val duplicate = latest.copy(id = "synced", createdAt = 190L)
+            repo.mergeFromSync(RewardData(ledger = listOf(duplicate)), nowMs = 210L)
+            assertEquals(5, repo.revokeForTodoUncompleted(todo.id, nowMs = 220L))
+            assertEquals(listOf(earlier), repo.data.value.activeLedger())
+            assertEquals(220L, repo.data.value.ledger.single { it.id == latest.id }.revokedAt)
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
 
     @Test
     fun reminderCalculator_monthlyClampsMonthEnd() {
@@ -419,8 +539,9 @@ class PhoneTodoUnitTests {
             val afterUndo = repo.data.value.activeTodos().first { it.id == created.id }
             assertEquals(today9am, afterUndo.reminder?.nextAt)
 
-            // 3. Simulate fired reminder at tomorrow 09:00, then check off at 09:15 -> advances to dayAfter 09:00
-            repo.advanceReminderAfterFired(created.id, tomorrow9am)
+            // 3. Advance again after undo, then fire the occurrence actually scheduled for tomorrow.
+            assertEquals(tomorrow9am, repo.toggleTodoDone(created.id, now = earlyNow)?.advancedNextAt)
+            assertNotNull(repo.advanceReminderAfterFired(created.id, tomorrow9am, nowMs = tomorrow9am))
             val afterFired = repo.data.value.activeTodos().first { it.id == created.id }
             assertEquals(tomorrow9am, afterFired.reminder?.lastFiredAt)
             val resAfterFire = repo.toggleTodoDone(
@@ -430,9 +551,12 @@ class PhoneTodoUnitTests {
             assertEquals(dayAfter9am, resAfterFire.advancedNextAt)
             assertNull(repo.data.value.activeTodos().first { it.id == created.id }.reminder?.lastFiredAt)
 
-            // 4. Finish permanently marks done = true
+            // 4. Permanently finishing ends the series, even if the todo is later reopened.
             repo.finishTodoPermanently(created.id)
-            assertTrue(repo.data.value.activeTodos().first { it.id == created.id }.done)
+            val finished = repo.data.value.activeTodos().first { it.id == created.id }
+            assertTrue(finished.done)
+            assertEquals(RepeatKind.NONE, finished.reminder?.repeat?.kind)
+            assertNull(finished.reminder?.nextAt)
         } finally {
             tempDir.deleteRecursively()
         }

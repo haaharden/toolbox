@@ -1,6 +1,8 @@
 package com.self.phonetodo.data
 
 import android.content.Context
+import com.self.phonetodo.domain.effectiveTs
+import com.self.phonetodo.domain.monotonicTs
 import com.self.phonetodo.domain.JournalEngine
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.model.JOURNAL_DATA_VERSION
@@ -69,7 +71,9 @@ class JournalRepository internal constructor(private val dataDir: File) {
         transform: (JournalData) -> JournalData,
     ): JournalData {
         val next = synchronized(lock) {
-            val updated = transform(_data.value).copy(version = JOURNAL_DATA_VERSION)
+            val current = _data.value
+            val updated = transform(current).copy(version = JOURNAL_DATA_VERSION)
+            if (updated == current) return current
             writeAtomically(updated)
             _data.value = updated
             updated
@@ -112,27 +116,29 @@ class JournalRepository internal constructor(private val dataDir: File) {
         content: String,
         mood: JournalMood?,
         nowMs: Long = System.currentTimeMillis(),
+    ): JournalEntry? = updateEntry(entryId, nowMs) {
+        it.copy(
+            dateKey = JournalEngine.normalizeDateKey(dateKey, PlannerEngine.todayDayKey(nowMs)),
+            title = title.trim(), content = content.trimEnd(), mood = mood,
+        )
+    }
+
+    internal fun updateEntry(
+        entryId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        edit: (JournalEntry) -> JournalEntry,
     ): JournalEntry? {
-        val cleanTitle = title.trim()
-        val cleanContent = content.trimEnd()
-        if (cleanTitle.isEmpty() && cleanContent.trim().isEmpty()) return null
-        val safeDate = JournalEngine.normalizeDateKey(dateKey, PlannerEngine.todayDayKey(nowMs))
         var updatedItem: JournalEntry? = null
         mutate { cur ->
             val nextList = cur.entries.map { existing ->
-                if (existing.id == entryId && existing.deletedAt == null) {
-                    existing.copy(
-                        dateKey = safeDate,
-                        title = cleanTitle,
-                        content = cleanContent,
-                        mood = mood,
-                        updatedAt = nowMs,
-                    ).also { updatedItem = it }
-                } else {
-                    existing
-                }
+                if (existing.id != entryId || existing.deletedAt != null) return@map existing
+                val draft = edit(existing)
+                if (draft.title.isBlank() && draft.content.isBlank()) return@map existing
+                val updated = if (draft == existing) existing
+                else draft.copy(updatedAt = monotonicTs(nowMs, existing.effectiveTs()))
+                updated.also { updatedItem = it }
             }
-            if (updatedItem == null) cur else cur.copy(entries = nextList)
+            cur.copy(entries = nextList)
         }
         return updatedItem
     }
@@ -142,10 +148,11 @@ class JournalRepository internal constructor(private val dataDir: File) {
         mutate { cur ->
             val target = cur.entries.firstOrNull { it.id == entryId && it.deletedAt == null }
                 ?: return@mutate cur
+            val at = monotonicTs(nowMs, target.effectiveTs())
             previous = target
             cur.copy(
                 entries = cur.entries.map { item ->
-                    if (item.id == entryId) item.copy(deletedAt = nowMs, updatedAt = nowMs) else item
+                    if (item.id == entryId) item.copy(deletedAt = at, updatedAt = at) else item
                 },
             )
         }
@@ -154,10 +161,11 @@ class JournalRepository internal constructor(private val dataDir: File) {
 
     fun restoreEntry(snapshot: JournalEntry, nowMs: Long = System.currentTimeMillis()) {
         mutate { cur ->
-            val exists = cur.entries.any { it.id == snapshot.id }
-            val restored = snapshot.copy(deletedAt = null, updatedAt = nowMs)
+            val previous = cur.entries.firstOrNull { it.id == snapshot.id }
+            val at = monotonicTs(nowMs, maxOf(snapshot.effectiveTs(), previous?.effectiveTs() ?: 0L))
+            val restored = snapshot.copy(deletedAt = null, updatedAt = at)
             cur.copy(
-                entries = if (exists) {
+                entries = if (previous != null) {
                     cur.entries.map { if (it.id == snapshot.id) restored else it }
                 } else {
                     listOf(restored) + cur.entries

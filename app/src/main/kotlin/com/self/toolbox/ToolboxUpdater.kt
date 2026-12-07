@@ -8,15 +8,23 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.self.toolbox.pluginapi.HostShellBridge
 import com.self.toolbox.pluginapi.ToolboxServiceRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import java.util.concurrent.TimeUnit
 
 data class ToolboxReleaseInfo(
@@ -43,9 +51,11 @@ private data class GhAssetDto(
 
 object ToolboxUpdater {
     private val json = Json { ignoreUnknownKeys = true }
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+    internal val client = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -67,27 +77,30 @@ object ToolboxUpdater {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$clean/releases/latest")
                 .header("Accept", "application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
                 .header("User-Agent", "Toolbox/$currentVersionName")
                 .get()
                 .build()
 
-            client.newCall(req).execute().use { resp ->
-                if (resp.code == 404) error("尚未发布任何 Release（$clean）")
-                if (!resp.isSuccessful) error("检查更新失败：HTTP ${resp.code}")
-                val body = resp.body?.string().orEmpty()
-                val dto = json.decodeFromString<GhReleaseDto>(body)
-                val cleanVer = dto.tagName.trim().removePrefix("v").removePrefix("V")
-                check(cleanVer.isNotBlank()) { "Release 缺少版本号" }
-                val apkAsset = dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-                ToolboxReleaseInfo(
-                    versionName = cleanVer,
-                    releaseNotes = dto.body.orEmpty().trim(),
-                    apkDownloadUrl = apkAsset?.downloadUrl,
-                    htmlUrl = dto.htmlUrl.ifBlank { "https://github.com/$clean/releases" },
-                    isNewer = isRemoteVersionNewer(currentVersionName, cleanVer),
-                )
+            retryNetwork {
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 404) error("尚未发布任何 Release（$clean）")
+                    if (!resp.isSuccessful) error("检查更新失败：HTTP ${resp.code}")
+                    val body = resp.body?.string().orEmpty()
+                    val dto = json.decodeFromString<GhReleaseDto>(body)
+                    val cleanVer = dto.tagName.trim().removePrefix("v").removePrefix("V")
+                    check(cleanVer.isNotBlank()) { "Release 缺少版本号" }
+                    val apkAsset = dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                    ToolboxReleaseInfo(
+                        versionName = cleanVer,
+                        releaseNotes = dto.body.orEmpty().trim(),
+                        apkDownloadUrl = apkAsset?.downloadUrl,
+                        htmlUrl = dto.htmlUrl.ifBlank { "https://github.com/$clean/releases" },
+                        isNewer = isRemoteVersionNewer(currentVersionName, cleanVer),
+                    )
+                }
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun downloadApk(
@@ -103,36 +116,65 @@ object ToolboxUpdater {
                 .build()
 
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File.createTempFile("toolbox-update-", ".apk", dir)
+            retryNetwork {
+                onProgress(0f)
+                val outFile = File.createTempFile("toolbox-update-", ".apk", dir)
 
-            try {
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("下载失败：HTTP ${resp.code}")
-                    val body = resp.body ?: error("响应为空")
-                    val total = body.contentLength()
-                    body.byteStream().use { input ->
-                        outFile.outputStream().use { output ->
-                            val buf = ByteArray(16 * 1024)
-                            var copied = 0L
-                            var n: Int
-                            while (input.read(buf).also { n = it } >= 0) {
-                                ensureActive()
-                                output.write(buf, 0, n)
-                                copied += n
-                                if (total > 0L) {
-                                    onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                try {
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("下载失败：HTTP ${resp.code}")
+                        val body = resp.body ?: error("响应为空")
+                        val total = body.contentLength()
+                        body.byteStream().use { input ->
+                            outFile.outputStream().use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                var copied = 0L
+                                var n: Int
+                                while (input.read(buf).also { n = it } >= 0) {
+                                    ensureActive()
+                                    output.write(buf, 0, n)
+                                    copied += n
+                                    if (total > 0L) {
+                                        onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                                    }
                                 }
                             }
                         }
                     }
+                    onProgress(1f)
+                    outFile
+                } catch (e: Exception) {
+                    outFile.delete()
+                    throw e
                 }
-                onProgress(1f)
-                outFile
-            } catch (e: Exception) {
-                outFile.delete()
-                throw e
+            }
+        }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    internal suspend fun <T> retryNetwork(operation: () -> T): T {
+        try {
+            return operation()
+        } catch (first: IOException) {
+            if (first is FileNotFoundException) throw first
+            if (first is SSLHandshakeException || first is SSLPeerUnverifiedException) throw networkError(first)
+            delay(500L)
+            try {
+                return operation()
+            } catch (last: IOException) {
+                if (last is FileNotFoundException) throw last
+                throw networkError(last)
             }
         }
+    }
+
+    internal fun networkError(error: IOException): IOException {
+        val hint = when (error) {
+            is SocketTimeoutException -> "连接或读取超时，请检查网络或代理设置"
+            is SSLHandshakeException, is SSLPeerUnverifiedException -> "安全连接失败，请检查网络或代理设置"
+            else -> "网络连接失败，请检查网络或代理设置"
+        }
+        val detail = error.message.orEmpty().lineSequence().firstOrNull().orEmpty().take(100)
+        return IOException(if (detail.isBlank()) hint else "$hint（$detail）", error)
     }
 
     enum class ApkInstallOutcome {

@@ -19,6 +19,8 @@ import com.self.phonetodo.model.TodoData
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.domain.SyncMerger
+import com.self.phonetodo.domain.effectiveTs
+import com.self.phonetodo.domain.monotonicTs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -175,7 +177,9 @@ class TodoRepository internal constructor(private val dataDir: File) {
      */
     fun updateData(triggerSync: Boolean = true, transform: (TodoData) -> TodoData): TodoData {
         val normalized = synchronized(lock) {
-            val updated = transform(_data.value).copy(version = DATA_VERSION)
+            val current = _data.value
+            val updated = transform(current).copy(version = DATA_VERSION)
+            if (updated == current) return current
             writeAtomic(updated)
             _data.value = updated
             updated
@@ -256,7 +260,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             val nextTodos = if (resolvedParentId != null) {
                 current.todos.map { existing ->
                     if (existing.id == resolvedParentId && existing.done) {
-                        existing.copy(done = false, doneAt = null, updatedAt = now)
+                        existing.copy(done = false, doneAt = null, updatedAt = monotonicTs(now, existing.effectiveTs()))
                     } else {
                         existing
                     }
@@ -319,7 +323,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 todos = current.todos.map { t ->
                     if (t.id == todoId && t.deletedAt == null) {
                         val updatedRem = alignReminderForReschedule(t, scope, finalTarget, now)
-                        t.copy(planScope = scope, planTarget = finalTarget, reminder = updatedRem, updatedAt = now)
+                        t.copy(planScope = scope, planTarget = finalTarget, reminder = updatedRem, updatedAt = monotonicTs(now, t.effectiveTs()))
                     } else {
                         t
                     }
@@ -339,7 +343,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                     if (t.deletedAt == null && t.id in todoIds) {
                         count++
                         val updatedRem = alignReminderForReschedule(t, scope, finalTarget, now)
-                        t.copy(planScope = scope, planTarget = finalTarget, reminder = updatedRem, updatedAt = now)
+                        t.copy(planScope = scope, planTarget = finalTarget, reminder = updatedRem, updatedAt = monotonicTs(now, t.effectiveTs()))
                     } else {
                         t
                     }
@@ -349,23 +353,27 @@ class TodoRepository internal constructor(private val dataDir: File) {
         return count
     }
 
-    fun updateTodo(todo: Todo): Boolean {
-        val updated = synchronized(lock) {
-            val current = _data.value
-            val index = current.todos.indexOfFirst { it.id == todo.id && it.deletedAt == null }
-            if (index < 0 || todo.deletedAt != null) return false
-            val todos = current.todos.toMutableList()
-            todos[index] = todo.copy(
-                planTarget = if (todo.planScope == PlanScope.BACKLOG) null else todo.planTarget,
-                updatedAt = System.currentTimeMillis(),
-            )
-            current.copy(todos = todos).also {
-                writeAtomic(it)
-                _data.value = it
-            }
+    fun updateTodo(todo: Todo, nowMs: Long = System.currentTimeMillis()): Boolean =
+        updateTodo(todo.id, nowMs) {
+            todo.copy(planTarget = if (todo.planScope == PlanScope.BACKLOG) null else todo.planTarget)
         }
-        onDataMutated?.invoke(updated, true)
-        return true
+
+    internal fun updateTodo(todoId: String, nowMs: Long = System.currentTimeMillis(), edit: (Todo) -> Todo): Boolean {
+        var saved = false
+        updateData { current ->
+            val index = current.todos.indexOfFirst { it.id == todoId && it.deletedAt == null }
+            if (index < 0) return@updateData current
+            val existing = current.todos[index]
+            val draft = edit(existing)
+            if (draft.deletedAt != null) return@updateData current
+            saved = true
+            val normalized = draft.copy(createdAt = existing.createdAt, updatedAt = existing.updatedAt)
+            if (normalized == existing) return@updateData current
+            val todos = current.todos.toMutableList()
+            todos[index] = normalized.copy(updatedAt = monotonicTs(nowMs, existing.effectiveTs()))
+            current.copy(todos = todos)
+        }
+        return saved
     }
 
     /** Completes the current occurrence of a repeating todo or toggles its permanent done state. */
@@ -403,7 +411,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                             advancedNext = parent.reminder?.let { ReminderCalculator.nextOccurrenceAfterComplete(it, now) }
                             if (advancedNext != null) {
                                 advancedTodo = parent
-                                updatedTodos = completeRepeatingOccurrence(updatedTodos, parent, advancedNext, now)
+                                updatedTodos = completeRepeatingOccurrence(updatedTodos, parent, advancedNext, now, current.todos)
                             } else {
                                 updatedTodos = updatedTodos.map { if (it.id == parent.id) withDone(parent, true, now) else it }
                             }
@@ -449,10 +457,21 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 else -> it
             }
         }
-        return todo.copy(done = done, doneAt = if (done) now else null, reminder = reminder, updatedAt = now)
+        return todo.copy(done = done, doneAt = if (done) now else null, reminder = reminder, updatedAt = monotonicTs(now, todo.effectiveTs()))
     }
 
-    private fun completeRepeatingOccurrence(todos: List<Todo>, parent: Todo, nextAt: Long, now: Long): List<Todo> {
+    private fun completeRepeatingOccurrence(
+        todos: List<Todo>,
+        parent: Todo,
+        nextAt: Long,
+        now: Long,
+        beforeToggle: List<Todo> = todos,
+    ): List<Todo> {
+        fun reopens(todo: Todo): Boolean = todo.deletedAt == null && todo.parentId == parent.id && todo.reminder == null
+        val previousMax = beforeToggle.asSequence().zip(todos.asSequence())
+            .filter { (before, after) -> before.id == parent.id || reopens(before) || before != after }
+            .maxOf { (before, _) -> before.effectiveTs() }
+        val at = monotonicTs(now, previousMax)
         val moveDay = parent.planScope == null || parent.planScope == PlanScope.DAY
         val advanced = parent.copy(
             done = false,
@@ -460,17 +479,17 @@ class TodoRepository internal constructor(private val dataDir: File) {
             planScope = if (moveDay) PlanScope.DAY else parent.planScope,
             planTarget = if (moveDay) PlannerEngine.localDayKeyOfMs(nextAt) else parent.planTarget,
             reminder = requireNotNull(parent.reminder).copy(nextAt = nextAt, lastFiredAt = null),
-            updatedAt = now,
+            updatedAt = at,
         )
-        return todos.map { todo ->
+        return beforeToggle.zip(todos).map { (before, todo) ->
             when {
                 todo.id == parent.id -> advanced
-                todo.deletedAt != null || todo.parentId != parent.id || todo.reminder != null -> todo
+                !reopens(todo) -> if (before != todo) todo.copy(updatedAt = at) else todo
                 todo.planScope == parent.planScope && todo.planTarget == parent.planTarget -> todo.copy(
-                    done = false, doneAt = null, updatedAt = now,
+                    done = false, doneAt = null, updatedAt = at,
                     planScope = advanced.planScope, planTarget = advanced.planTarget,
                 )
-                else -> todo.copy(done = false, doneAt = null, updatedAt = now)
+                else -> todo.copy(done = false, doneAt = null, updatedAt = at)
             }
         }
     }
@@ -488,7 +507,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             val byId = current.todos.associateBy { it.id }
             if (changes.values.any { (_, after) -> byId[after.id] != after }) return false
             current.copy(todos = current.todos.map { todo ->
-                changes[todo.id]?.first?.copy(updatedAt = now) ?: todo
+                changes[todo.id]?.first?.copy(updatedAt = monotonicTs(now, todo.effectiveTs())) ?: todo
             }).also {
                 writeAtomic(it)
                 _data.value = it
@@ -500,12 +519,19 @@ class TodoRepository internal constructor(private val dataDir: File) {
 
     /** Permanently marks a todo (including recurring todos) as done, ending future repeats. */
     internal fun finishTodoPermanently(todoId: String, now: Long = System.currentTimeMillis()): TodoChangeResult? =
-        changeTodoWithUndo(todoId) { todo -> if (todo.id == todoId) withDone(todo, true, now) else todo }
+        changeTodoWithUndo(todoId) { todo ->
+            if (todo.id != todoId || todo.done) return@changeTodoWithUndo todo
+            val finished = withDone(todo, true, now)
+            val reminder = finished.reminder
+            if (reminder == null || reminder.repeat.kind == RepeatKind.NONE) finished
+            else finished.copy(reminder = reminder.copy(repeat = reminder.repeat.copy(kind = RepeatKind.NONE), nextAt = null))
+        }
 
     internal fun deleteTodo(todoId: String, now: Long = System.currentTimeMillis()): TodoChangeResult? =
         changeTodoWithUndo(todoId) { todo ->
             if (todo.deletedAt == null && (todo.id == todoId || todo.parentId == todoId)) {
-                todo.copy(deletedAt = now, updatedAt = now)
+                val at = monotonicTs(now, todo.effectiveTs())
+                todo.copy(deletedAt = at, updatedAt = at)
             } else {
                 todo
             }
@@ -516,6 +542,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             val current = _data.value
             val target = current.todos.firstOrNull { it.id == todoId && it.deletedAt == null } ?: return null
             val todos = current.todos.map(transform)
+            if (todos == current.todos) return null
             val nextData = current.copy(todos = todos)
             writeAtomic(nextData)
             _data.value = nextData
@@ -578,7 +605,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                                 emptyList()
                             },
                             weeklyTarget = habit.weeklyTarget.coerceIn(1, 7),
-                            updatedAt = now,
+                            updatedAt = monotonicTs(now, existing.effectiveTs()),
                         )
                     } else {
                         existing
@@ -603,7 +630,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                     }
                     h.copy(
                         completedDates = nextDates,
-                        checkUpdatedAt = h.checkUpdatedAt + (dayKey to now),
+                        checkUpdatedAt = h.checkUpdatedAt + (dayKey to monotonicTs(now, h.checkUpdatedAt[dayKey] ?: 0L)),
                     )
                 },
             )
@@ -616,7 +643,10 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             current.copy(
                 habits = current.habits.map { h ->
-                    if (h.id == habitId) h.copy(deletedAt = now, updatedAt = now) else h
+                    if (h.id == habitId && h.deletedAt == null) {
+                        val at = monotonicTs(now, h.effectiveTs())
+                        h.copy(deletedAt = at, updatedAt = at)
+                    } else h
                 },
             )
         }
@@ -655,7 +685,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             current.copy(
                 memos = current.memos.map { m ->
-                    if (m.id == memoId && m.deletedAt == null) m.copy(content = trimmed, updatedAt = now) else m
+                    if (m.id == memoId && m.deletedAt == null) m.copy(content = trimmed, updatedAt = monotonicTs(now, m.effectiveTs())) else m
                 },
             )
         }
@@ -670,9 +700,9 @@ class TodoRepository internal constructor(private val dataDir: File) {
             previous = target
             current.copy(
                 memos = current.memos.map { m ->
-                    if (m.id == memoId) m.copy(archived = true, archivedAt = now, updatedAt = now) else m
+                    if (m.id == memoId) m.copy(archived = true, archivedAt = now, updatedAt = monotonicTs(now, m.effectiveTs())) else m
                 },
-                memoLastTidiedAt = now,
+                memoLastTidiedAt = maxOf(now, current.memoLastTidiedAt ?: 0L),
             )
         }
         return previous
@@ -684,7 +714,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             current.copy(
                 memos = current.memos.map { m ->
                     if (m.id == memoId && m.deletedAt == null) {
-                        m.copy(archived = false, archivedAt = null, updatedAt = now)
+                        m.copy(archived = false, archivedAt = null, updatedAt = monotonicTs(now, m.effectiveTs()))
                     } else {
                         m
                     }
@@ -699,12 +729,13 @@ class TodoRepository internal constructor(private val dataDir: File) {
             val updated = current.memos.map { m ->
                 if (m.deletedAt == null && !m.archived) {
                     count++
-                    m.copy(archived = true, archivedAt = now, updatedAt = now)
+                    m.copy(archived = true, archivedAt = now, updatedAt = monotonicTs(now, m.effectiveTs()))
                 } else {
                     m
                 }
             }
-            if (count > 0) current.copy(memos = updated, memoLastTidiedAt = now) else current
+            if (count > 0) current.copy(memos = updated, memoLastTidiedAt = maxOf(now, current.memoLastTidiedAt ?: 0L))
+            else current
         }
         return count
     }
@@ -737,10 +768,11 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             val target = current.memos.firstOrNull { it.id == memoId && it.deletedAt == null }
                 ?: return@updateData current
+            val at = monotonicTs(now, target.effectiveTs())
             previous = target
             current.copy(
                 memos = current.memos.map { m ->
-                    if (m.id == memoId) m.copy(deletedAt = now, updatedAt = now) else m
+                    if (m.id == memoId) m.copy(deletedAt = at, updatedAt = at) else m
                 },
             )
         }
@@ -750,10 +782,11 @@ class TodoRepository internal constructor(private val dataDir: File) {
     fun restoreMemo(snapshot: Memo) {
         val now = System.currentTimeMillis()
         updateData { current ->
-            val exists = current.memos.any { it.id == snapshot.id }
-            val restored = snapshot.copy(deletedAt = null, updatedAt = now)
+            val previous = current.memos.firstOrNull { it.id == snapshot.id }
+            val at = monotonicTs(now, maxOf(snapshot.effectiveTs(), previous?.effectiveTs() ?: 0L))
+            val restored = snapshot.copy(deletedAt = null, updatedAt = at)
             current.copy(
-                memos = if (exists) {
+                memos = if (previous != null) {
                     current.memos.map { if (it.id == snapshot.id) restored else it }
                 } else {
                     listOf(restored) + current.memos
@@ -769,7 +802,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
             val updated = current.memos.map { m ->
                 if (m.deletedAt == null && m.archived) {
                     count++
-                    m.copy(deletedAt = now, updatedAt = now)
+                    val at = monotonicTs(now, m.effectiveTs())
+                    m.copy(deletedAt = at, updatedAt = at)
                 } else {
                     m
                 }
@@ -779,23 +813,22 @@ class TodoRepository internal constructor(private val dataDir: File) {
         return count
     }
 
-    fun advanceReminderAfterFired(todoId: String, firedAt: Long) {
-        val now = System.currentTimeMillis()
+    fun advanceReminderAfterFired(todoId: String, firedAt: Long, nowMs: Long = System.currentTimeMillis()): Todo? {
+        var fired: Todo? = null
         updateData { current ->
             current.copy(
                 todos = current.todos.map { todo ->
-                    if (todo.id != todoId) return@map todo
+                    if (todo.id != todoId || todo.deletedAt != null || todo.done) return@map todo
                     val rem = todo.reminder ?: return@map todo
-                    val after = maxOf(firedAt, now)
-                    val next = ReminderCalculator.nextOccurrence(rem, after)
-                    todo.copy(
-                        // Keep lastFiredAt so the todo stays right in place with a red timestamp until checked off
-                        reminder = rem.copy(nextAt = next, lastFiredAt = firedAt),
-                        updatedAt = now,
-                    )
+                    if (rem.nextAt != firedAt) return@map todo
+                    fired = todo
+                    val next = if (rem.repeat.kind == RepeatKind.NONE) null
+                    else ReminderCalculator.nextOccurrence(rem, maxOf(firedAt, nowMs))
+                    todo.copy(reminder = rem.copy(nextAt = next, lastFiredAt = firedAt))
                 },
             )
         }
+        return fired
     }
 
     fun snoozeReminder(todoId: String, minutes: Long) {
@@ -804,7 +837,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             current.copy(
                 todos = current.todos.map { todo ->
-                    if (todo.id != todoId) return@map todo
+                    if (todo.id != todoId || todo.deletedAt != null || todo.done) return@map todo
                     val rem = todo.reminder ?: ReminderCalculator.quickReminderAfterMinutes(
                         minutes,
                         ReminderCalculator.systemTimeZone(),
@@ -817,7 +850,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                     todo.copy(
                         planTarget = nextPlanTarget,
                         reminder = rem.copy(nextAt = snoozedAt, lastFiredAt = null),
-                        updatedAt = now,
+                        updatedAt = monotonicTs(now, todo.effectiveTs()),
                     )
                 },
             )
@@ -848,7 +881,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             current.copy(
                 categories = current.categories.map { c ->
-                    if (c.id == categoryId) c.copy(name = trimmed, updatedAt = now) else c
+                    if (c.id == categoryId && c.deletedAt == null) c.copy(name = trimmed, updatedAt = monotonicTs(now, c.effectiveTs())) else c
                 },
             )
         }
@@ -871,12 +904,18 @@ class TodoRepository internal constructor(private val dataDir: File) {
     fun deleteCategory(categoryId: String) {
         val now = System.currentTimeMillis()
         updateData { current ->
+            if (current.categories.none { it.id == categoryId && it.deletedAt == null }) return@updateData current
             current.copy(
                 categories = current.categories.map { c ->
-                    if (c.id == categoryId) c.copy(deletedAt = now, updatedAt = now) else c
+                    if (c.id == categoryId && c.deletedAt == null) {
+                        val at = monotonicTs(now, c.effectiveTs())
+                        c.copy(deletedAt = at, updatedAt = at)
+                    } else c
                 },
                 todos = current.todos.map { t ->
-                    if (t.categoryId == categoryId) t.copy(categoryId = null, updatedAt = now) else t
+                    if (t.categoryId == categoryId && t.deletedAt == null) {
+                        t.copy(categoryId = null, updatedAt = monotonicTs(now, t.effectiveTs()))
+                    } else t
                 },
             )
         }
@@ -977,8 +1016,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
             created = plan
             val nextPlans = if (resolvedParentId != null) {
                 current.plans.map { existing ->
-                    if (existing.id == resolvedParentId && existing.isCompleted()) {
-                        existing.copy(done = false, doneAt = null, status = PlanStatus.ACTIVE, updatedAt = now)
+                    if (existing.id == resolvedParentId && existing.deletedAt == null && existing.isCompleted()) {
+                        existing.copy(done = false, doneAt = null, status = PlanStatus.ACTIVE, updatedAt = monotonicTs(now, existing.effectiveTs()))
                     } else {
                         existing
                     }
@@ -1021,7 +1060,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                     done = nextDone,
                     doneAt = if (nextDone) now else null,
                     status = nextStatus,
-                    updatedAt = now,
+                    updatedAt = monotonicTs(now, p.effectiveTs()),
                 )
             }
 
@@ -1029,7 +1068,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             if (target.parentId == null && nextDone) {
                 updatedPlans = updatedPlans.map { child ->
                     if (child.deletedAt == null && child.parentId == target.id && !child.isCompleted()) {
-                        child.copy(done = true, doneAt = now, status = PlanStatus.COMPLETED, updatedAt = now)
+                        child.copy(done = true, doneAt = now, status = PlanStatus.COMPLETED, updatedAt = monotonicTs(now, child.effectiveTs()))
                     } else {
                         child
                     }
@@ -1043,7 +1082,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                         autoCompletedParentTitle = parent.title
                         updatedPlans = updatedPlans.map { item ->
                             if (item.id == pid) {
-                                item.copy(done = true, doneAt = now, status = PlanStatus.COMPLETED, updatedAt = now)
+                                item.copy(done = true, doneAt = now, status = PlanStatus.COMPLETED, updatedAt = monotonicTs(now, item.effectiveTs()))
                             } else {
                                 item
                             }
@@ -1051,7 +1090,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                     } else if (!nextDone && parent.isCompleted()) {
                         updatedPlans = updatedPlans.map { item ->
                             if (item.id == pid) {
-                                item.copy(done = false, doneAt = null, status = PlanStatus.ACTIVE, updatedAt = now)
+                                item.copy(done = false, doneAt = null, status = PlanStatus.ACTIVE, updatedAt = monotonicTs(now, item.effectiveTs()))
                             } else {
                                 item
                             }
@@ -1131,7 +1170,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             val title = plan.title.trim()
             if (title.isEmpty()) return SendPlanToTodoResult(todo = null)
             val existing = current.todos.firstOrNull { todo ->
-                !todo.done && todo.text.trim().equals(title, ignoreCase = true) &&
+                todo.deletedAt == null && !todo.done && todo.text.trim().equals(title, ignoreCase = true) &&
                     (PlannerEngine.matchesDayView(todo, todayKey, nowMs) ||
                         PlannerEngine.matchesDayView(todo, targetDay, nowMs))
             }
@@ -1149,20 +1188,27 @@ class TodoRepository internal constructor(private val dataDir: File) {
         return SendPlanToTodoResult(todo = created, reminderSummary = ReminderCalculator.summary(reminder))
     }
 
-    fun updatePlan(plan: Plan) {
+    fun updatePlan(plan: Plan) = updatePlan(plan.id) { current ->
+        plan.copy(
+            title = plan.title.trim().ifEmpty { current.title },
+            note = plan.note.trim(),
+            periodKey = if (plan.horizonType == PlanHorizonType.OPEN) null else plan.periodKey?.takeIf { it.isNotBlank() },
+            color = plan.color.ifBlank { "pine" },
+            manualProgress = plan.manualProgress?.coerceIn(0, 100),
+        )
+    }
+
+    internal fun updatePlan(planId: String, edit: (Plan) -> Plan) {
         val now = System.currentTimeMillis()
         updateData { current ->
             current.copy(
                 plans = current.plans.map { existing ->
-                    if (existing.id == plan.id) {
-                        plan.copy(
-                            title = plan.title.trim().ifEmpty { existing.title },
-                            note = plan.note.trim(),
-                            periodKey = if (plan.horizonType == PlanHorizonType.OPEN) null else plan.periodKey?.takeIf { it.isNotBlank() },
-                            color = plan.color.ifBlank { "pine" },
-                            manualProgress = plan.manualProgress?.coerceIn(0, 100),
-                            updatedAt = now,
+                    if (existing.id == planId && existing.deletedAt == null) {
+                        val normalized = edit(existing).copy(
+                            createdAt = existing.createdAt, updatedAt = existing.updatedAt, deletedAt = null,
                         )
+                        if (normalized == existing) existing
+                        else normalized.copy(updatedAt = monotonicTs(now, existing.effectiveTs()))
                     } else {
                         existing
                     }
@@ -1176,7 +1222,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             current.copy(
                 plans = current.plans.map { p ->
-                    if (p.id == planId && p.deletedAt == null) p.copy(status = status, updatedAt = now) else p
+                    if (p.id == planId && p.deletedAt == null) p.copy(status = status, updatedAt = monotonicTs(now, p.effectiveTs())) else p
                 },
             )
         }
@@ -1187,7 +1233,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             current.copy(
                 plans = current.plans.map { p ->
-                    if (p.id == planId && p.deletedAt == null) p.copy(note = note.trim(), updatedAt = now) else p
+                    if (p.id == planId && p.deletedAt == null) p.copy(note = note.trim(), updatedAt = monotonicTs(now, p.effectiveTs())) else p
                 },
             )
         }
@@ -1199,7 +1245,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             current.copy(
                 plans = current.plans.map { p ->
-                    if (p.id == planId && p.deletedAt == null) p.copy(manualProgress = clamped, updatedAt = now) else p
+                    if (p.id == planId && p.deletedAt == null) p.copy(manualProgress = clamped, updatedAt = monotonicTs(now, p.effectiveTs())) else p
                 },
             )
         }
@@ -1214,7 +1260,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             current.copy(
                 plans = current.plans.map { p ->
                     if (p.id == planId && p.deletedAt == null) {
-                        p.copy(milestones = p.milestones + ms, updatedAt = now)
+                        p.copy(milestones = p.milestones + ms, updatedAt = monotonicTs(now, p.effectiveTs()))
                     } else {
                         p
                     }
@@ -1234,7 +1280,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                             milestones = p.milestones.map { m ->
                                 if (m.id == milestoneId) m.copy(done = !m.done) else m
                             },
-                            updatedAt = now,
+                            updatedAt = monotonicTs(now, p.effectiveTs()),
                         )
                     } else {
                         p
@@ -1252,7 +1298,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                     if (p.id == planId && p.deletedAt == null) {
                         p.copy(
                             milestones = p.milestones.filterNot { it.id == milestoneId },
-                            updatedAt = now,
+                            updatedAt = monotonicTs(now, p.effectiveTs()),
                         )
                     } else {
                         p
@@ -1271,7 +1317,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
             current.copy(
                 plans = current.plans.map { p ->
                     if (p.id == planId || (p.deletedAt == null && p.parentId == planId)) {
-                        p.copy(deletedAt = now, updatedAt = now)
+                        val at = monotonicTs(now, p.effectiveTs())
+                        p.copy(deletedAt = at, updatedAt = at)
                     } else {
                         p
                     }
@@ -1284,14 +1331,15 @@ class TodoRepository internal constructor(private val dataDir: File) {
     fun restorePlan(snapshot: Plan) {
         val now = System.currentTimeMillis()
         updateData { current ->
-            val exists = current.plans.any { it.id == snapshot.id }
-            val restored = snapshot.copy(deletedAt = null, updatedAt = now)
+            val previous = current.plans.firstOrNull { it.id == snapshot.id }
+            val at = monotonicTs(now, maxOf(snapshot.effectiveTs(), previous?.effectiveTs() ?: 0L))
+            val restored = snapshot.copy(deletedAt = null, updatedAt = at)
             current.copy(
-                plans = if (exists) {
+                plans = if (previous != null) {
                     current.plans.map {
                         when {
                             it.id == snapshot.id -> restored
-                            it.parentId == snapshot.id && it.deletedAt != null -> it.copy(deletedAt = null, updatedAt = now)
+                            it.parentId == snapshot.id && it.deletedAt != null -> it.copy(deletedAt = null, updatedAt = monotonicTs(now, it.effectiveTs()))
                             else -> it
                         }
                     }
@@ -1309,7 +1357,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             current.copy(
                 todos = current.todos.map { t ->
                     if (t.deletedAt == null && (t.id == todoId || t.parentId == todoId)) {
-                        t.copy(planId = resolved, updatedAt = now)
+                        t.copy(planId = resolved, updatedAt = monotonicTs(now, t.effectiveTs()))
                     } else {
                         t
                     }
@@ -1328,7 +1376,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 todos = current.todos.map { t ->
                     if (t.deletedAt == null && (t.id in todoIds || t.parentId in todoIds)) {
                         if (t.id in todoIds) count++
-                        t.copy(planId = resolved, updatedAt = now)
+                        t.copy(planId = resolved, updatedAt = monotonicTs(now, t.effectiveTs()))
                     } else {
                         t
                     }
@@ -1345,7 +1393,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             current.copy(
                 habits = current.habits.map { h ->
                     if (h.deletedAt == null && h.id == habitId) {
-                        h.copy(planId = resolved, updatedAt = now)
+                        h.copy(planId = resolved, updatedAt = monotonicTs(now, h.effectiveTs()))
                     } else {
                         h
                     }
@@ -1357,7 +1405,9 @@ class TodoRepository internal constructor(private val dataDir: File) {
     fun updateStageFocus(text: String) {
         val now = System.currentTimeMillis()
         updateData { current ->
-            current.copy(stageFocus = StageFocus(text = text.trim(), updatedAt = now))
+            val clean = text.trim()
+            if (clean == current.stageFocus.text) current
+            else current.copy(stageFocus = StageFocus(clean, monotonicTs(now, current.stageFocus.updatedAt)))
         }
     }
 
@@ -1426,7 +1476,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 plans = migratedSubPlans + current.plans,
                 todos = current.todos.map { t ->
                     if (t.id == legacy.id || (t.deletedAt == null && t.parentId == legacy.id)) {
-                        t.copy(deletedAt = now, updatedAt = now)
+                        val at = monotonicTs(now, t.effectiveTs())
+                        t.copy(deletedAt = at, updatedAt = at)
                     } else {
                         t
                     }
@@ -1446,7 +1497,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 todos = current.todos.map { t ->
                     if (t.deletedAt == null && t.id in todoIds && (t.planScope == PlanScope.WEEK || t.planScope == PlanScope.MONTH)) {
                         count++
-                        t.copy(planScope = PlanScope.BACKLOG, planTarget = null, updatedAt = now)
+                        t.copy(planScope = PlanScope.BACKLOG, planTarget = null, updatedAt = monotonicTs(now, t.effectiveTs()))
                     } else {
                         t
                     }

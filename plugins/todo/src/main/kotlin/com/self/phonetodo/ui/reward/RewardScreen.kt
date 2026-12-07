@@ -739,10 +739,11 @@ private fun EmptyHintCard(text: String) {
 fun RewardItemEditorSheet(
     editing: RewardItem?,
     onDismiss: () -> Unit,
-    onSave: (RewardItem, autoSaved: Boolean) -> Unit,
+    onSave: (initial: RewardItem?, draft: RewardItem, autoSaved: Boolean) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
     val view = LocalView.current
+    val initial = remember(editing?.id) { editing }
     var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
     var costText by remember(editing?.id) { mutableStateOf((editing?.cost ?: 50).toString()) }
     var note by remember(editing?.id) { mutableStateOf(editing?.note.orEmpty()) }
@@ -764,7 +765,7 @@ fun RewardItemEditorSheet(
         val trimmedName = name.trim()
         val parsedCost = costText.toIntOrNull() ?: 0
         if (trimmedName.isEmpty() || parsedCost <= 0) return null
-        val base = editing ?: RewardItem(id = "", name = trimmedName, cost = parsedCost)
+        val base = initial ?: RewardItem(id = "", name = trimmedName, cost = parsedCost)
         return base.copy(
             name = trimmedName,
             cost = parsedCost,
@@ -774,7 +775,7 @@ fun RewardItemEditorSheet(
     }
 
     fun hasChanges(): Boolean {
-        val current = editing ?: return name.trim().isNotEmpty()
+        val current = initial ?: return name.trim().isNotEmpty()
         return name.trim() != current.name.trim() ||
             (costText.toIntOrNull() ?: 0) != current.cost ||
             note.trim() != current.note.trim() ||
@@ -786,7 +787,7 @@ fun RewardItemEditorSheet(
         draftResolved = true
         val item = buildItemOrNull()
         if (item != null && (editing == null || hasChanges())) {
-            onSave(item, true)
+            onSave(initial, item, true)
         }
     }
 
@@ -966,7 +967,7 @@ fun RewardItemEditorSheet(
                         val item = buildItemOrNull() ?: return@Button
                         draftResolved = true
                         TodoHaptics.confirm(view)
-                        onSave(item, false)
+                        if (initial == null || hasChanges()) onSave(initial, item, false)
                         controller.closeWithAnimation(onDismiss)
                     },
                     shape = RoundedCornerShape(14.dp),

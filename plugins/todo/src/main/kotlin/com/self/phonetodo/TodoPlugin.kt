@@ -89,6 +89,7 @@ import com.self.phonetodo.data.ThoughtRepository
 import com.self.phonetodo.data.TodoRepository
 import com.self.phonetodo.data.UsageRepository
 import com.self.phonetodo.domain.PlannerEngine
+import com.self.phonetodo.domain.editedField
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.JournalEntry
 import com.self.phonetodo.model.PhoneTodoComponentNames
@@ -276,6 +277,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         private set
 
     private var syncDebounceJob: Job? = null
+    private var reminderSyncJob: Job? = null
 
     private var hasOverlayPermState by mutableStateOf(false)
     private var requestedTabState by mutableStateOf<MainTab?>(null)
@@ -404,9 +406,9 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         }
 
 
-        reminderScheduler.syncAll(fireMissed = true)
         usageRepository.refresh()
         activatedFlag = true
+        syncIfStale(minIntervalMs = 0L)
         settleYesterdayPhoneRewards(force = false)
     }
 
@@ -431,9 +433,8 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         hasOverlayPermState = XiaomiPermissionHelper.hasOverlayPermission(activity)
         resumeTickState++
         usageRepository.refresh()
-        reminderScheduler.syncAll(fireMissed = true)
+        syncIfStale(minIntervalMs = 10_000L)
         settleYesterdayPhoneRewards(force = false)
-        syncIfStale()
         ensureMonitorServiceRunning(activity)
     }
 
@@ -507,12 +508,13 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         if (activatedFlag) todoRepository.snoozeReminder(todoId, minutes)
     }
 
-    override fun advanceReminderAfterFired(todoId: String, firedAt: Long) {
-        if (activatedFlag) todoRepository.advanceReminderAfterFired(todoId, firedAt)
-    }
+    override fun advanceReminderAfterFired(todoId: String, firedAt: Long): Todo? =
+        if (activatedFlag) todoRepository.advanceReminderAfterFired(todoId, firedAt) else null
 
     override fun syncReminders(fireMissed: Boolean) {
-        if (activatedFlag && enabledFlag) reminderScheduler.syncAll(fireMissed = fireMissed)
+        if (!activatedFlag || !enabledFlag) return
+        if (fireMissed) syncIfStale(minIntervalMs = 10_000L, onlyIfMissed = true)
+        else reminderScheduler.syncAll(fireMissed = false)
     }
 
     override fun isKeepAliveServiceEnabled(): Boolean =
@@ -541,7 +543,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     override fun onPeriodicTick() {
         if (!activatedFlag || !enabledFlag) return
         usageRepository.refresh()
-        reminderScheduler.syncAll(fireMissed = true)
+        syncReminders(fireMissed = true)
         settleYesterdayPhoneRewards(force = false)
     }
 
@@ -575,14 +577,33 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         }
     }
 
-    fun syncIfStale(minIntervalMs: Long = 60_000L) {
+    @Synchronized
+    private fun syncIfStale(minIntervalMs: Long, onlyIfMissed: Boolean = false) {
         if (!activatedFlag || !enabledFlag) return
-        val s = settingsRepository.settings.value
-        if (!s.githubSyncEnabled) return
-        val last = s.lastSyncAt ?: 0L
-        if (System.currentTimeMillis() - last < minIntervalMs) return
-        pluginScope.launch {
-            githubSyncManager.syncNow()
+        val settings = settingsRepository.settings.value
+        if (!settings.githubSyncEnabled) {
+            reminderScheduler.syncAll(fireMissed = true)
+            return
+        }
+        reminderScheduler.syncAll(fireMissed = false)
+        if (reminderSyncJob?.isActive == true) return
+
+        val now = System.currentTimeMillis()
+        if (onlyIfMissed && todoRepository.data.value.activeTodos().none { todo ->
+                !todo.done && todo.reminder?.nextAt?.let { it <= now } == true
+            }) return
+
+        val last = settings.lastSyncAt
+        if (minIntervalMs > 0L && last != null && now - last in 0L until minIntervalMs) {
+            reminderScheduler.syncAll(fireMissed = true)
+            return
+        }
+        reminderSyncJob = pluginScope.launch {
+            try {
+                githubSyncManager.syncNow()
+            } finally {
+                if (enabledFlag) reminderScheduler.syncAll(fireMissed = true)
+            }
         }
     }
 
@@ -1497,9 +1518,11 @@ private fun TodoPluginRoot(
                             habits = todoData.activeHabits(),
                             initialCreateKind = pendingRuleCreateKind,
                             onInitialCreateConsumed = { pendingRuleCreateKind = null },
-                            onSaveRule = { rule ->
-                                val saved = plugin.rewardRepository.saveRule(rule)
-                                Toast.makeText(activity, "已保存规则「${saved.name}」", Toast.LENGTH_SHORT).show()
+                            onSaveRule = { initial, rule ->
+                                val saved = plugin.rewardRepository.saveRule(initial, rule)
+                                if (saved != null) {
+                                    Toast.makeText(activity, "已保存规则「${saved.name}」", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             onToggleRuleEnabled = { id, enabled ->
                                 plugin.rewardRepository.toggleRuleEnabled(id, enabled)
@@ -1695,44 +1718,24 @@ private fun TodoPluginRoot(
                     showTodoEditor = false
                     returnToParentTodoId = null
                 },
-                onSave = { text, catId, reminder, strongAlert, pinned, pScope, pTarget, pId, autoSaved, closeSheet ->
-                    val target = liveEditing
-                    if (target == null) {
-                        plugin.todoRepository.addTodo(
-                            text = text,
-                            categoryId = catId,
-                            reminder = reminder,
-                            strongAlert = strongAlert,
-                            pinned = pinned,
-                            planScope = pScope,
-                            planTarget = pTarget,
-                            planId = pId,
-                        )
-                    } else {
-                        val saved = plugin.todoRepository.updateTodo(
-                            target.copy(
-                                text = text.trim(),
-                                categoryId = catId,
-                                reminder = reminder,
-                                strongAlert = strongAlert,
-                                pinned = pinned,
-                                planScope = pScope,
-                                planTarget = pTarget,
-                                planId = pId,
-                            ),
-                        )
-                        if (!saved) {
-                            showTodoEditor = false
-                            returnToParentTodoId = null
-                            Toast.makeText(activity, "该待办已删除", Toast.LENGTH_SHORT).show()
-                            return@TodoEditorSheet
-                        }
-                    }
-                    if (closeSheet) {
-                        showTodoEditor = false
-                        returnToParentTodoId = null
-                    }
-                    if (autoSaved) {
+                onSave = { text, catId, reminder, strongAlert, pinned, pScope, pTarget, pId, autoSaved ->
+                    plugin.todoRepository.addTodo(
+                        text = text,
+                        categoryId = catId,
+                        reminder = reminder,
+                        strongAlert = strongAlert,
+                        pinned = pinned,
+                        planScope = pScope,
+                        planTarget = pTarget,
+                        planId = pId,
+                    )
+                    if (autoSaved) Toast.makeText(activity, "已自动保存", Toast.LENGTH_SHORT).show()
+                },
+                onEdit = { todoId, autoSaved, edit ->
+                    val saved = plugin.todoRepository.updateTodo(todoId, edit = edit)
+                    if (!saved) {
+                        Toast.makeText(activity, "该待办已删除", Toast.LENGTH_SHORT).show()
+                    } else if (autoSaved) {
                         Toast.makeText(activity, "已自动保存", Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -1797,7 +1800,7 @@ private fun TodoPluginRoot(
                 todoData.activePlans().firstOrNull { it.id == pid }
             }
             PlanEditorSheet(
-                editingPlan = livePlan,
+                editingPlan = editingPlan,
                 subPlans = liveSubPlans,
                 parentPlanTitle = parentPlanObj?.title,
                 todayKey = todayKey,
@@ -1858,7 +1861,8 @@ private fun TodoPluginRoot(
                     returnToParentPlanId = null
                 },
                 onSave = { title, note, horizonType, periodKey, pinned, initialSubPlans, autoSaved, closeSheet ->
-                    if (livePlan == null) {
+                    val initial = editingPlan
+                    if (initial == null) {
                         plugin.todoRepository.addPlanWithSubPlans(
                             title = title,
                             note = note,
@@ -1868,15 +1872,16 @@ private fun TodoPluginRoot(
                             subPlanTitles = initialSubPlans,
                         )
                     } else {
-                        plugin.todoRepository.updatePlan(
-                            livePlan.copy(
-                                title = title,
-                                note = note,
-                                horizonType = horizonType,
-                                periodKey = periodKey,
-                                pinned = pinned,
-                            ),
-                        )
+                        plugin.todoRepository.updatePlan(initial.id) { current ->
+                            val periodChanged = horizonType != initial.horizonType || periodKey != initial.periodKey
+                            current.copy(
+                                title = editedField(initial.title.trim(), title, current.title),
+                                note = editedField(initial.note.trim(), note, current.note),
+                                horizonType = if (periodChanged) horizonType else current.horizonType,
+                                periodKey = if (periodChanged) periodKey else current.periodKey,
+                                pinned = editedField(initial.pinned, pinned, current.pinned),
+                            )
+                        }
                     }
                     if (closeSheet) {
                         showPlanEditor = false
@@ -1894,7 +1899,7 @@ private fun TodoPluginRoot(
                 thoughtData.activeThoughts().firstOrNull { it.id == et.id } ?: et
             }
             ThoughtEditorSheet(
-                editingThought = liveThought,
+                editingThought = editingThought,
                 onDelete = liveThought?.let { target ->
                     {
                         val deleted = plugin.thoughtRepository.deleteThought(target.id)
@@ -1916,19 +1921,21 @@ private fun TodoPluginRoot(
                     editingThought = null
                 },
                 onSave = { title, content, pinned, autoSaved, closeSheet ->
-                    if (liveThought == null) {
+                    val initial = editingThought
+                    if (initial == null) {
                         plugin.thoughtRepository.addThought(
                             title = title,
                             content = content,
                             pinned = pinned,
                         )
                     } else {
-                        plugin.thoughtRepository.updateThought(
-                            thoughtId = liveThought.id,
-                            title = title,
-                            content = content,
-                            pinned = pinned,
-                        )
+                        plugin.thoughtRepository.updateThought(initial.id) { current ->
+                            current.copy(
+                                title = editedField(initial.title.trim(), title, current.title),
+                                content = editedField(initial.content.trimEnd(), content, current.content),
+                                pinned = editedField(initial.pinned, pinned, current.pinned),
+                            )
+                        }
                     }
                     if (closeSheet) {
                         showThoughtEditor = false
@@ -1946,7 +1953,7 @@ private fun TodoPluginRoot(
                 journalData.activeEntries().firstOrNull { it.id == ej.id } ?: ej
             }
             JournalEditorSheet(
-                editingEntry = liveJournal,
+                editingEntry = editingJournal,
                 todayKey = todayKey,
                 onDelete = liveJournal?.let { target ->
                     {
@@ -1969,7 +1976,8 @@ private fun TodoPluginRoot(
                     editingJournal = null
                 },
                 onSave = { dateKey, title, content, mood, autoSaved, closeSheet ->
-                    if (liveJournal == null) {
+                    val initial = editingJournal
+                    if (initial == null) {
                         plugin.journalRepository.addEntry(
                             dateKey = dateKey,
                             title = title,
@@ -1977,13 +1985,14 @@ private fun TodoPluginRoot(
                             mood = mood,
                         )
                     } else {
-                        plugin.journalRepository.updateEntry(
-                            entryId = liveJournal.id,
-                            dateKey = dateKey,
-                            title = title,
-                            content = content,
-                            mood = mood,
-                        )
+                        plugin.journalRepository.updateEntry(initial.id) { current ->
+                            current.copy(
+                                dateKey = editedField(initial.dateKey, dateKey, current.dateKey),
+                                title = editedField(initial.title.trim(), title, current.title),
+                                content = editedField(initial.content.trimEnd(), content, current.content),
+                                mood = editedField(initial.mood, mood, current.mood),
+                            )
+                        }
                     }
                     if (closeSheet) {
                         showJournalEditor = false
@@ -2006,10 +2015,12 @@ private fun TodoPluginRoot(
                     showRewardEditor = false
                     editingRewardItem = null
                 },
-                onSave = { saved, autoSaved ->
-                    plugin.rewardRepository.saveRewardItem(saved)
-                    val msg = if (autoSaved) "已自动保存" else "已保存奖励「${saved.name}」"
-                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                onSave = { initial, draft, autoSaved ->
+                    val saved = plugin.rewardRepository.saveRewardItem(initial, draft)
+                    if (saved != null) {
+                        val msg = if (autoSaved) "已自动保存" else "已保存奖励「${saved.name}」"
+                        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                    }
                 },
                 onDelete = liveReward?.let { target ->
                     {

@@ -78,7 +78,7 @@ fun JournalEditorSheet(
 ) {
     val view = LocalView.current
 
-    var dateKey by remember(editingEntry?.id, todayKey) {
+    var dateKey by remember(editingEntry?.id) {
         mutableStateOf(editingEntry?.dateKey ?: todayKey)
     }
     var title by remember(editingEntry?.id) { mutableStateOf(editingEntry?.title.orEmpty()) }
@@ -191,7 +191,9 @@ fun JournalEditorSheet(
                         if (canSave) {
                             draftResolved = true
                             TodoHaptics.confirm(view)
-                            onSave(dateKey, title.trim(), contentValue.text.trimEnd(), selectedMood, false, false)
+                            if (editingEntry == null || hasChanges()) {
+                                onSave(dateKey, title.trim(), contentValue.text.trimEnd(), selectedMood, false, false)
+                            }
                             controller.closeWithAnimation(onDismiss)
                         }
                     },

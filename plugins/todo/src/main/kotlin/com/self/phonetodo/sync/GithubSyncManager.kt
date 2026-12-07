@@ -43,6 +43,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -79,7 +80,11 @@ class GithubSyncManager(
         fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?)
     }
 
-    internal data class SyncReport(val uploaded: Boolean, val skippedFiles: List<String>)
+    internal data class SyncReport(
+        val uploaded: Boolean,
+        val skippedFiles: List<String>,
+        val pendingFiles: List<String>,
+    )
 
     companion object {
         const val SYNC_FILE_PATH = "sync-data.json"
@@ -199,32 +204,104 @@ class GithubSyncManager(
             return json.decodeFromJsonElement(serializer, JsonObject(normalized))
         }
 
-        private fun preserveRemoteFields(encoded: JsonElement, remote: JsonElement?): JsonElement = when (encoded) {
+        internal fun preserveRemoteFields(
+            encoded: JsonElement,
+            remote: JsonElement?,
+            path: List<String> = emptyList(),
+        ): JsonElement = when (encoded) {
             is JsonObject -> {
                 val original = (remote as? JsonObject).orEmpty()
                 JsonObject(original + encoded.mapValues { (key, value) ->
-                    when (key) {
-                        "checkUpdatedAt" -> value
-                        "collapsed", "inboxCollapsed" -> original[key] ?: JsonPrimitive(false)
-                        else -> preserveRemoteFields(value, original[key])
+                    when {
+                        path == listOf("habits", "[]") && key == "checkUpdatedAt" -> value
+                        path.isEmpty() && key == "inboxCollapsed" -> original[key] ?: JsonPrimitive(false)
+                        path == listOf("categories", "[]") && key == "collapsed" -> original[key] ?: JsonPrimitive(false)
+                        else -> preserveRemoteFields(value, original[key], path + key)
                     }
                 })
             }
             is JsonArray -> {
                 val byId = (remote as? JsonArray).orEmpty().filterIsInstance<JsonObject>().associateBy { it["id"] }
                 JsonArray(encoded.map { item ->
-                    if (item is JsonObject) preserveRemoteFields(item, byId[item["id"]]) else item
+                    if (item is JsonObject) preserveRemoteFields(item, byId[item["id"]], path + "[]") else item
                 })
             }
             else -> encoded
+        }
+
+        private fun baseRequest(url: String, token: String, noCache: Boolean = true): Request.Builder =
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", "PhoneToDo-Sync")
+                .apply {
+                    if (noCache) {
+                        header("Cache-Control", "no-cache")
+                        header("Pragma", "no-cache")
+                    }
+                }
+
+        internal fun fetchRemoteRawFile(
+            http: OkHttpClient,
+            repo: String,
+            token: String,
+            path: String,
+            verifyMissing: () -> Unit,
+        ): RemoteFile? {
+            val req = baseRequest("https://api.github.com/repos/$repo/contents/$path", token)
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                when (resp.code) {
+                    404 -> {
+                        verifyMissing()
+                        return null
+                    }
+                    401 -> error("Token 无效或已过期")
+                    403 -> error("Token 缺少 Contents 读取权限")
+                    !in 200..299 -> error("读取云端数据失败 (${resp.code})")
+                }
+
+                val body = resp.body?.string().orEmpty()
+                val obj = json.parseToJsonElement(body).jsonObject
+                val sha = obj["sha"]?.jsonPrimitive?.content.orEmpty()
+                val rawBase64 = obj["content"]?.jsonPrimitive?.content.orEmpty()
+                val rawJson = if (rawBase64.isNotBlank()) {
+                    decodeCloudUtf8(Base64.getMimeDecoder().decode(rawBase64))
+                } else {
+                    require(sha.isNotBlank()) { "Missing cloud document SHA" }
+                    downloadBlob(http, repo, token, sha)
+                }
+                return RemoteFile(sha = sha, rawText = rawJson)
+            }
+        }
+
+        private fun downloadBlob(http: OkHttpClient, repo: String, token: String, sha: String): String {
+            val req = baseRequest("https://api.github.com/repos/$repo/git/blobs/$sha", token).get().build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("下载云端大文件失败 (${resp.code})")
+                val blob = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                require(blob["encoding"]?.jsonPrimitive?.content == "base64") { "Unsupported blob encoding" }
+                val content = requireNotNull(blob["content"]).jsonPrimitive.content
+                return decodeCloudUtf8(Base64.getMimeDecoder().decode(content))
+            }
+        }
+
+        private fun decodeCloudUtf8(bytes: ByteArray): String = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (e: CharacterCodingException) {
+            throw IllegalArgumentException("Invalid cloud UTF-8", e)
         }
     }
 
     private class SyncRun(private val repo: String, private val token: String, private val transport: SyncTransport) {
         private var uploaded = false
         private val skippedFiles = mutableListOf<String>()
+        private val pendingFiles = mutableListOf<String>()
 
-        fun report(): SyncReport = SyncReport(uploaded, skippedFiles.toList())
+        fun report(): SyncReport = SyncReport(uploaded, skippedFiles.toList(), pendingFiles.toList())
 
         fun <T> sync(
             path: String,
@@ -260,19 +337,22 @@ class GithubSyncManager(
                     try {
                         transport.putRemoteFile(repo, token, path, content, file?.sha)
                         uploaded = true
-                    } catch (e: ShaConflictException) {
-                        if (round == 2) throw e
+                    } catch (_: ShaConflictException) {
+                        if (round == 2) pendingFiles.add(path)
                         return@repeat
                     }
                 }
                 // Use the original remote snapshot to retain cancellation evidence even when the merge prunes its log.
                 if (equal(applyRemote(remote, now), merged)) return
+                if (round == 2) pendingFiles.add(path)
             }
         }
     }
 
     private val syncMutex = Mutex()
     private val http = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .retryOnConnectionFailure(true)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -280,7 +360,8 @@ class GithubSyncManager(
 
     private val httpTransport = object : SyncTransport {
         override fun verifyPrivateRepo(repo: String, token: String) = verifyRepoAccess(repo, token)
-        override fun fetchRemoteFile(repo: String, token: String, path: String): RemoteFile? = fetchRemoteRawFile(repo, token, path)
+        override fun fetchRemoteFile(repo: String, token: String, path: String): RemoteFile? =
+            fetchRemoteRawFile(http, repo, token, path) { verifyRepoAccess(repo, token) }
         override fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?) =
             putRemoteFileAtPath(repo, token, path, content, sha)
     }
@@ -339,15 +420,19 @@ class GithubSyncManager(
                     repo, token, todoRepository, httpTransport, rewardRepository, thoughtRepository, journalRepository,
                 )
                 val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                val warnings = buildList {
+                    if (report.skippedFiles.isNotEmpty()) add("已跳过无法解码的云文件 ${report.skippedFiles.joinToString()}")
+                    if (report.pendingFiles.isNotEmpty()) add("仍有本地改动待上传 ${report.pendingFiles.joinToString()}")
+                }
                 val statusMsg = when {
-                    report.skippedFiles.isNotEmpty() -> "同步警告：已跳过无法解码的云文件 ${report.skippedFiles.joinToString()} ($timeStr)"
+                    warnings.isNotEmpty() -> "同步警告：${warnings.joinToString("；")} ($timeStr)"
                     report.uploaded -> "同步成功 ($timeStr)"
                     else -> "已是最新 ($timeStr)"
                 }
                 val now = System.currentTimeMillis()
                 settingsRepository.update {
                     it.copy(
-                        lastSyncAt = now,
+                        lastSyncAt = if (warnings.isEmpty()) now else it.lastSyncAt,
                         lastSyncStatus = statusMsg,
                     )
                 }
@@ -359,14 +444,6 @@ class GithubSyncManager(
             }
         }
     }
-
-    private fun baseRequest(url: String, token: String): Request.Builder =
-        Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "PhoneToDo-Sync")
 
     private fun verifyRepoAccess(repo: String, token: String) {
         val req = baseRequest("https://api.github.com/repos/$repo", token).get().build()
@@ -387,49 +464,6 @@ class GithubSyncManager(
         }
     }
 
-    private fun fetchRemoteRawFile(repo: String, token: String, path: String): RemoteFile? {
-        val req = baseRequest("https://api.github.com/repos/$repo/contents/$path", token)
-            .get()
-            .build()
-        http.newCall(req).execute().use { resp ->
-            when (resp.code) {
-                404 -> {
-                    verifyRepoAccess(repo, token)
-                    return null
-                }
-                401 -> error("Token 无效或已过期")
-                403 -> error("Token 缺少 Contents 读取权限")
-                !in 200..299 -> error("读取云端数据失败 (${resp.code})")
-            }
-
-            val body = resp.body?.string().orEmpty()
-            val obj = json.parseToJsonElement(body).jsonObject
-            val sha = obj["sha"]?.jsonPrimitive?.content.orEmpty()
-            val rawBase64 = obj["content"]?.jsonPrimitive?.content.orEmpty()
-            val rawJson = if (rawBase64.isNotBlank()) {
-                decodeCloudUtf8(Base64.getMimeDecoder().decode(rawBase64))
-            } else {
-                val downloadUrl = obj["download_url"]?.jsonPrimitive?.content.orEmpty()
-                if (downloadUrl.isNotBlank()) downloadRawUrl(downloadUrl, token) else ""
-            }
-            return RemoteFile(sha = sha, rawText = rawJson)
-        }
-    }
-
-    private fun downloadRawUrl(url: String, token: String): String {
-        val req = baseRequest(url, token).get().build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("下载云端大文件失败 (${resp.code})")
-            return decodeCloudUtf8(resp.body?.bytes() ?: byteArrayOf())
-        }
-    }
-
-    private fun decodeCloudUtf8(bytes: ByteArray): String = try {
-        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-    } catch (e: CharacterCodingException) {
-        throw IllegalArgumentException("Invalid cloud UTF-8", e)
-    }
-
     private fun putRemoteFileAtPath(repo: String, token: String, path: String, content: String, sha: String?) {
         val encoded = Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
@@ -441,7 +475,7 @@ class GithubSyncManager(
             }
         }.toString()
 
-        val req = baseRequest("https://api.github.com/repos/$repo/contents/$path", token)
+        val req = baseRequest("https://api.github.com/repos/$repo/contents/$path", token, noCache = false)
             .put(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 

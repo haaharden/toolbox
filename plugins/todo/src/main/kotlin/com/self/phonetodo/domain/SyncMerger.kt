@@ -5,6 +5,7 @@ import com.self.phonetodo.model.DATA_VERSION
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.Memo
 import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.RepeatKind
 import com.self.phonetodo.model.StageFocus
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
@@ -18,8 +19,26 @@ object SyncMerger {
     private val categoryOrder = syncRecordOrder(Category.serializer(), Category::deletedAt) {
         maxOf(it.updatedAt, it.deletedAt ?: 0L)
     }
-    private val todoOrder = syncRecordOrder(Todo.serializer(), Todo::deletedAt) {
-        maxOf(it.createdAt, it.updatedAt, it.doneAt ?: 0L, it.deletedAt ?: 0L)
+    private val todoOrder = compareBy<Todo> { it.effectiveTs() }
+        .thenBy { it.deletedAt != null }
+        .thenComparator(::compareReminderProgress)
+        .thenComparator { a, b -> compareSyncPayload(a, b, Todo.serializer()) }
+
+    private fun compareReminderProgress(a: Todo, b: Todo): Int {
+        if (a.deletedAt != null || b.deletedAt != null) return 0
+        val left = a.reminder ?: return 0
+        val right = b.reminder ?: return 0
+        if (a.copy(reminder = left.copy(lastFiredAt = null, nextAt = null)) !=
+            b.copy(reminder = right.copy(lastFiredAt = null, nextAt = null))
+        ) return 0
+
+        val firedOrder = (left.lastFiredAt ?: -1L).compareTo(right.lastFiredAt ?: -1L)
+        if (firedOrder != 0) return firedOrder
+        return if (left.repeat.kind == RepeatKind.NONE) {
+            (left.nextAt == null).compareTo(right.nextAt == null)
+        } else {
+            (left.nextAt ?: -1L).compareTo(right.nextAt ?: -1L)
+        }
     }
     private val habitOrder = syncRecordOrder(Habit.serializer(), Habit::deletedAt) {
         maxOf(it.createdAt, it.updatedAt, it.deletedAt ?: 0L)

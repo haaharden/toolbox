@@ -5,7 +5,6 @@ import android.content.Intent
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
 import com.self.toolbox.pluginapi.TodoReminderBroadcastHandler
 import com.self.toolbox.pluginapi.findToolboxService
-import kotlin.math.abs
 
 object ReminderIntentConstants {
     const val ACTION_FIRE_REMINDER = "com.self.phonetodo.ACTION_FIRE_REMINDER"
@@ -41,16 +40,12 @@ class ReminderBroadcastDelegate : TodoReminderBroadcastHandler {
 
         when (intent.action) {
             ReminderIntentConstants.ACTION_FIRE_REMINDER -> {
-                val firedAt = intent.getLongExtra(ReminderIntentConstants.EXTRA_FIRED_AT, System.currentTimeMillis())
-                val todo = host.findActiveTodo(todoId)
-                val expectedAt = todo?.reminder?.nextAt
-                if (todo != null && !todo.done && expectedAt != null && abs(expectedAt - firedAt) <= 10_000L) {
-                    if (todo.strongAlert) {
-                        StrongAlertAudioController.acquireCpuWakeLockBriefly(context)
-                    }
-                    NotificationHelper.showTodoReminder(context, todo, late = false, delayMs = 0L)
-                    host.advanceReminderAfterFired(todo.id, expectedAt)
+                val firedAt = intent.getLongExtra(ReminderIntentConstants.EXTRA_FIRED_AT, Long.MIN_VALUE)
+                val todo = host.advanceReminderAfterFired(todoId, firedAt) ?: return
+                if (todo.strongAlert) {
+                    StrongAlertAudioController.acquireCpuWakeLockBriefly(context)
                 }
+                NotificationHelper.showTodoReminder(context, todo, late = false, delayMs = 0L)
             }
 
             ReminderIntentConstants.ACTION_MARK_DONE -> {

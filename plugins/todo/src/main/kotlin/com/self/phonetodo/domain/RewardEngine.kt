@@ -22,6 +22,7 @@ import com.self.phonetodo.model.UsageMetricProgress
 object RewardEngine {
 
     private const val LEDGER_MAX_ENTRIES = 600
+    private val defaultRuleOffsets = listOf(0, 1, 2, 3, 10, 11, 12, 13, 20, 21, 22, 30, 31, 32, 33)
     private val ruleOrder = syncRecordOrder(RewardRule.serializer(), RewardRule::deletedAt) {
         maxOf(it.createdAt, it.updatedAt, it.deletedAt ?: 0L)
     }
@@ -34,15 +35,15 @@ object RewardEngine {
         compareSyncPayload(a.copy(revokedAt = null), b.copy(revokedAt = null), RewardLedgerEntry.serializer())
     }
 
-    fun defaultRewardData(nowMs: Long = System.currentTimeMillis()): RewardData = RewardData(
+    fun defaultRewardData(): RewardData = RewardData(
         version = REWARD_DATA_VERSION,
-        rules = defaultRules(nowMs),
-        rewards = defaultRewards(nowMs),
+        rules = defaultRules(),
+        rewards = defaultRewards(),
         ledger = emptyList(),
         settledUsageDays = emptyList(),
     )
 
-    fun defaultRules(nowMs: Long = System.currentTimeMillis()): List<RewardRule> = listOf(
+    fun defaultRules(): List<RewardRule> = listOf(
         // 1. One-tap Manual Actions (ADHD-friendly: reward starting & studying!)
         RewardRule(
             id = "rule_manual_study",
@@ -51,8 +52,6 @@ object RewardEngine {
             triggerKind = RewardTriggerKind.MANUAL_ACTION,
             dailyLimit = 6,
             iconKey = "study",
-            createdAt = nowMs,
-            updatedAt = nowMs,
         ),
         RewardRule(
             id = "rule_manual_start",
@@ -61,8 +60,6 @@ object RewardEngine {
             triggerKind = RewardTriggerKind.MANUAL_ACTION,
             dailyLimit = 5,
             iconKey = "bolt",
-            createdAt = nowMs + 1,
-            updatedAt = nowMs + 1,
         ),
         RewardRule(
             id = "rule_manual_exercise",
@@ -71,8 +68,6 @@ object RewardEngine {
             triggerKind = RewardTriggerKind.MANUAL_ACTION,
             dailyLimit = 2,
             iconKey = "fitness",
-            createdAt = nowMs + 2,
-            updatedAt = nowMs + 2,
         ),
         RewardRule(
             id = "rule_manual_putdown",
@@ -81,8 +76,6 @@ object RewardEngine {
             triggerKind = RewardTriggerKind.MANUAL_ACTION,
             dailyLimit = 2,
             iconKey = "phone",
-            createdAt = nowMs + 3,
-            updatedAt = nowMs + 3,
         ),
         // 2. Todo auto-link rules
         RewardRule(
@@ -93,8 +86,6 @@ object RewardEngine {
             dailyLimit = 12,
             iconKey = "check",
             todoScope = TodoMatchScope.TOP_LEVEL_ONLY,
-            createdAt = nowMs + 10,
-            updatedAt = nowMs + 10,
         ),
         RewardRule(
             id = "rule_todo_pinned",
@@ -104,8 +95,6 @@ object RewardEngine {
             dailyLimit = 6,
             iconKey = "star",
             todoScope = TodoMatchScope.PINNED_ONLY,
-            createdAt = nowMs + 11,
-            updatedAt = nowMs + 11,
         ),
         RewardRule(
             id = "rule_todo_subtask",
@@ -115,8 +104,6 @@ object RewardEngine {
             dailyLimit = 15,
             iconKey = "check",
             todoScope = TodoMatchScope.SUBTASK_ONLY,
-            createdAt = nowMs + 12,
-            updatedAt = nowMs + 12,
         ),
         RewardRule(
             id = "rule_todo_study_kw",
@@ -127,8 +114,6 @@ object RewardEngine {
             iconKey = "study",
             todoScope = TodoMatchScope.ANY,
             keyword = "学习,阅读,背单词,复习,看书",
-            createdAt = nowMs + 13,
-            updatedAt = nowMs + 13,
         ),
         // 3. Habit & Plan auto-link rules
         RewardRule(
@@ -137,8 +122,6 @@ object RewardEngine {
             points = 10,
             triggerKind = RewardTriggerKind.HABIT_CHECKIN,
             iconKey = "flame",
-            createdAt = nowMs + 20,
-            updatedAt = nowMs + 20,
         ),
         RewardRule(
             id = "rule_plan_sub",
@@ -147,8 +130,6 @@ object RewardEngine {
             triggerKind = RewardTriggerKind.PLAN_COMPLETE,
             iconKey = "flag",
             planScope = PlanMatchScope.SUBPLAN_ONLY,
-            createdAt = nowMs + 21,
-            updatedAt = nowMs + 21,
         ),
         RewardRule(
             id = "rule_plan_main",
@@ -157,8 +138,6 @@ object RewardEngine {
             triggerKind = RewardTriggerKind.PLAN_COMPLETE,
             iconKey = "trophy",
             planScope = PlanMatchScope.TOP_LEVEL_ONLY,
-            createdAt = nowMs + 22,
-            updatedAt = nowMs + 22,
         ),
         // 4. Phone discipline rules (tiered by default to prevent all-or-nothing relapse)
         RewardRule(
@@ -170,8 +149,6 @@ object RewardEngine {
             usageMetric = PhoneUsageMetric.UNLOCKS_UNDER,
             maxUnlocks = 25,
             tierGroup = true,
-            createdAt = nowMs + 30,
-            updatedAt = nowMs + 30,
         ),
         RewardRule(
             id = "rule_usage_unlocks_40",
@@ -182,8 +159,6 @@ object RewardEngine {
             usageMetric = PhoneUsageMetric.UNLOCKS_UNDER,
             maxUnlocks = 40,
             tierGroup = true,
-            createdAt = nowMs + 31,
-            updatedAt = nowMs + 31,
         ),
         RewardRule(
             id = "rule_usage_screen_120",
@@ -194,8 +169,6 @@ object RewardEngine {
             usageMetric = PhoneUsageMetric.SCREEN_MINUTES_UNDER,
             maxScreenMinutes = 120,
             tierGroup = true,
-            createdAt = nowMs + 32,
-            updatedAt = nowMs + 32,
         ),
         RewardRule(
             id = "rule_usage_screen_210",
@@ -206,20 +179,19 @@ object RewardEngine {
             usageMetric = PhoneUsageMetric.SCREEN_MINUTES_UNDER,
             maxScreenMinutes = 210,
             tierGroup = true,
-            createdAt = nowMs + 33,
-            updatedAt = nowMs + 33,
         ),
-    )
+    ).mapIndexed { index, rule ->
+        val at = 1L + defaultRuleOffsets[index]
+        rule.copy(createdAt = at, updatedAt = at)
+    }
 
-    fun defaultRewards(nowMs: Long = System.currentTimeMillis()): List<RewardItem> = listOf(
+    fun defaultRewards(): List<RewardItem> = listOf(
         RewardItem(
             id = "reward_video_20m",
             name = "心安理得刷 20 分钟视频",
             cost = 30,
             note = "光明正大放松，不带愧疚感",
             iconKey = "video",
-            createdAt = nowMs,
-            updatedAt = nowMs,
         ),
         RewardItem(
             id = "reward_coffee",
@@ -227,8 +199,6 @@ object RewardEngine {
             cost = 80,
             note = "给自己一点切实的仪式感",
             iconKey = "coffee",
-            createdAt = nowMs + 1,
-            updatedAt = nowMs + 1,
         ),
         RewardItem(
             id = "reward_treat",
@@ -236,8 +206,6 @@ object RewardEngine {
             cost = 120,
             note = "奖励认真生活的自己",
             iconKey = "food",
-            createdAt = nowMs + 2,
-            updatedAt = nowMs + 2,
         ),
         RewardItem(
             id = "reward_game",
@@ -245,10 +213,11 @@ object RewardEngine {
             cost = 200,
             note = "攒够大额积分，痛快玩一场",
             iconKey = "game",
-            createdAt = nowMs + 3,
-            updatedAt = nowMs + 3,
         ),
-    )
+    ).mapIndexed { index, item ->
+        val at = index + 1L
+        item.copy(createdAt = at, updatedAt = at)
+    }
 
     fun parseKeywords(raw: String): List<String> = raw
         .split(",", "，", "/", "|", "、", "\n", " ")
