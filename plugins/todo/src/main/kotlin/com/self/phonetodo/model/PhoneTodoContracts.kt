@@ -18,7 +18,7 @@ interface PhoneTodoRuntimeHost {
     fun findActiveTodo(todoId: String): Todo?
     fun toggleTodoDone(todoId: String)
     fun snoozeReminder(todoId: String, minutes: Long)
-    fun advanceReminderAfterFired(todoId: String, firedAt: Long)
+    fun advanceReminderAfterFired(todoId: String, firedAt: Long): Todo?
     fun syncReminders(fireMissed: Boolean = false)
     fun isKeepAliveServiceEnabled(): Boolean
     fun onScreenOff()

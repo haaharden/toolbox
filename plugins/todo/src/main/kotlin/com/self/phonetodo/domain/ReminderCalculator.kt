@@ -37,6 +37,21 @@ object ReminderCalculator {
 
     private val WEEKDAY_NAMES = arrayOf("日", "一", "二", "三", "四", "五", "六")
 
+    internal fun needsPullBeforeMissedReminders(
+        todos: List<Todo>,
+        nowMs: Long,
+        lastSyncAt: Long?,
+        minIntervalMs: Long,
+        onlyIfMissed: Boolean,
+    ): Boolean {
+        if (!onlyIfMissed && (minIntervalMs == 0L || lastSyncAt == null || nowMs - lastSyncAt !in 0L until minIntervalMs)) {
+            return true
+        }
+        return todos.any { todo ->
+            todo.deletedAt == null && !todo.done && todo.reminder?.nextAt?.let { it <= nowMs } == true
+        }
+    }
+
     fun systemTimeZone(): String = ZoneId.systemDefault().id
 
     fun tzLabel(tz: String): String = TIME_ZONES.firstOrNull { it.id == tz }?.label ?: tz

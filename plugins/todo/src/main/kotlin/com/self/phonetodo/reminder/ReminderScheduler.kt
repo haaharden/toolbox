@@ -58,14 +58,14 @@ class ReminderScheduler(
 
         // Fire missed reminders and write back strictly OUTSIDE scheduleLock
         for ((todo, nextAt) in missed) {
+            val fired = todoRepository.advanceReminderAfterFired(todo.id, nextAt, now) ?: continue
             val delayMs = (now - nextAt).coerceAtLeast(0L)
             NotificationHelper.showTodoReminder(
                 context = context,
-                todo = todo,
+                todo = fired,
                 late = delayMs > 90_000L,
                 delayMs = delayMs,
             )
-            todoRepository.advanceReminderAfterFired(todo.id, nextAt)
         }
     }
 

@@ -1,6 +1,9 @@
 package com.self.phonetodo.data
 
 import android.content.Context
+import com.self.phonetodo.domain.editedField
+import com.self.phonetodo.domain.effectiveTs
+import com.self.phonetodo.domain.monotonicTs
 import com.self.phonetodo.domain.RewardEngine
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.Plan
@@ -90,7 +93,9 @@ class RewardRepository internal constructor(private val dataDir: File) {
         transform: (RewardData) -> RewardData,
     ): RewardData {
         val next = synchronized(lock) {
-            val updated = transform(_data.value).copy(version = REWARD_DATA_VERSION)
+            val current = _data.value
+            val updated = transform(current).copy(version = REWARD_DATA_VERSION)
+            if (updated == current) return current
             writeAtomically(updated)
             _data.value = updated
             updated
@@ -153,10 +158,12 @@ class RewardRepository internal constructor(private val dataDir: File) {
         nowMs: Long = System.currentTimeMillis(),
     ): Int {
         var reversed = 0
-        val prefix = if (dayKey != null) "todo:$todoId:$dayKey:" else "todo:$todoId:"
+        val prefix = "todo:$todoId:"
         mutate { cur ->
-            val matchingIds = cur.activeLedger()
-                .filter { it.sourceKey?.startsWith(prefix) == true }
+            val candidates = cur.activeLedger().filter { it.sourceKey?.startsWith(prefix) == true }
+            val day = dayKey ?: candidates.maxOfOrNull { it.dayKey } ?: return@mutate cur
+            val matchingIds = candidates.asSequence()
+                .filter { it.dayKey == day }
                 .map { it.id }
                 .toSet()
             if (matchingIds.isEmpty()) return@mutate cur
@@ -168,7 +175,7 @@ class RewardRepository internal constructor(private val dataDir: File) {
                     entry
                 }
             }
-            cur.copy(ledger = nextLedger)
+            cur.copy(ledger = RewardEngine.normalizeLedger(nextLedger))
         }
         return reversed
     }
@@ -476,7 +483,13 @@ class RewardRepository internal constructor(private val dataDir: File) {
 
     // ─── Dynamic Rule & Reward Pool CRUD ─────────────────────────────────────
 
-    fun saveRule(rule: RewardRule, nowMs: Long = System.currentTimeMillis()): RewardRule {
+    fun saveRule(rule: RewardRule, nowMs: Long = System.currentTimeMillis()): RewardRule =
+        persistRule(rule, null, nowMs) ?: rule
+
+    internal fun saveRule(initial: RewardRule?, draft: RewardRule): RewardRule? =
+        persistRule(draft, initial, System.currentTimeMillis())
+
+    private fun persistRule(rule: RewardRule, initial: RewardRule?, nowMs: Long): RewardRule? {
         val clean = rule.copy(
             id = rule.id.ifBlank { newId("rule") },
             name = rule.name.trim(),
@@ -484,26 +497,55 @@ class RewardRepository internal constructor(private val dataDir: File) {
             dailyLimit = rule.dailyLimit?.takeIf { it > 0 },
             maxUnlocks = rule.maxUnlocks.coerceIn(1, 500),
             maxScreenMinutes = rule.maxScreenMinutes.coerceIn(5, 1440),
-            updatedAt = nowMs,
-            deletedAt = null,
         )
+        var saved: RewardRule? = null
         mutate { cur ->
-            val exists = cur.rules.any { it.id == clean.id }
-            val next = if (exists) {
-                cur.rules.map { if (it.id == clean.id) clean else it }
-            } else {
-                cur.rules + clean.copy(createdAt = nowMs)
+            val current = cur.rules.firstOrNull { it.id == clean.id }
+            if (current?.deletedAt != null) return@mutate cur
+            if (current == null) {
+                if (initial != null) return@mutate cur
+                val created = clean.copy(createdAt = nowMs, updatedAt = nowMs, deletedAt = null)
+                saved = created
+                return@mutate cur.copy(rules = cur.rules + created)
             }
-            cur.copy(rules = next)
+            val draft = if (initial == null) clean else {
+                current.copy(
+                    name = editedField(initial.name.trim(), clean.name, current.name),
+                    points = editedField(initial.points.coerceIn(1, 9999), clean.points, current.points),
+                    triggerKind = editedField(initial.triggerKind, clean.triggerKind, current.triggerKind),
+                    dailyLimit = editedField(initial.dailyLimit?.takeIf { it > 0 }, clean.dailyLimit, current.dailyLimit),
+                    iconKey = editedField(initial.iconKey, clean.iconKey, current.iconKey),
+                    todoScope = editedField(initial.todoScope, clean.todoScope, current.todoScope),
+                    categoryId = editedField(initial.categoryId, clean.categoryId, current.categoryId),
+                    planId = editedField(initial.planId, clean.planId, current.planId),
+                    keyword = editedField(initial.keyword.trim(), clean.keyword, current.keyword),
+                    habitId = editedField(initial.habitId, clean.habitId, current.habitId),
+                    planScope = editedField(initial.planScope, clean.planScope, current.planScope),
+                    usageMetric = editedField(initial.usageMetric, clean.usageMetric, current.usageMetric),
+                    maxUnlocks = editedField(initial.maxUnlocks.coerceIn(1, 500), clean.maxUnlocks, current.maxUnlocks),
+                    maxScreenMinutes = editedField(initial.maxScreenMinutes.coerceIn(5, 1440), clean.maxScreenMinutes, current.maxScreenMinutes),
+                    tierGroup = editedField(initial.tierGroup, clean.tierGroup, current.tierGroup),
+                )
+            }
+            val normalized = draft.copy(createdAt = current.createdAt, updatedAt = current.updatedAt, deletedAt = null)
+            if (normalized == current) {
+                saved = current
+                return@mutate cur
+            }
+            val updated = normalized.copy(updatedAt = monotonicTs(nowMs, current.effectiveTs()))
+            saved = updated
+            cur.copy(rules = cur.rules.map { if (it.id == current.id) updated else it })
         }
-        return clean
+        return saved
     }
 
     fun toggleRuleEnabled(ruleId: String, enabled: Boolean, nowMs: Long = System.currentTimeMillis()) {
         mutate { cur ->
             cur.copy(
                 rules = cur.rules.map { r ->
-                    if (r.id == ruleId) r.copy(enabled = enabled, updatedAt = nowMs) else r
+                    if (r.id == ruleId && r.deletedAt == null && r.enabled != enabled) {
+                        r.copy(enabled = enabled, updatedAt = monotonicTs(nowMs, r.effectiveTs()))
+                    } else r
                 },
             )
         }
@@ -513,38 +555,67 @@ class RewardRepository internal constructor(private val dataDir: File) {
         mutate { cur ->
             cur.copy(
                 rules = cur.rules.map { r ->
-                    if (r.id == ruleId) r.copy(deletedAt = nowMs, updatedAt = nowMs) else r
+                    if (r.id == ruleId && r.deletedAt == null) {
+                        val at = monotonicTs(nowMs, r.effectiveTs())
+                        r.copy(deletedAt = at, updatedAt = at)
+                    } else r
                 },
             )
         }
     }
 
-    fun saveRewardItem(item: RewardItem, nowMs: Long = System.currentTimeMillis()): RewardItem {
+    fun saveRewardItem(item: RewardItem, nowMs: Long = System.currentTimeMillis()): RewardItem =
+        persistRewardItem(item, null, nowMs) ?: item
+
+    internal fun saveRewardItem(initial: RewardItem?, draft: RewardItem): RewardItem? =
+        persistRewardItem(draft, initial, System.currentTimeMillis())
+
+    private fun persistRewardItem(item: RewardItem, initial: RewardItem?, nowMs: Long): RewardItem? {
         val clean = item.copy(
             id = item.id.ifBlank { newId("rew") },
             name = item.name.trim(),
             cost = item.cost.coerceIn(1, 99999),
             note = item.note.trim(),
-            updatedAt = nowMs,
-            deletedAt = null,
         )
+        var saved: RewardItem? = null
         mutate { cur ->
-            val exists = cur.rewards.any { it.id == clean.id }
-            val next = if (exists) {
-                cur.rewards.map { if (it.id == clean.id) clean else it }
-            } else {
-                cur.rewards + clean.copy(createdAt = nowMs)
+            val current = cur.rewards.firstOrNull { it.id == clean.id }
+            if (current?.deletedAt != null) return@mutate cur
+            if (current == null) {
+                if (initial != null) return@mutate cur
+                val created = clean.copy(createdAt = nowMs, updatedAt = nowMs, deletedAt = null)
+                saved = created
+                return@mutate cur.copy(rewards = cur.rewards + created)
             }
-            cur.copy(rewards = next)
+            val draft = if (initial == null) clean else {
+                current.copy(
+                    name = editedField(initial.name.trim(), clean.name, current.name),
+                    cost = editedField(initial.cost.coerceIn(1, 99999), clean.cost, current.cost),
+                    note = editedField(initial.note.trim(), clean.note, current.note),
+                    iconKey = editedField(initial.iconKey, clean.iconKey, current.iconKey),
+                    enabled = editedField(initial.enabled, clean.enabled, current.enabled),
+                )
+            }
+            val normalized = draft.copy(createdAt = current.createdAt, updatedAt = current.updatedAt, deletedAt = null)
+            if (normalized == current) {
+                saved = current
+                return@mutate cur
+            }
+            val updated = normalized.copy(updatedAt = monotonicTs(nowMs, current.effectiveTs()))
+            saved = updated
+            cur.copy(rewards = cur.rewards.map { if (it.id == current.id) updated else it })
         }
-        return clean
+        return saved
     }
 
     fun deleteRewardItem(itemId: String, nowMs: Long = System.currentTimeMillis()) {
         mutate { cur ->
             cur.copy(
                 rewards = cur.rewards.map { item ->
-                    if (item.id == itemId) item.copy(deletedAt = nowMs, updatedAt = nowMs) else item
+                    if (item.id == itemId && item.deletedAt == null) {
+                        val at = monotonicTs(nowMs, item.effectiveTs())
+                        item.copy(deletedAt = at, updatedAt = at)
+                    } else item
                 },
             )
         }

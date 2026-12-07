@@ -80,13 +80,13 @@ fun ThoughtEditorSheet(
 
     fun resolvedTitle(): String {
         val trimmed = title.trim()
-        if (trimmed.isNotEmpty()) return trimmed
+        if (trimmed.isNotEmpty() || editingThought?.title?.isBlank() == true) return trimmed
         val preview = ThoughtEngine.previewLine(contentValue.text)
         return preview.take(20)
     }
 
     fun hasChanges(): Boolean {
-        val cleanTitle = resolvedTitle()
+        val cleanTitle = title.trim()
         val cleanContent = contentValue.text.trimEnd()
         val current = editingThought ?: return cleanTitle.isNotEmpty() || cleanContent.isNotEmpty()
         return cleanTitle != current.title.trim() ||
@@ -99,7 +99,7 @@ fun ThoughtEditorSheet(
         draftResolved = true
         val cleanTitle = resolvedTitle()
         val cleanContent = contentValue.text.trimEnd()
-        val shouldSave = cleanTitle.isNotEmpty() && (editingThought == null || hasChanges())
+        val shouldSave = (cleanTitle.isNotEmpty() || (editingThought != null && cleanContent.isNotBlank())) && hasChanges()
         if (shouldSave) {
             onSave(cleanTitle, cleanContent, pinned, true, false)
         }
@@ -176,10 +176,12 @@ fun ThoughtEditorSheet(
                     enabled = canSave,
                     onClick = {
                         val cleanTitle = resolvedTitle()
-                        if (cleanTitle.isNotEmpty()) {
+                        if (cleanTitle.isNotEmpty() || (editingThought != null && canSave)) {
                             draftResolved = true
                             TodoHaptics.confirm(view)
-                            onSave(cleanTitle, contentValue.text.trimEnd(), pinned, false, false)
+                            if (editingThought == null || hasChanges()) {
+                                onSave(cleanTitle, contentValue.text.trimEnd(), pinned, false, false)
+                            }
                             controller.closeWithAnimation(onDismiss)
                         }
                     },

@@ -82,7 +82,7 @@ fun RewardRulesScreen(
     habits: List<Habit>,
     initialCreateKind: RewardTriggerKind? = null,
     onInitialCreateConsumed: () -> Unit = {},
-    onSaveRule: (RewardRule) -> Unit,
+    onSaveRule: (initial: RewardRule?, draft: RewardRule) -> Unit,
     onToggleRuleEnabled: (String, Boolean) -> Unit,
     onDeleteRule: (String) -> Unit,
     onBack: () -> Unit,
@@ -251,9 +251,7 @@ fun RewardRulesScreen(
                 plans = plans,
                 habits = habits,
                 onDismiss = { showEditor = false },
-                onSave = { saved ->
-                    onSaveRule(saved)
-                },
+                onSave = onSaveRule,
                 onDelete = editingRule?.let { target ->
                     {
                         onDeleteRule(target.id)
@@ -319,10 +317,11 @@ private fun RewardRuleEditorSheet(
     plans: List<Plan>,
     habits: List<Habit>,
     onDismiss: () -> Unit,
-    onSave: (RewardRule) -> Unit,
+    onSave: (initial: RewardRule?, draft: RewardRule) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
     val view = LocalView.current
+    val initial = remember(editing?.id, defaultKind) { editing }
     val chipColors = warmStudioFilterChipColors()
     var kind by remember(editing?.id, defaultKind) { mutableStateOf(editing?.triggerKind ?: defaultKind) }
     var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
@@ -351,7 +350,7 @@ private fun RewardRuleEditorSheet(
         val trimmedName = name.trim()
         val parsedPoints = pointsText.toIntOrNull() ?: 0
         if (trimmedName.isEmpty() || parsedPoints <= 0) return null
-        val base = editing ?: RewardRule(
+        val base = initial ?: RewardRule(
             id = "",
             name = trimmedName,
             points = parsedPoints,
@@ -361,7 +360,7 @@ private fun RewardRuleEditorSheet(
             name = trimmedName,
             points = parsedPoints,
             triggerKind = kind,
-            dailyLimit = if (kind == RewardTriggerKind.PHONE_USAGE) null else dailyLimitText.toIntOrNull(),
+            dailyLimit = if (kind == RewardTriggerKind.PHONE_USAGE && kind != initial?.triggerKind) null else dailyLimitText.toIntOrNull(),
             iconKey = iconKey,
             todoScope = todoScope,
             categoryId = categoryId,
@@ -377,11 +376,11 @@ private fun RewardRuleEditorSheet(
     }
 
     fun hasChanges(): Boolean {
-        val current = editing ?: return name.trim().isNotEmpty()
+        val current = initial ?: return name.trim().isNotEmpty()
         return kind != current.triggerKind ||
             name.trim() != current.name.trim() ||
             (pointsText.toIntOrNull() ?: 0) != current.points ||
-            (if (kind == RewardTriggerKind.PHONE_USAGE) null else dailyLimitText.toIntOrNull()) != current.dailyLimit ||
+            dailyLimitText.toIntOrNull() != current.dailyLimit ||
             iconKey != current.iconKey ||
             todoScope != current.todoScope ||
             categoryId != current.categoryId ||
@@ -399,8 +398,8 @@ private fun RewardRuleEditorSheet(
         if (draftResolved) return
         draftResolved = true
         val built = buildRuleOrNull()
-        if (built != null && (editing == null || hasChanges())) {
-            onSave(built)
+        if (built != null && (initial == null || hasChanges())) {
+            onSave(initial, built)
         }
     }
 
@@ -824,7 +823,7 @@ private fun RewardRuleEditorSheet(
                         val built = buildRuleOrNull() ?: return@Button
                         draftResolved = true
                         TodoHaptics.confirm(view)
-                        onSave(built)
+                        if (initial == null || hasChanges()) onSave(initial, built)
                         controller.closeWithAnimation(onDismiss)
                     },
                     shape = RoundedCornerShape(14.dp),

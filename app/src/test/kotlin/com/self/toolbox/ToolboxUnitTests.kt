@@ -17,9 +17,38 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.Protocol
 import java.io.File
+import java.net.ProtocolException
+import java.net.SocketTimeoutException
 
 class ToolboxUnitTests {
+
+    @Test
+    fun `updater uses HTTP 1_1 and retries transient failures once`() = runTest {
+        assertEquals(listOf(Protocol.HTTP_1_1), ToolboxUpdater.client.protocols)
+        assertTrue(ToolboxUpdater.client.retryOnConnectionFailure)
+        assertEquals(15_000, ToolboxUpdater.client.connectTimeoutMillis)
+        assertEquals(35_000, ToolboxUpdater.client.readTimeoutMillis)
+        var attempts = 0
+        val result = ToolboxUpdater.retryNetwork {
+            if (++attempts == 1) throw SocketTimeoutException("read timed out")
+            "success"
+        }
+        assertEquals("success", result)
+        assertEquals(2, attempts)
+
+        attempts = 0
+        val error = runCatching {
+            ToolboxUpdater.retryNetwork {
+                attempts++
+                throw ProtocolException("Required SETTINGS preface not received\nextra detail")
+            }
+        }.exceptionOrNull()!!
+        assertEquals(2, attempts)
+        assertEquals("网络连接失败，请检查网络或代理设置（Required SETTINGS preface not received）", error.message)
+        assertTrue(error.cause is ProtocolException)
+    }
 
     @Test
     fun `router defaults to last opened plugin`() {

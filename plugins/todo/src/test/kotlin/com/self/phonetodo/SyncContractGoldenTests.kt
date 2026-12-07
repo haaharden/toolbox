@@ -31,6 +31,11 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -39,7 +44,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.time.Instant
+import java.util.Base64
 import java.util.TimeZone
 
 class SyncContractGoldenTests {
@@ -48,6 +55,8 @@ class SyncContractGoldenTests {
     private val json = Json
 
     @Test fun lwwTieBreak() = checkTodoMerge("lww-tie-break")
+
+    @Test fun reminderFireVsEdit() = checkTodoMerge("reminder-fire-vs-edit")
 
     @Test fun stableOrdering() = checkTodoMerge("stable-ordering")
 
@@ -297,6 +306,143 @@ class SyncContractGoldenTests {
             assertEquals(malformed.keys - badPath, transport.writes.toSet())
             assertEquals(GithubSyncManager.RemoteFile("initial", content), transport.files[badPath])
         }
+    }
+
+    @Test fun largeCloudFileUsesGitBlobWithUncachedRequests() {
+        val cloud = "{\"todos\":[],\"desktopExtension\":\"测试\"}"
+        val encoded = Base64.getEncoder().encodeToString(cloud.toByteArray(Charsets.UTF_8))
+        val paths = mutableListOf<String>()
+        val fakeClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("GET", request.method)
+            assertEquals("api.github.com", request.url.host)
+            assertEquals("no-cache", request.header("Cache-Control"))
+            assertEquals("no-cache", request.header("Pragma"))
+            assertEquals("Bearer token", request.header("Authorization"))
+            val path = request.url.encodedPath
+            paths.add(path)
+            val body = when (path) {
+                "/repos/owner/repo/contents/sync-data.json" ->
+                    """{"sha":"abc123","content":"","download_url":"https://raw.githubusercontent.com/ignored"}"""
+                "/repos/owner/repo/git/blobs/abc123" -> """{"encoding":"base64","content":"$encoded"}"""
+                else -> error("Unexpected request $path")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+
+        val result = GithubSyncManager.fetchRemoteRawFile(fakeClient, "owner/repo", "token", "sync-data.json") {
+            error("File exists")
+        }
+        assertEquals(GithubSyncManager.RemoteFile("abc123", cloud), result)
+        assertEquals(listOf("/repos/owner/repo/contents/sync-data.json", "/repos/owner/repo/git/blobs/abc123"), paths)
+    }
+
+    @Test fun onlyTodoDocumentCollapseFieldsUseRemoteValuesOnUpload() {
+        val merged = json.parseToJsonElement("""{
+            "inboxCollapsed":true,
+            "categories":[{"id":"c","collapsed":true},{"id":"new","collapsed":true}],
+            "todos":[{"id":"t","reminder":{"collapsed":true,"inboxCollapsed":true}}],
+            "habits":[{"id":"h","checkUpdatedAt":{"2026-12-05":20}}]
+        }""")
+        val remote = json.parseToJsonElement("""{
+            "inboxCollapsed":false,
+            "categories":[{"id":"c","collapsed":true,"desktop":1}],
+            "todos":[{"id":"t","reminder":{"collapsed":false,"inboxCollapsed":false,"desktop":2}}],
+            "habits":[{"id":"h","checkUpdatedAt":{"2026-12-04":10}}]
+        }""")
+        val expected = json.parseToJsonElement("""{
+            "inboxCollapsed":false,
+            "categories":[{"id":"c","collapsed":true,"desktop":1},{"id":"new","collapsed":false}],
+            "todos":[{"id":"t","reminder":{"collapsed":true,"inboxCollapsed":true,"desktop":2}}],
+            "habits":[{"id":"h","checkUpdatedAt":{"2026-12-05":20}}]
+        }""")
+        assertEquals(expected, GithubSyncManager.preserveRemoteFields(merged, remote))
+    }
+
+    @Test fun changesDuringAllThreeUploadsAreReportedAsPending() {
+        val todoRepo = TodoRepository(directory.newFolder())
+        todoRepo.addTodo("Before sync")
+        var uploads = 0
+        var file: GithubSyncManager.RemoteFile? = null
+        val transport = object : GithubSyncManager.SyncTransport {
+            override fun verifyPrivateRepo(repo: String, token: String) = Unit
+            override fun fetchRemoteFile(repo: String, token: String, path: String) = file
+            override fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?) {
+                assertEquals(file?.sha, sha)
+                file = GithubSyncManager.RemoteFile("sha-${++uploads}", content)
+                todoRepo.addTodo("During upload $uploads")
+            }
+        }
+        val report = GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport)
+        assertEquals(3, uploads)
+        assertTrue(report.uploaded)
+        assertEquals(listOf(GithubSyncManager.SYNC_FILE_PATH), report.pendingFiles)
+    }
+
+    @Test fun putFailureStillAppliesPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.PUT)
+
+    @Test fun exhaustedShaConflictsApplyLatestPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.CONFLICTS)
+
+    @Test fun failedRetryGetStillAppliesLastPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.RETRY_GET)
+
+    private enum class PullFailure { PUT, CONFLICTS, RETRY_GET }
+
+    private fun checkPulledReminderOnUploadFailure(failure: PullFailure) {
+        val todoRepo = TodoRepository(directory.newFolder())
+        val now = System.currentTimeMillis()
+        val reminder = Reminder("2026-12-05", "09:00", "UTC", nextAt = now - 10_000L)
+        val stale = Todo("stale", "Stale reminder", createdAt = now - 20_000L, reminder = reminder)
+        val local = Todo("local", "Local changes still need upload", createdAt = now)
+        val remote = stale.copy(reminder = null, updatedAt = now)
+        todoRepo.updateData { it.copy(todos = listOf(local, stale)) }
+        val triggerSync = mutableListOf<Boolean>()
+        todoRepo.onDataMutated = { _, trigger -> triggerSync.add(trigger) }
+        var gets = 0
+        var puts = 0
+        val transport = object : GithubSyncManager.SyncTransport {
+            override fun verifyPrivateRepo(repo: String, token: String) = Unit
+
+            override fun fetchRemoteFile(repo: String, token: String, path: String): GithubSyncManager.RemoteFile {
+                gets++
+                if (failure == PullFailure.RETRY_GET && gets == 2) throw IOException("GET 503")
+                val pulled = if (failure == PullFailure.CONFLICTS && gets < 3) {
+                    stale.copy(text = "Earlier remote edit", updatedAt = now - 1L)
+                } else remote
+                val content = json.encodeToString(TodoData.serializer(), TodoData(todos = listOf(pulled)))
+                return GithubSyncManager.RemoteFile("sha-$gets", content)
+            }
+
+            override fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?) {
+                puts++
+                assertEquals("sha-$gets", sha)
+                if (failure == PullFailure.PUT) throw IOException("PUT failed")
+                throw GithubSyncManager.ShaConflictException("PUT 409")
+            }
+        }
+        val result = runCatching { GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport) }
+        when (failure) {
+            PullFailure.PUT -> {
+                assertEquals("PUT failed", result.exceptionOrNull()?.message)
+                assertEquals(1, gets)
+                assertEquals(1, puts)
+            }
+            PullFailure.CONFLICTS -> {
+                val report = result.getOrThrow()
+                assertFalse(report.uploaded)
+                assertEquals(listOf(GithubSyncManager.SYNC_FILE_PATH), report.pendingFiles)
+                assertEquals(3, gets)
+                assertEquals(3, puts)
+            }
+            PullFailure.RETRY_GET -> {
+                assertEquals("GET 503", result.exceptionOrNull()?.message)
+                assertEquals(2, gets)
+                assertEquals(1, puts)
+            }
+        }
+        assertEquals(listOf(local, remote), todoRepo.data.value.todos)
+        assertEquals(listOf(false), triggerSync)
+        assertNull(todoRepo.advanceReminderAfterFired(stale.id, reminder.nextAt!!))
     }
 
     @Test fun malformedJournalContentPreservesRemoteBytesAndSha() {

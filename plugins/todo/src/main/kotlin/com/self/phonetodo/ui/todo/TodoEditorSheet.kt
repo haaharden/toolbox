@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.domain.PlannerEngine
+import com.self.phonetodo.domain.editedField
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.Category
 import com.self.phonetodo.model.Plan
@@ -136,8 +137,8 @@ fun TodoEditorSheet(
         planTarget: String?,
         planId: String?,
         autoSaved: Boolean,
-        closeSheet: Boolean,
     ) -> Unit,
+    onEdit: (todoId: String, autoSaved: Boolean, edit: (Todo) -> Todo) -> Unit,
     onDelete: (() -> Unit)? = null,
     onFinishPermanently: (() -> Unit)? = null,
 ) {
@@ -159,37 +160,38 @@ fun TodoEditorSheet(
         ReminderCalculator.defaultNewReminderDateTime(defaultTimeZone)
     }
 
-    val initialText = remember(editingKey) { editingTodo?.text.orEmpty() }
-    val initialCatId = remember(editingKey, defaultCategoryId) { editingTodo?.categoryId ?: defaultCategoryId }
-    val initialPlanId = remember(editingKey, defaultPlanId) { editingTodo?.planId ?: defaultPlanId }
-    val initialPlanScope = remember(editingKey, defaultPlanScope) {
-        when (editingTodo?.planScope) {
+    val initialTodo = remember(editingKey) { editingTodo }
+    val initialText = remember(editingKey) { initialTodo?.text.orEmpty() }
+    val initialCatId = remember(editingKey) { initialTodo?.categoryId ?: defaultCategoryId }
+    val initialPlanId = remember(editingKey) { initialTodo?.planId ?: defaultPlanId }
+    val initialPlanScope = remember(editingKey) {
+        when (initialTodo?.planScope) {
             PlanScope.DAY -> PlanScope.DAY
             PlanScope.BACKLOG, PlanScope.WEEK, PlanScope.MONTH -> PlanScope.BACKLOG
-            null -> if (editingTodo != null) {
-                if (editingTodo.reminder != null) PlanScope.DAY else PlanScope.BACKLOG
+            null -> if (initialTodo != null) {
+                if (initialTodo.reminder != null) PlanScope.DAY else PlanScope.BACKLOG
             } else {
                 if (defaultPlanScope == PlanScope.DAY) PlanScope.DAY else PlanScope.BACKLOG
             }
         }
     }
-    val initialPlanTarget = remember(editingKey, initialPlanScope, defaultPlanTarget, todayKey) {
+    val initialPlanTarget = remember(editingKey) {
         if (initialPlanScope != PlanScope.DAY) {
             null
         } else {
-            editingTodo?.planTarget?.takeIf { editingTodo.planScope == PlanScope.DAY && it.isNotBlank() }
-                ?: editingTodo?.reminder?.let { rem ->
+            initialTodo?.planTarget?.takeIf { initialTodo.planScope == PlanScope.DAY && it.isNotBlank() }
+                ?: initialTodo?.reminder?.let { rem ->
                     PlannerEngine.localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))
                 }
                 ?: defaultPlanTarget
                 ?: todayKey
         }
     }
-    val initialReminderEnabled = remember(editingKey, defaultReminderOn) {
-        if (editingTodo != null) editingTodo.reminder != null else defaultReminderOn
+    val initialReminderEnabled = remember(editingKey) {
+        if (initialTodo != null) initialTodo.reminder != null else defaultReminderOn
     }
-    val initialDate = remember(editingKey, initialPlanScope, initialPlanTarget) {
-        editingTodo?.reminder?.let { rem ->
+    val initialDate = remember(editingKey) {
+        initialTodo?.reminder?.let { rem ->
             Instant.ofEpochMilli(ReminderCalculator.displayEpochMs(rem))
                 .atZone(ReminderCalculator.safeZone(rem.timeZone))
                 .toLocalDate()
@@ -200,15 +202,15 @@ fun TodoEditorSheet(
         }
     }
     val initialTime = remember(editingKey) {
-        editingTodo?.reminder?.let { rem ->
+        initialTodo?.reminder?.let { rem ->
             Instant.ofEpochMilli(ReminderCalculator.displayEpochMs(rem))
                 .atZone(ReminderCalculator.safeZone(rem.timeZone))
                 .toLocalTime()
         } ?: defaultZdt.toLocalTime()
     }
-    val initialRepeat = remember(editingKey) { editingTodo?.reminder?.repeat ?: Repeat() }
-    val initialStrongAlert = remember(editingKey) { editingTodo?.strongAlert ?: false }
-    val initialPinned = remember(editingKey) { editingTodo?.pinned ?: false }
+    val initialRepeat = remember(editingKey) { initialTodo?.reminder?.repeat ?: Repeat() }
+    val initialStrongAlert = remember(editingKey) { initialTodo?.strongAlert ?: false }
+    val initialPinned = remember(editingKey) { initialTodo?.pinned ?: false }
 
     val textFieldState = remember(editingKey) {
         TextFieldState(
@@ -252,32 +254,48 @@ fun TodoEditorSheet(
     var strongAlert by remember(editingKey) { mutableStateOf(initialStrongAlert) }
     var pinned by remember(editingKey) { mutableStateOf(initialPinned) }
 
-    fun computeReminderFieldsChanged(): Boolean = reminderEnabled != initialReminderEnabled ||
-        (
-            reminderEnabled && (
-                pickedDate != initialDate ||
-                    pickedHour != initialTime.hour ||
-                    pickedMinute != initialTime.minute ||
-                    repeat != initialRepeat
-                )
-            )
+    val initialReminderDraft = ReminderEditorDraft(
+        initialReminderEnabled, initialDate.atTime(initialTime.hour, initialTime.minute), initialRepeat,
+    )
+    fun reminderDraft() = ReminderEditorDraft(reminderEnabled, pickedDate.atTime(pickedHour, pickedMinute), repeat)
 
     fun computeHasChanges(trimmedText: String): Boolean = trimmedText != initialText.trim() ||
         categoryId != initialCatId ||
         linkedPlanId != initialPlanId ||
         planScope != initialPlanScope ||
         planTarget != initialPlanTarget ||
-        computeReminderFieldsChanged() ||
+        reminderDraft().differsFrom(initialReminderDraft) ||
         strongAlert != initialStrongAlert ||
         pinned != initialPinned
 
-    fun buildFinalReminder(nowMs: Long = System.currentTimeMillis()): Reminder? {
-        if (!reminderEnabled) return null
-        if (editingTodo?.reminder != null && !computeReminderFieldsChanged()) {
-            return editingTodo.reminder
+    fun buildFinalReminder(current: Reminder?, nowMs: Long = System.currentTimeMillis()): Reminder? =
+        reminderDraft().resolve(
+            initial = initialReminderDraft.takeIf { initialTodo != null },
+            current = current,
+            fallbackZone = initialTodo?.reminder?.timeZone ?: defaultTimeZone,
+            nowMs = nowMs,
+        )
+
+    fun saveDraft(text: String, autoSaved: Boolean) {
+        val initial = initialTodo
+        if (initial == null) {
+            onSave(text, categoryId, buildFinalReminder(null), strongAlert, pinned, planScope, planTarget, linkedPlanId, autoSaved)
+            return
         }
-        val tz = editingTodo?.reminder?.timeZone ?: defaultTimeZone
-        return ReminderCalculator.buildReminder(pickedDate, pickedHour, pickedMinute, tz, repeat, nowMs = nowMs)
+        if (!computeHasChanges(text)) return
+        val scheduleChanged = planScope != initialPlanScope || planTarget != initialPlanTarget
+        onEdit(initial.id, autoSaved) { current ->
+            current.copy(
+                text = editedField(initialText.trim(), text, current.text),
+                categoryId = editedField(initialCatId, categoryId, current.categoryId),
+                reminder = buildFinalReminder(current.reminder),
+                strongAlert = editedField(initialStrongAlert, strongAlert, current.strongAlert),
+                pinned = editedField(initialPinned, pinned, current.pinned),
+                planScope = if (scheduleChanged) planScope else current.planScope,
+                planTarget = if (scheduleChanged) planTarget else current.planTarget,
+                planId = editedField(initialPlanId, linkedPlanId, current.planId),
+            )
+        }
     }
 
     fun selectExecutionDay(dayKey: String) {
@@ -310,9 +328,7 @@ fun TodoEditorSheet(
     fun saveInPlaceIfChanged() {
         commitSubtaskDraftIfAny()
         val trimmed = textFieldState.text.toString().trim()
-        if (editingTodo != null && trimmed.isNotEmpty() && computeHasChanges(trimmed)) {
-            onSave(trimmed, categoryId, buildFinalReminder(), strongAlert, pinned, planScope, planTarget, linkedPlanId, false, false)
-        }
+        if (initialTodo != null && trimmed.isNotEmpty()) saveDraft(trimmed, autoSaved = false)
     }
 
     fun flushPendingDraft() {
@@ -320,12 +336,7 @@ fun TodoEditorSheet(
         draftResolved = true
         commitSubtaskDraftIfAny()
         val trimmed = textFieldState.text.toString().trim()
-        val shouldAutoSave = trimmed.isNotEmpty() && (editingTodo == null || computeHasChanges(trimmed))
-        if (shouldAutoSave) {
-            // Persist synchronously BEFORE exit animation or external unmount so edits can never be lost
-            val finalRem = buildFinalReminder()
-            onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, linkedPlanId, true, false)
-        }
+        if (trimmed.isNotEmpty()) saveDraft(trimmed, autoSaved = true)
     }
 
     fun autoSaveAndClose(controller: EditorSheetController) {
@@ -835,7 +846,7 @@ fun TodoEditorSheet(
                         )
                         if (reminderEnabled) {
                             val previewNow = System.currentTimeMillis()
-                            val preview = buildFinalReminder(nowMs = previewNow)
+                            val preview = buildFinalReminder(editingTodo?.reminder, nowMs = previewNow)
                             if (preview != null) {
                                 val previewOverdue = editingTodo?.done != true &&
                                     ReminderCalculator.isFiredOrOverdue(preview, previewNow)
@@ -1054,16 +1065,11 @@ fun TodoEditorSheet(
                             commitSubtaskDraftIfAny()
                             val trimmed = textFieldState.text.toString().trim()
                             if (trimmed.isNotEmpty()) {
-                                val finalRem = buildFinalReminder()
                                 draftResolved = true
-                                if (onBackToParent != null) {
-                                    hideKeyboard()
-                                    onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, linkedPlanId, false, false)
-                                    onBackToParent()
-                                } else {
-                                    onSave(trimmed, categoryId, finalRem, strongAlert, pinned, planScope, planTarget, linkedPlanId, false, false)
-                                    controller.closeWithAnimation(onDismiss)
-                                }
+                                if (onBackToParent != null) hideKeyboard()
+                                saveDraft(trimmed, autoSaved = false)
+                                if (onBackToParent != null) onBackToParent()
+                                else controller.closeWithAnimation(onDismiss)
                             }
                         },
                         enabled = currentText.isNotBlank() && !controller.isClosing,
