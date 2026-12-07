@@ -588,16 +588,10 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         reminderScheduler.syncAll(fireMissed = false)
         if (reminderSyncJob?.isActive == true) return
 
-        val now = System.currentTimeMillis()
-        if (onlyIfMissed && todoRepository.data.value.activeTodos().none { todo ->
-                !todo.done && todo.reminder?.nextAt?.let { it <= now } == true
-            }) return
-
-        val last = settings.lastSyncAt
-        if (minIntervalMs > 0L && last != null && now - last in 0L until minIntervalMs) {
-            reminderScheduler.syncAll(fireMissed = true)
-            return
-        }
+        if (!ReminderCalculator.needsPullBeforeMissedReminders(
+                todoRepository.data.value.todos, System.currentTimeMillis(), settings.lastSyncAt, minIntervalMs, onlyIfMissed,
+            )
+        ) return
         reminderSyncJob = pluginScope.launch {
             try {
                 githubSyncManager.syncNow()

@@ -36,6 +36,7 @@ import com.self.phonetodo.ui.components.EditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.circularInitialIndex
 import com.self.phonetodo.ui.components.nearestCircularTargetIndex
 import com.self.phonetodo.ui.components.virtualToLogicalIndex
+import com.self.phonetodo.ui.todo.ReminderEditorDraft
 import com.self.phonetodo.ui.todo.isPointInsideAnyRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,9 +47,51 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZonedDateTime
 
 class PhoneTodoUnitTests {
+
+    @Test
+    fun foregroundCooldownRequiresFreshPullWheneverAnActiveReminderIsDue() {
+        val now = 50_000L
+        val due = Todo("due", "Due", reminder = Reminder("2026-12-05", "09:00", "UTC", nextAt = now))
+        fun shouldPull(todos: List<Todo>, lastSync: Long = now - 1_000L, cooldown: Long = 10_000L, onlyIfMissed: Boolean = false) =
+            ReminderCalculator.needsPullBeforeMissedReminders(todos, now, lastSync, cooldown, onlyIfMissed)
+
+        assertFalse(shouldPull(listOf(
+            due.copy(done = true),
+            due.copy(deletedAt = now),
+            due.copy(reminder = due.reminder!!.copy(nextAt = now + 1)),
+        )))
+        assertTrue(shouldPull(listOf(due)))
+        assertTrue(shouldPull(listOf(due), onlyIfMissed = true))
+        assertTrue(shouldPull(emptyList(), lastSync = now - 10_000L))
+        assertTrue(shouldPull(emptyList(), cooldown = 0L))
+        assertFalse(shouldPull(emptyList(), lastSync = 0L, onlyIfMissed = true))
+    }
+
+    @Test
+    fun editingOnlyTheMinuteOfASnoozedReminderKeepsTheDisplayedHourAndDay() {
+        val snoozedAt = Instant.parse("2026-12-06T00:05:00Z").toEpochMilli()
+        val original = Reminder("2026-12-05", "23:55", "UTC", nextAt = snoozedAt)
+        val displayed = LocalDateTime.ofInstant(
+            Instant.ofEpochMilli(ReminderCalculator.displayEpochMs(original)), ReminderCalculator.safeZone(original.timeZone),
+        )
+        assertEquals(LocalDateTime.parse("2026-12-06T00:05"), displayed)
+        val initial = ReminderEditorDraft(true, displayed, original.repeat)
+        val draft = initial.copy(dateTime = displayed.withMinute(6))
+        val now = snoozedAt - 60_000L
+
+        val updated = draft.resolve(initial, original, "UTC", now)!!
+        assertEquals("2026-12-06", updated.date)
+        assertEquals("00:06", updated.time)
+        assertEquals(snoozedAt + 60_000L, updated.nextAt)
+        assertEquals(original.repeat, updated.repeat)
+        assertEquals(original, initial.resolve(initial, original, "UTC", now))
+        assertNull(initial.resolve(initial, null, "UTC", now))
+    }
 
     @Test
     fun reminderFireChangesOnlyProgressAndRejectsStaleAlarms() {

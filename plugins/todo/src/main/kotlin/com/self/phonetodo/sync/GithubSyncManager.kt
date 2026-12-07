@@ -313,38 +313,46 @@ class GithubSyncManager(
             equal: (T, T) -> Boolean,
             createEmpty: Boolean = false,
         ) {
-            repeat(3) { round ->
-                val file: RemoteFile?
-                val raw: JsonObject?
-                val remote: T
-                try {
-                    file = transport.fetchRemoteFile(repo, token, path)
-                    raw = file?.let {
-                        require(it.sha.isNotBlank()) { "Missing cloud document SHA" }
-                        parseCloudJson(it.rawText)
-                    }
-                    remote = if (raw == null) empty else decodeRemote(raw, serializer, empty)
-                } catch (_: IllegalArgumentException) {
-                    skippedFiles.add(path)
-                    return
-                }
-                val now = System.currentTimeMillis()
-                val merged = merge(snapshot(), remote, now)
-                if ((file == null && createEmpty) || !equal(merged, remote)) {
-                    transport.verifyPrivateRepo(repo, token)
-                    val encoded = json.encodeToJsonElement(serializer, merged)
-                    val content = preserveRemoteFields(encoded, raw).toString()
+            var unappliedPull: Pair<T, Long>? = null
+            try {
+                repeat(3) { round ->
+                    val file: RemoteFile?
+                    val raw: JsonObject?
+                    val remote: T
                     try {
-                        transport.putRemoteFile(repo, token, path, content, file?.sha)
-                        uploaded = true
-                    } catch (_: ShaConflictException) {
-                        if (round == 2) pendingFiles.add(path)
-                        return@repeat
+                        file = transport.fetchRemoteFile(repo, token, path)
+                        raw = file?.let {
+                            require(it.sha.isNotBlank()) { "Missing cloud document SHA" }
+                            parseCloudJson(it.rawText)
+                        }
+                        remote = if (raw == null) empty else decodeRemote(raw, serializer, empty)
+                    } catch (_: IllegalArgumentException) {
+                        skippedFiles.add(path)
+                        return
                     }
+                    val now = System.currentTimeMillis()
+                    if (file != null) unappliedPull = remote to now
+                    val merged = merge(snapshot(), remote, now)
+                    if ((file == null && createEmpty) || !equal(merged, remote)) {
+                        transport.verifyPrivateRepo(repo, token)
+                        val encoded = json.encodeToJsonElement(serializer, merged)
+                        val content = preserveRemoteFields(encoded, raw).toString()
+                        try {
+                            transport.putRemoteFile(repo, token, path, content, file?.sha)
+                            uploaded = true
+                        } catch (_: ShaConflictException) {
+                            if (round == 2) pendingFiles.add(path)
+                            return@repeat
+                        }
+                    }
+                    // Use the original remote snapshot to retain cancellation evidence even when the merge prunes its log.
+                    unappliedPull = null
+                    if (equal(applyRemote(remote, now), merged)) return
+                    if (round == 2) pendingFiles.add(path)
                 }
-                // Use the original remote snapshot to retain cancellation evidence even when the merge prunes its log.
-                if (equal(applyRemote(remote, now), merged)) return
-                if (round == 2) pendingFiles.add(path)
+            } finally {
+                // Upload failure must not hide remote completions, reschedules, or deletions from reminder replay.
+                unappliedPull?.let { (remote, now) -> applyRemote(remote, now) }
             }
         }
     }

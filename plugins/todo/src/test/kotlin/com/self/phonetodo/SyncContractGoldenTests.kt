@@ -44,6 +44,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.util.Base64
 import java.util.TimeZone
@@ -377,6 +378,71 @@ class SyncContractGoldenTests {
         assertEquals(3, uploads)
         assertTrue(report.uploaded)
         assertEquals(listOf(GithubSyncManager.SYNC_FILE_PATH), report.pendingFiles)
+    }
+
+    @Test fun putFailureStillAppliesPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.PUT)
+
+    @Test fun exhaustedShaConflictsApplyLatestPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.CONFLICTS)
+
+    @Test fun failedRetryGetStillAppliesLastPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.RETRY_GET)
+
+    private enum class PullFailure { PUT, CONFLICTS, RETRY_GET }
+
+    private fun checkPulledReminderOnUploadFailure(failure: PullFailure) {
+        val todoRepo = TodoRepository(directory.newFolder())
+        val now = System.currentTimeMillis()
+        val reminder = Reminder("2026-12-05", "09:00", "UTC", nextAt = now - 10_000L)
+        val stale = Todo("stale", "Stale reminder", createdAt = now - 20_000L, reminder = reminder)
+        val local = Todo("local", "Local changes still need upload", createdAt = now)
+        val remote = stale.copy(reminder = null, updatedAt = now)
+        todoRepo.updateData { it.copy(todos = listOf(local, stale)) }
+        val triggerSync = mutableListOf<Boolean>()
+        todoRepo.onDataMutated = { _, trigger -> triggerSync.add(trigger) }
+        var gets = 0
+        var puts = 0
+        val transport = object : GithubSyncManager.SyncTransport {
+            override fun verifyPrivateRepo(repo: String, token: String) = Unit
+
+            override fun fetchRemoteFile(repo: String, token: String, path: String): GithubSyncManager.RemoteFile {
+                gets++
+                if (failure == PullFailure.RETRY_GET && gets == 2) throw IOException("GET 503")
+                val pulled = if (failure == PullFailure.CONFLICTS && gets < 3) {
+                    stale.copy(text = "Earlier remote edit", updatedAt = now - 1L)
+                } else remote
+                val content = json.encodeToString(TodoData.serializer(), TodoData(todos = listOf(pulled)))
+                return GithubSyncManager.RemoteFile("sha-$gets", content)
+            }
+
+            override fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?) {
+                puts++
+                assertEquals("sha-$gets", sha)
+                if (failure == PullFailure.PUT) throw IOException("PUT failed")
+                throw GithubSyncManager.ShaConflictException("PUT 409")
+            }
+        }
+        val result = runCatching { GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport) }
+        when (failure) {
+            PullFailure.PUT -> {
+                assertEquals("PUT failed", result.exceptionOrNull()?.message)
+                assertEquals(1, gets)
+                assertEquals(1, puts)
+            }
+            PullFailure.CONFLICTS -> {
+                val report = result.getOrThrow()
+                assertFalse(report.uploaded)
+                assertEquals(listOf(GithubSyncManager.SYNC_FILE_PATH), report.pendingFiles)
+                assertEquals(3, gets)
+                assertEquals(3, puts)
+            }
+            PullFailure.RETRY_GET -> {
+                assertEquals("GET 503", result.exceptionOrNull()?.message)
+                assertEquals(2, gets)
+                assertEquals(1, puts)
+            }
+        }
+        assertEquals(listOf(local, remote), todoRepo.data.value.todos)
+        assertEquals(listOf(false), triggerSync)
+        assertNull(todoRepo.advanceReminderAfterFired(stale.id, reminder.nextAt!!))
     }
 
     @Test fun malformedJournalContentPreservesRemoteBytesAndSha() {

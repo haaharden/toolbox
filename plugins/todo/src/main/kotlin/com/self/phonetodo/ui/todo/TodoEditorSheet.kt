@@ -254,39 +254,27 @@ fun TodoEditorSheet(
     var strongAlert by remember(editingKey) { mutableStateOf(initialStrongAlert) }
     var pinned by remember(editingKey) { mutableStateOf(initialPinned) }
 
-    fun computeReminderFieldsChanged(): Boolean = reminderEnabled != initialReminderEnabled ||
-        (
-            reminderEnabled && (
-                pickedDate != initialDate ||
-                    pickedHour != initialTime.hour ||
-                    pickedMinute != initialTime.minute ||
-                    repeat != initialRepeat
-                )
-            )
+    val initialReminderDraft = ReminderEditorDraft(
+        initialReminderEnabled, initialDate.atTime(initialTime.hour, initialTime.minute), initialRepeat,
+    )
+    fun reminderDraft() = ReminderEditorDraft(reminderEnabled, pickedDate.atTime(pickedHour, pickedMinute), repeat)
 
     fun computeHasChanges(trimmedText: String): Boolean = trimmedText != initialText.trim() ||
         categoryId != initialCatId ||
         linkedPlanId != initialPlanId ||
         planScope != initialPlanScope ||
         planTarget != initialPlanTarget ||
-        computeReminderFieldsChanged() ||
+        reminderDraft().differsFrom(initialReminderDraft) ||
         strongAlert != initialStrongAlert ||
         pinned != initialPinned
 
-    fun buildFinalReminder(current: Reminder?, nowMs: Long = System.currentTimeMillis()): Reminder? {
-        if (initialTodo != null && !computeReminderFieldsChanged()) return current
-        if (!reminderEnabled) return null
-        val currentDate = current?.let { ReminderCalculator.parseDate(it.date) }
-        val currentTime = current?.let { ReminderCalculator.parseTime(it.time) }
-        return ReminderCalculator.buildReminder(
-            date = editedField(initialDate, pickedDate, currentDate ?: pickedDate),
-            hour = editedField(initialTime.hour, pickedHour, currentTime?.hour ?: pickedHour),
-            minute = editedField(initialTime.minute, pickedMinute, currentTime?.minute ?: pickedMinute),
-            tz = current?.timeZone ?: initialTodo?.reminder?.timeZone ?: defaultTimeZone,
-            repeat = editedField(initialRepeat, repeat, current?.repeat ?: repeat),
+    fun buildFinalReminder(current: Reminder?, nowMs: Long = System.currentTimeMillis()): Reminder? =
+        reminderDraft().resolve(
+            initial = initialReminderDraft.takeIf { initialTodo != null },
+            current = current,
+            fallbackZone = initialTodo?.reminder?.timeZone ?: defaultTimeZone,
             nowMs = nowMs,
         )
-    }
 
     fun saveDraft(text: String, autoSaved: Boolean) {
         val initial = initialTodo
