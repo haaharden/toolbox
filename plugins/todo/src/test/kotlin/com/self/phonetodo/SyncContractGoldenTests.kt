@@ -135,6 +135,54 @@ class SyncContractGoldenTests {
         assertFalse(GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal).uploaded)
     }
 
+    @Test fun cloudErgonomicFieldsAcceptIntegralJsonNumbersAndEmitCanonicalIntegers() {
+        val todo = TodoRepository(directory.newFolder()).also { it.addTodo("Local") }
+        val journal = JournalRepository(directory.newFolder()).also { it.addEntry("2026-12-05", "Local", "Body") }
+        val todoPath = GithubSyncManager.SYNC_FILE_PATH
+        val journalPath = GithubSyncManager.JOURNALS_SYNC_FILE_PATH
+        val transport = TestSyncTransport(mapOf(
+            todoPath to """{"todos":[{"id":"decimal","text":"First","focusOrder":1.0},
+                {"id":"exponent","text":"Second","focusOrder":2e0}]}""",
+            journalPath to """{"entries":[{"id":"within","dateKey":"2026-12-05","energyLevel":4.0},
+                {"id":"above","dateKey":"2026-12-05","energyLevel":8.0},
+                {"id":"below","dateKey":"2026-12-05","energyLevel":-3.0}]}""",
+        ))
+
+        val report = GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal)
+
+        assertTrue(report.skippedFiles.isEmpty())
+        assertEquals(setOf(todoPath, journalPath), transport.writes.toSet())
+        fun fields(path: String, collection: String, field: String) =
+            json.parseToJsonElement(transport.files.getValue(path).rawText).jsonObject.getValue(collection).jsonArray
+                .map { it.jsonObject }.associate { it.getValue("id").jsonPrimitive.content to it.getValue(field) }
+        val focus = fields(todoPath, "todos", "focusOrder")
+        assertEquals(JsonPrimitive(1), focus["decimal"])
+        assertEquals(JsonPrimitive(2), focus["exponent"])
+        val energy = fields(journalPath, "entries", "energyLevel")
+        assertEquals(JsonPrimitive(4), energy["within"])
+        assertEquals(JsonPrimitive(5), energy["above"])
+        assertEquals(JsonPrimitive(1), energy["below"])
+    }
+
+    @Test fun cloudErgonomicFieldsRejectFractionsAndInvalidIntegralValues() {
+        val todoPath = GithubSyncManager.SYNC_FILE_PATH
+        val journalPath = GithubSyncManager.JOURNALS_SYNC_FILE_PATH
+        for ((focus, energy) in listOf("1.5" to "2.5", "4.0" to "9007199254740992.0", "\"1.0\"" to "\"2.0\"")) {
+            val todo = TodoRepository(directory.newFolder())
+            val journal = JournalRepository(directory.newFolder())
+            val todoDoc = """{"todos":[{"id":"t","text":"Focus","focusOrder":$focus}]}"""
+            val journalDoc = """{"entries":[{"id":"j","dateKey":"2026-12-05","energyLevel":$energy}]}"""
+            val transport = TestSyncTransport(mapOf(todoPath to todoDoc, journalPath to journalDoc))
+
+            val report = GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal)
+
+            assertEquals(setOf(todoPath, journalPath), report.skippedFiles.toSet())
+            assertEquals(GithubSyncManager.RemoteFile("initial", todoDoc), transport.files[todoPath])
+            assertEquals(GithubSyncManager.RemoteFile("initial", journalDoc), transport.files[journalPath])
+            assertTrue(transport.writes.isEmpty())
+        }
+    }
+
     @Test fun rewardLedgerCap() {
         val fixture = fixture("reward-ledger-cap")
         val series = fixture.document<JsonObject>("ledgerSeries")

@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -510,51 +511,53 @@ internal fun TodoPaperSheet(
             } else {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     todos.forEachIndexed { index, todo ->
-                        val subs = if (todo.parentId == null) childrenByParent[todo.id].orEmpty() else emptyList()
-                        val parentName = todo.parentId?.let { parentById[it]?.text }
-                        val linkedPlan = todo.planId?.let { planById[it] }
-                        val isExpanded = todo.parentId == null && todo.id in expandedParentIds
+                        key(todo.id) {
+                            val subs = if (todo.parentId == null) childrenByParent[todo.id].orEmpty() else emptyList()
+                            val parentName = todo.parentId?.let { parentById[it]?.text }
+                            val linkedPlan = todo.planId?.let { planById[it] }
+                            val isExpanded = todo.parentId == null && todo.id in expandedParentIds
 
-                        TodoPaperRow(
-                            todo = todo,
-                            categoryName = if (showCategoryName) todo.categoryId?.let { categoryNameMap[it] } else null,
-                            parentName = parentName,
-                            linkedPlan = linkedPlan,
-                            planBadge = if (showPlanBadge && !todo.done) PlannerEngine.planBadgeLabel(todo, todayKey) else null,
-                            subtasks = subs,
-                            isExpanded = isExpanded,
-                            nowMillis = nowMillis,
-                            todayKey = todayKey,
-                            onToggle = { onToggleTodo(todo.id) },
-                            onClick = { onEditTodo(todo) },
-                            onOpenPlan = linkedPlan?.let { lp ->
-                                onOpenPlan?.let { open -> { open(lp.id) } }
-                            },
-                            onToggleExpand = if (subs.isNotEmpty() && onToggleExpandParent != null) {
-                                { onToggleExpandParent(todo.id) }
-                            } else {
-                                null
-                            },
-                            onQuickReschedule = if (!todo.done && onQuickReschedule != null) {
-                                { onQuickReschedule(todo) }
-                            } else {
-                                null
-                            },
-                            onToggleSubtask = onToggleTodo,
-                            onEditSubtask = onEditTodo,
-                            onRescheduleSubtask = onQuickReschedule,
-                            onAddSubtask = if (onAddSubtask != null && !todo.done) {
-                                { text -> onAddSubtask(todo.id, text) }
-                            } else {
-                                null
-                            },
-                        )
-                        if (index < todos.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 52.dp, end = 16.dp),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant,
+                            TodoPaperRow(
+                                todo = todo,
+                                categoryName = if (showCategoryName) todo.categoryId?.let { categoryNameMap[it] } else null,
+                                parentName = parentName,
+                                linkedPlan = linkedPlan,
+                                planBadge = if (showPlanBadge && !todo.done) PlannerEngine.planBadgeLabel(todo, todayKey) else null,
+                                subtasks = subs,
+                                isExpanded = isExpanded,
+                                nowMillis = nowMillis,
+                                todayKey = todayKey,
+                                onToggle = { onToggleTodo(todo.id) },
+                                onClick = { onEditTodo(todo) },
+                                onOpenPlan = linkedPlan?.let { lp ->
+                                    onOpenPlan?.let { open -> { open(lp.id) } }
+                                },
+                                onToggleExpand = if (subs.isNotEmpty() && onToggleExpandParent != null) {
+                                    { onToggleExpandParent(todo.id) }
+                                } else {
+                                    null
+                                },
+                                onQuickReschedule = if (!todo.done && onQuickReschedule != null) {
+                                    { onQuickReschedule(todo) }
+                                } else {
+                                    null
+                                },
+                                onToggleSubtask = onToggleTodo,
+                                onEditSubtask = onEditTodo,
+                                onRescheduleSubtask = onQuickReschedule,
+                                onAddSubtask = if (onAddSubtask != null && !todo.done) {
+                                    { text -> onAddSubtask(todo.id, text) }
+                                } else {
+                                    null
+                                },
                             )
+                            if (index < todos.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 52.dp, end = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                )
+                            }
                         }
                     }
                 }

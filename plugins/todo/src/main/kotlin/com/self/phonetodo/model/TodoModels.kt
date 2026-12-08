@@ -192,6 +192,7 @@ data class Todo(
     val energy: String? = null,
     val timeSlot: String? = null,
     val nextStep: String = "",
+    @Serializable(with = TodoFocusOrderSerializer::class)
     val focusOrder: Int? = null,
     val bucket: String? = null,
 ) {
@@ -201,6 +202,13 @@ data class Todo(
         require(timeSlot == null || timeSlot == "morning" || timeSlot == "afternoon" || timeSlot == "evening" || timeSlot == "any")
         require(focusOrder == null || focusOrder in 1..3)
         require(bucket == null || bucket == "active" || bucket == "radar")
+    }
+}
+
+private object TodoFocusOrderSerializer : NullableIntegralIntSerializer() {
+    override fun normalize(value: Long): Int {
+        require(value in 1L..3L)
+        return value.toInt()
     }
 }
 

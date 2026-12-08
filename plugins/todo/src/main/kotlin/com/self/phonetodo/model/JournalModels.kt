@@ -1,12 +1,7 @@
 package com.self.phonetodo.model
 
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.nullable
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 const val JOURNAL_DATA_VERSION = 1
 
@@ -45,16 +40,8 @@ data class JournalEntry(
     val tomorrowOneThing: String = "",
 )
 
-private object JournalEnergyLevelSerializer : KSerializer<Int?> {
-    private val wire = Long.serializer().nullable
-    override val descriptor = wire.descriptor
-
-    override fun deserialize(decoder: Decoder): Int? = wire.deserialize(decoder)?.let { value ->
-        require(value in -9_007_199_254_740_991L..9_007_199_254_740_991L)
-        value.coerceIn(1L, 5L).toInt()
-    }
-
-    override fun serialize(encoder: Encoder, value: Int?) = wire.serialize(encoder, value?.coerceIn(1, 5)?.toLong())
+private object JournalEnergyLevelSerializer : NullableIntegralIntSerializer() {
+    override fun normalize(value: Long): Int = value.coerceIn(1L, 5L).toInt()
 }
 
 @Serializable
