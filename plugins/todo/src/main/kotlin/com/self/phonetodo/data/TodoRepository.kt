@@ -13,7 +13,7 @@ import com.self.phonetodo.model.PlanScope
 import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.model.Reminder
 import com.self.phonetodo.model.RepeatKind
-import com.self.phonetodo.model.StageFocus
+import com.self.phonetodo.model.DEFAULT_TODO_PRIORITY
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
 import com.self.phonetodo.domain.PlannerEngine
@@ -225,6 +225,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
         planTarget: String? = null,
         parentId: String? = null,
         planId: String? = null,
+        priority: String = DEFAULT_TODO_PRIORITY,
+        nextStep: String = "",
     ): Todo? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
@@ -255,6 +257,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 planScope = planScope,
                 planTarget = if (planScope == PlanScope.BACKLOG) null else planTarget,
                 planId = planId?.takeIf { it.isNotBlank() },
+                priority = priority,
+                nextStep = nextStep,
             )
             created = todo
             val nextTodos = if (resolvedParentId != null) {
@@ -1407,7 +1411,10 @@ class TodoRepository internal constructor(private val dataDir: File) {
         updateData { current ->
             val clean = text.trim()
             if (clean == current.stageFocus.text) current
-            else current.copy(stageFocus = StageFocus(clean, monotonicTs(now, current.stageFocus.updatedAt)))
+            else current.copy(stageFocus = current.stageFocus.copy(
+                text = clean,
+                updatedAt = monotonicTs(now, current.stageFocus.updatedAt),
+            ))
         }
     }
 

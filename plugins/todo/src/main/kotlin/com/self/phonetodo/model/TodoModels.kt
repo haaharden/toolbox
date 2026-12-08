@@ -4,6 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 const val DATA_VERSION = 6
+internal const val DEFAULT_TODO_PRIORITY = "p2"
+internal val TODO_PRIORITIES = listOf("p0", "p1", DEFAULT_TODO_PRIORITY, "p3")
 
 @Serializable
 data class Memo(
@@ -72,15 +74,23 @@ data class Plan(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
     val deletedAt: Long? = null,
+    val stage: String? = null,
+    val weight: String? = null,
 ) {
+    init {
+        require(stage == null || stage == "now" || stage == "next" || stage == "later")
+        require(weight == null || weight == "primary" || weight == "secondary" || weight == "maintenance")
+    }
+
     fun isCompleted(): Boolean = done || status == PlanStatus.COMPLETED
 }
 
-/** Lightweight one-line stage focus banner shown at the top of the Plans screen. */
+/** Lightweight stage focus banner shown at the top of the Plans screen. */
 @Serializable
 data class StageFocus(
     val text: String = "",
     val updatedAt: Long = 0L,
+    val guardrails: List<String> = emptyList(),
 )
 
 @Serializable
@@ -178,7 +188,21 @@ data class Todo(
     val planTarget: String? = null,
     /** Optional link to a personal Plan (v6; decoupled from execution date & safely preserved across v5 sync) */
     val planId: String? = null,
-)
+    val priority: String = DEFAULT_TODO_PRIORITY,
+    val energy: String? = null,
+    val timeSlot: String? = null,
+    val nextStep: String = "",
+    val focusOrder: Int? = null,
+    val bucket: String? = null,
+) {
+    init {
+        require(priority in TODO_PRIORITIES)
+        require(energy == null || energy == "deep" || energy == "steady" || energy == "quick")
+        require(timeSlot == null || timeSlot == "morning" || timeSlot == "afternoon" || timeSlot == "evening" || timeSlot == "any")
+        require(focusOrder == null || focusOrder in 1..3)
+        require(bucket == null || bucket == "active" || bucket == "radar")
+    }
+}
 
 @Serializable
 data class TodoData(

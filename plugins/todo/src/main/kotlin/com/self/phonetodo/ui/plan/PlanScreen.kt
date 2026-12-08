@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.StageFocus
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.ui.components.AnimatedTodoCheckbox
 import com.self.phonetodo.ui.components.SubtaskCheckbox
@@ -77,6 +78,7 @@ import com.self.phonetodo.ui.components.TodoMotion
 @Composable
 fun PlanScreen(
     plans: List<Plan>,
+    stageFocus: StageFocus,
     todos: List<Todo>,
     todayKey: String,
     expandSubPlansByDefault: Boolean,
@@ -151,6 +153,10 @@ fun PlanScreen(
                         }
                     }
                 }
+            }
+
+            if (stageFocus.text.isNotBlank() || stageFocus.guardrails.isNotEmpty()) {
+                item(key = "stage_focus") { StageFocusBanner(stageFocus) }
             }
 
             item(key = "plans_pending") {
@@ -300,6 +306,50 @@ fun PlanScreen(
 }
 
 @Composable
+private fun StageFocusBanner(focus: StageFocus) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("阶段重心", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (focus.text.isNotBlank()) Text(focus.text, style = MaterialTheme.typography.bodyMedium)
+            focus.guardrails.forEach { guardrail ->
+                Text("• $guardrail", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+private fun planStageLabel(stage: String?): String? = when (stage) {
+    "now" -> "当前"
+    "next" -> "近期"
+    "later" -> "远期"
+    else -> null
+}
+
+@Composable
+private fun PlanMetaBadge(label: String) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
 private fun PlanPaperSheet(
     plans: List<Plan>,
     childrenByParent: Map<String, List<Plan>>,
@@ -413,6 +463,7 @@ private fun PlanPaperRow(
     val view = LocalView.current
     val completed = plan.isCompleted()
     val periodTag = remember(plan, todayKey) { PlannerEngine.planPeriodTag(plan, todayKey) }
+    val stageLabel = planStageLabel(plan.stage)
     val titleColor by animateColorAsState(
         targetValue = if (completed) {
             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
@@ -523,25 +574,13 @@ private fun PlanPaperRow(
                     }
                 }
 
-                if (periodTag != null || plan.note.isNotBlank()) {
+                if (stageLabel != null || periodTag != null || plan.note.isNotBlank()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (periodTag != null) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-                            ) {
-                                Text(
-                                    text = periodTag,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
+                        stageLabel?.let { PlanMetaBadge(it) }
+                        periodTag?.let { PlanMetaBadge(it) }
                         if (plan.note.isNotBlank()) {
                             Text(
                                 text = plan.note.replace('\n', ' '),
@@ -628,6 +667,7 @@ private fun PlanPaperRow(
                                     )
                                 }
                             }
+                            planStageLabel(sub.stage)?.let { PlanMetaBadge(it) }
                             if (!subDone && onSendSubPlanToTodayTodo != null) {
                                 IconButton(
                                     onClick = {

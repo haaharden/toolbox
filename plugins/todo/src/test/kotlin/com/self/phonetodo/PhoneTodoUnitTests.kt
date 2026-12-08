@@ -54,6 +54,39 @@ import java.time.ZonedDateTime
 class PhoneTodoUnitTests {
 
     @Test
+    fun todayFocusOrderPrecedesPinnedWithoutChangingOtherViews() {
+        val unpinned = Todo("unpinned", "Unpinned", createdAt = 10)
+        val pinned = Todo("pinned", "Pinned", createdAt = 1, pinned = true)
+        val focusOne = Todo("one", "First", createdAt = 2, focusOrder = 1)
+        val focusTwo = Todo("two", "Second", createdAt = 3, pinned = true, focusOrder = 2)
+        val focusThree = Todo("three", "Third", createdAt = 4, focusOrder = 3)
+        val todos = listOf(pinned, focusTwo, unpinned, focusThree, focusOne)
+
+        assertEquals(listOf(focusOne, focusTwo, focusThree, pinned, unpinned),
+            PlannerEngine.buildViewRows(todos, todos, todayFocusFirst = true).topLevel)
+        assertEquals(listOf(focusTwo, pinned, unpinned, focusThree, focusOne),
+            PlannerEngine.buildViewRows(todos, todos).topLevel)
+    }
+
+    @Test
+    fun stageFocusTextEditPreservesSyncedGuardrails() {
+        val local = Files.createTempDirectory("stage_focus").toFile()
+        try {
+            val repo = TodoRepository(local)
+            val focus = StageFocus("Before", System.currentTimeMillis(), listOf("One", "Two"))
+            repo.updateData { it.copy(stageFocus = focus) }
+            repo.updateStageFocus("After")
+
+            val saved = TodoRepository(local).data.value.stageFocus
+            assertEquals("After", saved.text)
+            assertEquals(focus.guardrails, saved.guardrails)
+            assertTrue(saved.updatedAt > focus.updatedAt)
+        } finally {
+            local.deleteRecursively()
+        }
+    }
+
+    @Test
     fun foregroundCooldownRequiresFreshPullWheneverAnActiveReminderIsDue() {
         val now = 50_000L
         val due = Todo("due", "Due", reminder = Reminder("2026-12-05", "09:00", "UTC", nextAt = now))

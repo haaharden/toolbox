@@ -130,13 +130,14 @@ object ReminderCalculator {
         )
     }
 
-    /** Single source of truth for ordering pending todos. */
-    fun sortPendingTodos(todos: List<Todo>): List<Todo> =
-        todos.sortedWith(
-            compareByDescending<Todo> { it.pinned }
-                .thenBy { it.reminder?.let { r -> displayEpochMs(r) } ?: Long.MAX_VALUE }
-                .thenByDescending { it.createdAt },
-        )
+    private val pendingTodoOrder = compareByDescending<Todo> { it.pinned }
+        .thenBy { it.reminder?.let { r -> displayEpochMs(r) } ?: Long.MAX_VALUE }
+        .thenByDescending { it.createdAt }
+    private val todayTodoOrder = compareBy<Todo> { it.focusOrder ?: Int.MAX_VALUE }.then(pendingTodoOrder)
+
+    /** Today gives focus slots precedence without changing other views or reminder ordering. */
+    fun sortPendingTodos(todos: List<Todo>, todayFocusFirst: Boolean = false): List<Todo> =
+        todos.sortedWith(if (todayFocusFirst) todayTodoOrder else pendingTodoOrder)
 
     /**
      * True if a pending todo originated strictly before today (00:00 local time):

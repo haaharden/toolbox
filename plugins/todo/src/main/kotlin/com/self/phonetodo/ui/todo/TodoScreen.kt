@@ -140,10 +140,11 @@ fun TodoScreen(
     val activeTodos = remember(todoData) { todoData.activeTodos() }
     val planById = emptyMap<String, Plan>()
     val activeHabits = remember(todoData) { todoData.activeHabits().filter { !it.archived } }
-    val allPending = remember(activeTodos) { ReminderCalculator.sortPendingTodos(activeTodos.filter { !it.done }) }
-
-    val todayCarryover = remember(allPending, nowMillis) {
-        allPending.filter { ReminderCalculator.isPastCarryover(it, nowMillis) }
+    val todayCarryover = remember(activeTodos, nowMillis) {
+        ReminderCalculator.sortPendingTodos(
+            activeTodos.filter { ReminderCalculator.isPastCarryover(it, nowMillis) },
+            todayFocusFirst = true,
+        )
     }
     val todayPendingCount = remember(activeTodos, todayCarryover, todayKey, nowMillis) {
         val matched = activeTodos.filter { !it.done && PlannerEngine.matchesDayView(it, todayKey, nowMillis) }
@@ -371,8 +372,8 @@ private fun TodayTodosPage(
     val matched = remember(activeTodos, viewedDay, nowMillis) {
         activeTodos.filter { PlannerEngine.matchesDayView(it, viewedDay, nowMillis) }
     }
-    val pendingRows = remember(activeTodos, matched) {
-        PlannerEngine.buildViewRows(activeTodos, matched.filter { !it.done })
+    val pendingRows = remember(activeTodos, matched, isToday) {
+        PlannerEngine.buildViewRows(activeTodos, matched.filter { !it.done }, todayFocusFirst = isToday)
     }
     val doneRows = remember(activeTodos, matched) {
         PlannerEngine.buildViewRows(activeTodos, matched.filter { it.done })

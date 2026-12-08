@@ -173,9 +173,14 @@ object JournalEngine {
         nowMs: Long = System.currentTimeMillis(),
     ): JournalData {
         val merged = mergeSyncRecords(
-            local.entries, remote.entries, JournalEntry::id, JournalEntry::deletedAt,
-            nowMs - TOMBSTONE_TTL_MS, recordOrder,
+            local.entries.map(::withClampedEnergy), remote.entries.map(::withClampedEnergy),
+            JournalEntry::id, JournalEntry::deletedAt, nowMs - TOMBSTONE_TTL_MS, recordOrder,
         )
         return JournalData(version = JOURNAL_DATA_VERSION, entries = sortEntries(merged))
+    }
+
+    private fun withClampedEnergy(entry: JournalEntry): JournalEntry {
+        val energy = entry.energyLevel ?: return entry
+        return if (energy in 1..5) entry else entry.copy(energyLevel = energy.coerceIn(1, 5))
     }
 }

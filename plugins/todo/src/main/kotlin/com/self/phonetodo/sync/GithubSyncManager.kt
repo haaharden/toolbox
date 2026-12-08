@@ -186,7 +186,7 @@ class GithubSyncManager(
             }
         }
 
-        private fun <T> decodeRemote(raw: JsonObject, serializer: KSerializer<T>, empty: T): T {
+        internal fun <T> decodeRemote(raw: JsonObject, serializer: KSerializer<T>, empty: T): T {
             checkKnownTypes(raw, serializer.descriptor)
             val maxVersion = json.encodeToJsonElement(serializer, empty).jsonObject.getValue("version").jsonPrimitive.intOrNull!!
             raw["version"]?.let {

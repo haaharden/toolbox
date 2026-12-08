@@ -11,7 +11,9 @@ import com.self.phonetodo.domain.ThoughtEngine
 import com.self.phonetodo.model.Category
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.JournalData
+import com.self.phonetodo.model.JournalEntry
 import com.self.phonetodo.model.Plan
+import com.self.phonetodo.model.StageFocus
 import com.self.phonetodo.model.PlanScope
 import com.self.phonetodo.model.Reminder
 import com.self.phonetodo.model.Repeat
@@ -23,6 +25,7 @@ import com.self.phonetodo.model.ThoughtData
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
 import com.self.phonetodo.sync.GithubSyncManager
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -69,6 +72,67 @@ class SyncContractGoldenTests {
         checkMerge<ThoughtData>(thoughts, now, ThoughtEngine::merge)
         val journals = fixture.document<JsonObject>("journals")
         checkMerge<JournalData>(journals, now, JournalEngine::merge)
+    }
+
+    @Test fun ergonomicFieldsMerge() {
+        val fixture = fixture("ergonomic-fields-merge")
+        val now = fixture.timestamp("nowMs")
+        checkCloudMerge(fixture.document("todos"), now, TodoData.serializer(), TodoData(), SyncMerger::merge)
+        checkCloudMerge(fixture.document("journals"), now, JournalData.serializer(), JournalData(), JournalEngine::merge)
+    }
+
+    @Test fun ergonomicFieldsParticipateInCanonicalTies() {
+        val first = TodoData(
+            todos = listOf(Todo("t", "Todo", createdAt = 1, priority = "p0")),
+            plans = listOf(Plan("p", "Plan", createdAt = 1, stage = "later")),
+            stageFocus = StageFocus("Focus", 1, listOf("A", "Z")),
+        )
+        val second = first.copy(
+            todos = first.todos.map { it.copy(priority = "p3") },
+            plans = first.plans.map { it.copy(stage = "now") },
+            stageFocus = first.stageFocus.copy(guardrails = listOf("Z", "A")),
+        )
+        checkMerge(first, second, second, 1, SyncMerger::merge)
+
+        val low = JournalEntry("j", "2026-12-05", createdAt = 1, energyLevel = -1)
+        val high = low.copy(energyLevel = 8)
+        checkMerge(
+            JournalData(entries = listOf(low)), JournalData(entries = listOf(high)),
+            JournalData(entries = listOf(high.copy(energyLevel = 5))), 1, JournalEngine::merge,
+        )
+    }
+
+    @Test fun ergonomicUploadPreservesUnknownFieldsAndKeepsVersions() {
+        val todo = TodoRepository(directory.newFolder()).also { it.addTodo("Local", priority = "p1", nextStep = "Start") }
+        val journal = JournalRepository(directory.newFolder()).also { it.addEntry("2026-12-05", "Local", "Body") }
+        val todoPath = GithubSyncManager.SYNC_FILE_PATH
+        val journalPath = GithubSyncManager.JOURNALS_SYNC_FILE_PATH
+        val transport = TestSyncTransport(mapOf(
+            todoPath to """{"todos":[{"id":"desktop","text":"Cloud","priority":"p0","focusOrder":2,"futureTodo":true}],
+                "stageFocus":{"updatedAt":1,"guardrails":["One thing"],"futureFocus":{"mode":1}}}""",
+            journalPath to """{"entries":[{"id":"desktop","dateKey":"2026-12-05","energyLevel":-3000000000,
+                "tomorrowOneThing":"Walk","futureJournal":[1,2]}]}""",
+        ))
+        assertTrue(GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal).uploaded)
+        fun saved(path: String) = json.parseToJsonElement(transport.files.getValue(path).rawText).jsonObject
+        val todoDoc = saved(todoPath)
+        assertEquals(JsonPrimitive(6), todoDoc["version"])
+        val (localTodo, cloudTodo) = todoDoc.getValue("todos").jsonArray.map { it.jsonObject }
+        assertEquals(JsonPrimitive("p1"), localTodo["priority"])
+        assertEquals(JsonPrimitive("Start"), localTodo["nextStep"])
+        assertEquals(JsonPrimitive("p0"), cloudTodo["priority"])
+        assertEquals(JsonPrimitive(2), cloudTodo["focusOrder"])
+        assertEquals(JsonPrimitive(true), cloudTodo["futureTodo"])
+        val focus = todoDoc.getValue("stageFocus").jsonObject
+        assertEquals(json.parseToJsonElement("""["One thing"]"""), focus["guardrails"])
+        assertEquals(json.parseToJsonElement("""{"mode":1}"""), focus["futureFocus"])
+        val journalDoc = saved(journalPath)
+        assertEquals(JsonPrimitive(1), journalDoc["version"])
+        val cloudEntry = journalDoc.getValue("entries").jsonArray.last().jsonObject
+        assertEquals(JsonPrimitive(1), cloudEntry["energyLevel"])
+        assertEquals(JsonPrimitive("Walk"), cloudEntry["tomorrowOneThing"])
+        assertEquals(json.parseToJsonElement("[1,2]"), cloudEntry["futureJournal"])
+        assertFalse(GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal).uploaded)
     }
 
     @Test fun rewardLedgerCap() {
@@ -564,6 +628,13 @@ two"}""",
     private fun checkTodoMerge(name: String) {
         val fixture = fixture(name)
         checkMerge<TodoData>(fixture, fixture.timestamp("nowMs"), SyncMerger::merge)
+    }
+
+    private fun <T> checkCloudMerge(
+        input: JsonObject, now: Long, serializer: KSerializer<T>, empty: T, merge: (T, T, Long) -> T,
+    ) {
+        fun decode(side: String) = GithubSyncManager.decodeRemote(input.getValue(side).jsonObject, serializer, empty)
+        checkMerge(decode("left"), decode("right"), decode("expected"), now, merge)
     }
 
     private inline fun <reified T> checkMerge(input: JsonObject, now: Long, noinline merge: (T, T, Long) -> T) =

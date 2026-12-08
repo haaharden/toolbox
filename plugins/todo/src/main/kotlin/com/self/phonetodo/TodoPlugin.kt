@@ -1249,6 +1249,7 @@ private fun TodoPluginRoot(
 
                         MainTab.PLANS -> PlanScreen(
                             plans = activePlans,
+                            stageFocus = todoData.stageFocus,
                             todos = todoData.activeTodos(),
                             todayKey = todayKey,
                             expandSubPlansByDefault = settings.plansExpandSubplansByDefault,
@@ -1712,7 +1713,7 @@ private fun TodoPluginRoot(
                     showTodoEditor = false
                     returnToParentTodoId = null
                 },
-                onSave = { text, catId, reminder, strongAlert, pinned, pScope, pTarget, pId, autoSaved ->
+                onSave = { text, catId, reminder, strongAlert, pinned, pScope, pTarget, pId, priority, nextStep, autoSaved ->
                     plugin.todoRepository.addTodo(
                         text = text,
                         categoryId = catId,
@@ -1722,6 +1723,8 @@ private fun TodoPluginRoot(
                         planScope = pScope,
                         planTarget = pTarget,
                         planId = pId,
+                        priority = priority,
+                        nextStep = nextStep,
                     )
                     if (autoSaved) Toast.makeText(activity, "已自动保存", Toast.LENGTH_SHORT).show()
                 },

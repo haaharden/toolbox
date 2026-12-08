@@ -307,7 +307,11 @@ object PlannerEngine {
             },
         )
 
-    fun buildViewRows(allActiveTodos: List<Todo>, matchedTodos: List<Todo>): ViewRows {
+    fun buildViewRows(
+        allActiveTodos: List<Todo>,
+        matchedTodos: List<Todo>,
+        todayFocusFirst: Boolean = false,
+    ): ViewRows {
         val parentById = LinkedHashMap<String, Todo>()
         val childrenByParent = LinkedHashMap<String, MutableList<Todo>>()
 
@@ -328,7 +332,7 @@ object PlannerEngine {
             t.parentId == null || t.parentId !in matchedTopIds
         }
 
-        val pendingTop = ReminderCalculator.sortPendingTodos(topLevelRaw.filter { !it.done })
+        val pendingTop = ReminderCalculator.sortPendingTodos(topLevelRaw.filter { !it.done }, todayFocusFirst)
         val doneTop = topLevelRaw.filter { it.done }.sortedByDescending { it.doneAt ?: it.updatedAt }
         return ViewRows(
             topLevel = pendingTop + doneTop,

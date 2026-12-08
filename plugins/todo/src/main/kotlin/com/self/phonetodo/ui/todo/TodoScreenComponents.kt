@@ -67,6 +67,7 @@ import com.self.phonetodo.data.UsageRepository
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.AppSettings
+import com.self.phonetodo.model.DEFAULT_TODO_PRIORITY
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.Todo
@@ -77,6 +78,7 @@ import com.self.phonetodo.ui.components.SubtaskCheckbox
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
 import com.self.phonetodo.ui.components.applePress
+import com.self.phonetodo.ui.theme.studioColors
 
 /**
  * Clean 2-tab sliding Segmented Bar for decoupled Todo execution views:
@@ -712,6 +714,42 @@ internal fun WatchDialTelemetryStrip(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun TodoPriorityBadge(priority: String) {
+    val color = when (priority) {
+        "p0" -> MaterialTheme.studioColors.danger
+        "p1" -> MaterialTheme.studioColors.warning
+        "p3" -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> return
+    }
+    TodoMetaBadge(priority.uppercase(), color)
+}
+
+@Composable
+private fun TodoMetaBadge(text: String, color: Color) {
+    Surface(shape = RoundedCornerShape(6.dp), color = color.copy(alpha = 0.07f)) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun TodoNextStep(nextStep: String) {
+    if (nextStep.isBlank()) return
+    Text(
+        text = nextStep,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
 internal fun TodoPaperRow(
     todo: Todo,
     categoryName: String?,
@@ -829,11 +867,16 @@ internal fun TodoPaperRow(
                     }
                 }
 
-                if (parentName != null || linkedPlan != null || planBadge != null || reminder != null || pastUnscheduledText != null || !categoryName.isNullOrBlank()) {
+                TodoNextStep(todo.nextStep)
+                if (todo.priority != DEFAULT_TODO_PRIORITY || todo.focusOrder != null || parentName != null ||
+                    linkedPlan != null || planBadge != null || reminder != null || pastUnscheduledText != null || !categoryName.isNullOrBlank()
+                ) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        TodoPriorityBadge(todo.priority)
+                        todo.focusOrder?.let { TodoMetaBadge("#$it", MaterialTheme.colorScheme.primary) }
                         if (linkedPlan != null) {
                             val pAccent = habitAccentColor(linkedPlan.color, MaterialTheme.colorScheme.primary)
                             Surface(
@@ -1011,15 +1054,19 @@ internal fun TodoPaperRow(
                             checked = sub.done,
                             onToggle = { onToggleSubtask(sub.id) },
                         )
-                        Text(
-                            text = sub.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (sub.done) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
-                            textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = sub.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (sub.done) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
+                                textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TodoNextStep(sub.nextStep)
+                        }
+                        TodoPriorityBadge(sub.priority)
+                        sub.focusOrder?.let { TodoMetaBadge("#$it", MaterialTheme.colorScheme.primary) }
                         if (sBadge != null) {
                             Surface(
                                 shape = RoundedCornerShape(5.dp),

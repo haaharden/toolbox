@@ -80,6 +80,8 @@ import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.editedField
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.Category
+import com.self.phonetodo.model.DEFAULT_TODO_PRIORITY
+import com.self.phonetodo.model.TODO_PRIORITIES
 import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanScope
 import com.self.phonetodo.model.Reminder
@@ -136,6 +138,8 @@ fun TodoEditorSheet(
         planScope: PlanScope,
         planTarget: String?,
         planId: String?,
+        priority: String,
+        nextStep: String,
         autoSaved: Boolean,
     ) -> Unit,
     onEdit: (todoId: String, autoSaved: Boolean, edit: (Todo) -> Todo) -> Unit,
@@ -211,6 +215,8 @@ fun TodoEditorSheet(
     val initialRepeat = remember(editingKey) { initialTodo?.reminder?.repeat ?: Repeat() }
     val initialStrongAlert = remember(editingKey) { initialTodo?.strongAlert ?: false }
     val initialPinned = remember(editingKey) { initialTodo?.pinned ?: false }
+    val initialPriority = remember(editingKey) { initialTodo?.priority ?: DEFAULT_TODO_PRIORITY }
+    val initialNextStep = remember(editingKey) { initialTodo?.nextStep.orEmpty() }
 
     val textFieldState = remember(editingKey) {
         TextFieldState(
@@ -233,6 +239,7 @@ fun TodoEditorSheet(
 
     var sheetRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var textFieldCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var nextStepFieldCoords by remember(editingKey) { mutableStateOf<LayoutCoordinates?>(null) }
     var subtaskFieldCoords by remember(editingKey) { mutableStateOf<LayoutCoordinates?>(null) }
 
     LaunchedEffect(editingKey, addingSubtask) {
@@ -253,6 +260,8 @@ fun TodoEditorSheet(
     }
     var strongAlert by remember(editingKey) { mutableStateOf(initialStrongAlert) }
     var pinned by remember(editingKey) { mutableStateOf(initialPinned) }
+    var priority by remember(editingKey) { mutableStateOf(initialPriority) }
+    var nextStep by remember(editingKey) { mutableStateOf(initialNextStep) }
 
     val initialReminderDraft = ReminderEditorDraft(
         initialReminderEnabled, initialDate.atTime(initialTime.hour, initialTime.minute), initialRepeat,
@@ -266,7 +275,7 @@ fun TodoEditorSheet(
         planTarget != initialPlanTarget ||
         reminderDraft().differsFrom(initialReminderDraft) ||
         strongAlert != initialStrongAlert ||
-        pinned != initialPinned
+        pinned != initialPinned || priority != initialPriority || nextStep != initialNextStep
 
     fun buildFinalReminder(current: Reminder?, nowMs: Long = System.currentTimeMillis()): Reminder? =
         reminderDraft().resolve(
@@ -279,7 +288,10 @@ fun TodoEditorSheet(
     fun saveDraft(text: String, autoSaved: Boolean) {
         val initial = initialTodo
         if (initial == null) {
-            onSave(text, categoryId, buildFinalReminder(null), strongAlert, pinned, planScope, planTarget, linkedPlanId, autoSaved)
+            onSave(
+                text, categoryId, buildFinalReminder(null), strongAlert, pinned,
+                planScope, planTarget, linkedPlanId, priority, nextStep, autoSaved,
+            )
             return
         }
         if (!computeHasChanges(text)) return
@@ -294,6 +306,8 @@ fun TodoEditorSheet(
                 planScope = if (scheduleChanged) planScope else current.planScope,
                 planTarget = if (scheduleChanged) planTarget else current.planTarget,
                 planId = editedField(initialPlanId, linkedPlanId, current.planId),
+                priority = editedField(initialPriority, priority, current.priority),
+                nextStep = editedField(initialNextStep, nextStep, current.nextStep),
             )
         }
     }
@@ -355,6 +369,7 @@ fun TodoEditorSheet(
 
     val latestSheetRootCoords by rememberUpdatedState(sheetRootCoords)
     val latestTextFieldCoords by rememberUpdatedState(textFieldCoords)
+    val latestNextStepFieldCoords by rememberUpdatedState(nextStepFieldCoords)
     val latestSubtaskFieldCoords by rememberUpdatedState(subtaskFieldCoords)
     val latestAddingSubtask by rememberUpdatedState(addingSubtask)
     val latestHideKeyboard by rememberUpdatedState(::hideKeyboard)
@@ -375,6 +390,7 @@ fun TodoEditorSheet(
                         root = latestSheetRootCoords,
                         position = down.position,
                         mainField = latestTextFieldCoords,
+                        nextStepField = latestNextStepFieldCoords,
                         subtaskField = latestSubtaskFieldCoords,
                         subtaskFieldActive = latestAddingSubtask,
                     )
@@ -511,6 +527,39 @@ fun TodoEditorSheet(
                         maxHeightInLines = 6,
                     ),
                 )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "优先级",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TODO_PRIORITIES.forEach { option ->
+                            FilterChip(
+                                selected = priority == option,
+                                onClick = {
+                                    TodoHaptics.tick(rootView)
+                                    priority = option
+                                },
+                                label = { Text(option.uppercase()) },
+                                colors = chipColors,
+                                border = warmStudioFilterChipBorder(priority == option),
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = nextStep,
+                        onValueChange = { nextStep = it },
+                        label = { Text("下一步（可选）") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().onGloballyPositioned { nextStepFieldCoords = it },
+                    )
+                }
 
                 // Execution Date Card (Decoupled from personal Plans: either unscheduled or a specific day)
                 val tomorrowKey = remember(todayKey) { PlannerEngine.shiftDayKey(todayKey, 1) }
@@ -1100,6 +1149,7 @@ private fun isPointerInsideExemptInput(
     root: LayoutCoordinates?,
     position: Offset,
     mainField: LayoutCoordinates?,
+    nextStepField: LayoutCoordinates?,
     subtaskField: LayoutCoordinates?,
     subtaskFieldActive: Boolean,
 ): Boolean {
@@ -1111,6 +1161,7 @@ private fun isPointerInsideExemptInput(
     return isPointInsideAnyRect(
         position,
         boundsOf(mainField),
+        boundsOf(nextStepField),
         if (subtaskFieldActive) boundsOf(subtaskField) else null,
     )
 }
