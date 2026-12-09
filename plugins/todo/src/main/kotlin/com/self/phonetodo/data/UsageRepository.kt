@@ -107,6 +107,18 @@ class UsageRepository(private val context: Context) {
 
         val hasPerm = hasUsageStatsPermission()
         val sys = if (hasPerm) queryTodaySystemStats(today, todayStartMs, now, zone) else SystemDayStats()
+        val yesterdayStartMs = yesterday.atStartOfDay(zone).toInstant().toEpochMilli()
+        val sysYesterday = if (hasPerm) {
+            queryTodaySystemStats(yesterday, yesterdayStartMs, todayStartMs, zone)
+        } else {
+            SystemDayStats()
+        }
+        val effectiveYesterdayUnlocks = maxOf(yesterdayUnlocks, sysYesterday.unlocks)
+        val effectiveYesterdayMillis = maxOf(yesterdayMillis, sysYesterday.screenMillis)
+        val hasYesterdayData = yesterdaySessions.isNotEmpty() ||
+            effectiveYesterdayUnlocks > 0 ||
+            effectiveYesterdayMillis > 0L ||
+            allRecent.any { it.dateKey < yesterday.toString() }
 
         // Reconcile local SQLite sessions with OS kernel UsageEvents so stats stay accurate
         // even if HyperOS temporarily reclaims the silent background listener service.
@@ -152,8 +164,9 @@ class UsageRepository(private val context: Context) {
             todayUnlocks = effectiveTodayUnlocks,
             todayScreenMillis = effectiveTodayMillis,
             longestSessionMillis = effectiveLongest,
-            yesterdayUnlocks = yesterdayUnlocks,
-            yesterdayScreenMillis = yesterdayMillis,
+            yesterdayUnlocks = effectiveYesterdayUnlocks,
+            yesterdayScreenMillis = effectiveYesterdayMillis,
+            hasYesterdayData = hasYesterdayData,
             hourlyBreakdown = hourly,
             sevenDayTrend = trend,
             topApps = sys.topApps,

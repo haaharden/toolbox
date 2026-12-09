@@ -2,9 +2,14 @@ package com.self.phonetodo.ui.theme
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SelectableChipColors
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -13,6 +18,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.model.ThemeMode
 
@@ -97,7 +103,7 @@ private val LightColors = lightColorScheme(
     outlineVariant = HairlineLight,
     inverseSurface = PrimaryInkLight,
     inverseOnSurface = WarmGroundLight,
-    inversePrimary = TerracottaDark,
+    inversePrimary = StudioInversePrimaryLight,
     error = StudioDangerLight,
     onError = Color.White,
     errorContainer = Color(0xFFFBE5E5),
@@ -128,11 +134,11 @@ private val DarkColors = darkColorScheme(
     surfaceContainer = WarmSurfaceDark,
     surfaceContainerHigh = Color(0xFF2A2925),
     surfaceContainerHighest = Color(0xFF32312C),
-    outline = Color(0xFF5A5750),
+    outline = Color(0xFF6B6860),
     outlineVariant = HairlineDark,
     inverseSurface = WarmInkDark,
-    inverseOnSurface = WarmGroundDark,
-    inversePrimary = TerracottaLight,
+    inverseOnSurface = OnPrimaryDark,
+    inversePrimary = StudioInversePrimaryDark,
     error = StudioDangerDark,
     onError = Color(0xFF2E0B0B),
     errorContainer = Color(0xFF421E1E),
@@ -140,6 +146,7 @@ private val DarkColors = darkColorScheme(
 )
 
 private val AmoledColors = DarkColors.copy(
+    primaryContainer = PrimaryContainerAmoled,
     background = OledGround,
     surface = OledSurface,
     surfaceVariant = OledSurfaceVariant,
@@ -149,6 +156,32 @@ private val AmoledColors = DarkColors.copy(
     surfaceContainerHigh = OledSurfaceVariant,
     surfaceContainerHighest = SegmentActiveAmoled,
 )
+
+private val HabitAccentLight: List<Pair<String, Color>> = listOf(
+    "pine" to Color(0xFF227854),
+    "amber" to Color(0xFFA45C17),
+    "coral" to Color(0xFFB54D2B),
+    "sky" to Color(0xFF2E6B8E),
+    "violet" to Color(0xFF6E5A94),
+)
+
+private val HabitAccentDark: List<Pair<String, Color>> = listOf(
+    "pine" to Color(0xFF4DC58D),
+    "amber" to Color(0xFFE6A454),
+    "coral" to Color(0xFFDE7E57),
+    "sky" to Color(0xFF6BAAD0),
+    "violet" to Color(0xFFA996CE),
+)
+
+val HABIT_COLOR_KEYS: List<String> = listOf("pine", "amber", "coral", "sky", "violet")
+
+fun habitAccentColor(key: String, isDark: Boolean, fallback: Color): Color {
+    val palette = if (isDark) HabitAccentDark else HabitAccentLight
+    return palette.firstOrNull { it.first == key }?.second ?: fallback
+}
+
+fun contrastForegroundOn(background: Color): Color =
+    if (background.luminance() > 0.40f) Color(0xFF171715) else Color.White
 
 @Composable
 fun warmStudioFilterChipColors(): SelectableChipColors = FilterChipDefaults.filterChipColors(
@@ -170,6 +203,62 @@ fun warmStudioFilterChipBorder(selected: Boolean): BorderStroke = BorderStroke(
         MaterialTheme.colorScheme.outlineVariant
     },
 )
+
+@Composable
+fun warmStudioTextFieldColors(): TextFieldColors {
+    val colors = MaterialTheme.colorScheme
+    val studio = MaterialTheme.studioColors
+    return OutlinedTextFieldDefaults.colors(
+        focusedTextColor = colors.onSurface,
+        unfocusedTextColor = colors.onSurface,
+        disabledTextColor = colors.onSurfaceVariant,
+        errorTextColor = colors.onSurface,
+        focusedContainerColor = studio.surfaceSubtle,
+        unfocusedContainerColor = studio.surfaceSubtle,
+        disabledContainerColor = studio.surfaceSubtle.copy(alpha = 0.6f),
+        errorContainerColor = studio.surfaceSubtle,
+        cursorColor = colors.primary,
+        errorCursorColor = colors.error,
+        focusedBorderColor = colors.primary,
+        unfocusedBorderColor = colors.outlineVariant,
+        disabledBorderColor = colors.outlineVariant.copy(alpha = 0.6f),
+        errorBorderColor = colors.error,
+        focusedLabelColor = colors.primary,
+        unfocusedLabelColor = colors.onSurfaceVariant,
+        disabledLabelColor = colors.onSurfaceVariant.copy(alpha = 0.6f),
+        errorLabelColor = colors.error,
+        focusedPlaceholderColor = colors.onSurfaceVariant.copy(alpha = 0.72f),
+        unfocusedPlaceholderColor = colors.onSurfaceVariant.copy(alpha = 0.72f),
+        focusedLeadingIconColor = colors.onSurfaceVariant,
+        unfocusedLeadingIconColor = colors.onSurfaceVariant,
+        focusedTrailingIconColor = colors.onSurfaceVariant,
+        unfocusedTrailingIconColor = colors.onSurfaceVariant,
+    )
+}
+
+val WarmStudioDialogShape = RoundedCornerShape(20.dp)
+
+@Composable
+fun WarmStudioAlertDialog(
+    onDismissRequest: () -> Unit,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+) {
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 0.dp,
+        shape = WarmStudioDialogShape,
+        title = title,
+        text = text,
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
+    )
+}
 
 @Composable
 fun PhoneToDoTheme(
@@ -199,7 +288,10 @@ fun PhoneToDoTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(LocalContentColor provides colorScheme.onBackground) {
+                content()
+            }
+        }
     }
 }

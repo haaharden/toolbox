@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -47,12 +47,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,20 +61,19 @@ import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.HabitFrequencyKind
+import com.self.phonetodo.ui.components.PointsField
+import com.self.phonetodo.ui.components.ReminderTimeField
 import com.self.phonetodo.ui.components.TodoHaptics
+import com.self.phonetodo.ui.components.parsePointsInput
+import com.self.phonetodo.ui.theme.HABIT_COLOR_KEYS
+import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
+import com.self.phonetodo.ui.theme.contrastForegroundOn
+import com.self.phonetodo.ui.theme.habitAccentColor
+import com.self.phonetodo.ui.theme.studioColors
 import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
 import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
-
-private val HABIT_COLOR_CHOICES: List<Pair<String, Color>> = listOf(
-    "pine" to Color(0xFF2E8B64),
-    "amber" to Color(0xFFD48A2B),
-    "coral" to Color(0xFFC4613C),
-    "sky" to Color(0xFF4B83A6),
-    "violet" to Color(0xFF8B7AA8),
-)
-
-internal fun habitAccentColor(key: String, fallback: Color): Color =
-    HABIT_COLOR_CHOICES.firstOrNull { it.first == key }?.second ?: fallback
+import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
+import kotlinx.coroutines.launch
 
 private val WEEKDAY_ORDER = listOf(1, 2, 3, 4, 5, 6, 0)
 private val WEEKDAY_SHORT = mapOf(1 to "一", 2 to "二", 3 to "三", 4 to "四", 5 to "五", 6 to "六", 0 to "日")
@@ -91,6 +90,10 @@ fun HabitManagerScreen(
     onBack: () -> Unit,
 ) {
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val colors = MaterialTheme.colorScheme
+    val studio = MaterialTheme.studioColors
 
     var editingHabit by remember { mutableStateOf<Habit?>(null) }
     var pendingDeleteHabit by remember { mutableStateOf<Habit?>(null) }
@@ -122,370 +125,442 @@ fun HabitManagerScreen(
     }
 
     val weekDays = remember(todayKey) { PlannerEngine.daysOfWeek(PlannerEngine.weekKeyOfDay(todayKey)) }
+    val todayDate = remember(todayKey) { PlannerEngine.parseDayKey(todayKey) }
     val dayLetters = remember { listOf("一", "二", "三", "四", "五", "六", "日") }
     val chipColors = warmStudioFilterChipColors()
+    val parsedPoints = parsePointsInput(points)
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = colors.background,
+        contentColor = colors.onBackground,
     ) {
-        // Header
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = colors.onBackground,
+                    )
+                }
+                Text(
+                    text = "每日习惯",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground,
+                    modifier = Modifier.weight(1f),
+                )
             }
-            Text(
-                text = "每日习惯",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-        }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // Create / Edit Habit Form Card
-            item(key = "habit_form") {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 36.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // Create / Edit Habit Form Card
+                item(key = "habit_form") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surface,
+                        contentColor = colors.onSurface,
+                        border = BorderStroke(0.5.dp, colors.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                text = if (editingHabit == null) "新建习惯" else "编辑习惯",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (editingHabit != null) {
-                                TextButton(onClick = ::resetForm) {
-                                    Text("取消编辑")
-                                }
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            placeholder = { Text("例如：背单词、运动、早睡…") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        com.self.phonetodo.ui.components.PointsField(points, { points = it })
-                        com.self.phonetodo.ui.components.ReminderTimeField("打卡提醒", time, { time = it })
-
-                        // Frequency selector
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                HabitFrequencyKind.DAILY to "每天",
-                                HabitFrequencyKind.WEEKDAYS to "指定星期",
-                                HabitFrequencyKind.WEEKLY_COUNT to "每周 N 次",
-                            ).forEach { (kind, label) ->
-                                val selected = freqKind == kind
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        TodoHaptics.tick(view)
-                                        freqKind = kind
-                                    },
-                                    label = { Text(label) },
-                                    colors = chipColors,
-                                    border = warmStudioFilterChipBorder(selected),
-                                )
-                            }
-                        }
-
-                        if (freqKind == HabitFrequencyKind.WEEKDAYS) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                WEEKDAY_ORDER.forEach { wd ->
-                                    val selected = wd in weekdays
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                if (selected) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                            )
-                                            .clickable {
-                                                TodoHaptics.tick(view)
-                                                weekdays = ReminderCalculator.toggleWeekday(weekdays, wd)
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = WEEKDAY_SHORT[wd].orEmpty(),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (freqKind == HabitFrequencyKind.WEEKLY_COUNT) {
-                            Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = "每周目标",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = if (editingHabit == null) "新建习惯" else "编辑习惯",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                if (editingHabit != null) {
+                                    TextButton(onClick = ::resetForm) {
+                                        Text("取消编辑", color = colors.onSurfaceVariant)
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = name,
+                                onValueChange = { name = it },
+                                placeholder = { Text("例如：背单词、运动、早睡…") },
+                                singleLine = true,
+                                colors = warmStudioTextFieldColors(),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            PointsField(points, { points = it })
+                            ReminderTimeField("打卡提醒", time, { time = it })
+
+                            // Frequency selector
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    HabitFrequencyKind.DAILY to "每天",
+                                    HabitFrequencyKind.WEEKDAYS to "指定星期",
+                                    HabitFrequencyKind.WEEKLY_COUNT to "每周 N 次",
+                                ).forEach { (kind, label) ->
+                                    val selected = freqKind == kind
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            TodoHaptics.tick(view)
+                                            freqKind = kind
+                                        },
+                                        label = { Text(label) },
+                                        colors = chipColors,
+                                        border = warmStudioFilterChipBorder(selected),
+                                    )
+                                }
+                            }
+
+                            if (freqKind == HabitFrequencyKind.WEEKDAYS) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                TodoHaptics.tick(view)
-                                                weeklyTarget = (weeklyTarget - 1).coerceAtLeast(1)
-                                            },
-                                            modifier = Modifier.size(34.dp),
+                                    WEEKDAY_ORDER.forEach { wd ->
+                                        val selected = wd in weekdays
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (selected) colors.primary
+                                                    else studio.surfaceSubtle,
+                                                )
+                                                .border(
+                                                    width = 0.5.dp,
+                                                    color = if (selected) colors.primary else colors.outlineVariant,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                )
+                                                .clickable {
+                                                    TodoHaptics.tick(view)
+                                                    weekdays = ReminderCalculator.toggleWeekday(weekdays, wd)
+                                                },
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(Icons.Rounded.Remove, contentDescription = "减少", modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = WEEKDAY_SHORT[wd].orEmpty(),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (freqKind == HabitFrequencyKind.WEEKLY_COUNT) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = "每周目标",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = studio.surfaceSubtle,
+                                        contentColor = colors.onSurface,
+                                        border = BorderStroke(0.5.dp, colors.outlineVariant),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = {
+                                                    TodoHaptics.tick(view)
+                                                    weeklyTarget = (weeklyTarget - 1).coerceAtLeast(1)
+                                                },
+                                                modifier = Modifier.size(34.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Remove,
+                                                    contentDescription = "减少",
+                                                    tint = colors.onSurface,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = "$weeklyTarget 次/周",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSurface,
+                                                modifier = Modifier.padding(horizontal = 8.dp),
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    TodoHaptics.tick(view)
+                                                    weeklyTarget = (weeklyTarget + 1).coerceAtMost(7)
+                                                },
+                                                modifier = Modifier.size(34.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Add,
+                                                    contentDescription = "增加",
+                                                    tint = colors.onSurface,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    HABIT_COLOR_KEYS.forEach { key ->
+                                        val col = habitAccentColor(key, studio.isDark, colors.primary)
+                                        val selected = colorKey == key
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(col)
+                                                .then(
+                                                    if (selected) Modifier.border(2.5.dp, colors.onSurface, CircleShape)
+                                                    else Modifier,
+                                                )
+                                                .clickable {
+                                                    TodoHaptics.tick(view)
+                                                    colorKey = key
+                                                },
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        val trimmed = name.trim()
+                                        val pts = parsePointsInput(points) ?: return@Button
+                                        if (trimmed.isEmpty()) return@Button
+                                        TodoHaptics.confirm(view)
+                                        val cur = editingHabit
+                                        if (cur == null) {
+                                            onAddHabit(trimmed, freqKind, weekdays, weeklyTarget, colorKey, time, pts)
+                                        } else {
+                                            onUpdateHabit(
+                                                cur.copy(
+                                                    name = trimmed,
+                                                    frequencyKind = freqKind,
+                                                    weekdays = weekdays,
+                                                    weeklyTarget = weeklyTarget,
+                                                    color = colorKey,
+                                                    reminderTime = time,
+                                                    rewardPoints = pts,
+                                                ),
+                                            )
+                                        }
+                                        resetForm()
+                                    },
+                                    enabled = name.isNotBlank() && parsedPoints != null,
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(if (editingHabit == null) "添加习惯" else "保存")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (habits.isEmpty()) {
+                    item(key = "habits_empty") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surface,
+                            contentColor = colors.onSurface,
+                            border = BorderStroke(0.5.dp, colors.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(22.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("还没有每日习惯", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                                Text(
+                                    "支持每天、指定星期或每周弹性 N 次打卡；跨天自动翻新，绝不会变成红色往日遗留。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(habits, key = { it.id }) { habit ->
+                        val accent = habitAccentColor(habit.color, studio.isDark, colors.primary)
+                        val chip = PlannerEngine.habitStatusChip(habit, todayKey)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surface,
+                            contentColor = colors.onSurface,
+                            border = BorderStroke(0.5.dp, colors.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(accent),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = habit.name + if (habit.archived) "（已归档）" else "",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (habit.rewardPoints != 0) {
+                                                val ptColor = if (habit.rewardPoints > 0) studio.success else studio.danger
+                                                Text(
+                                                    text = (if (habit.rewardPoints > 0) "+" else "") + "${habit.rewardPoints}分",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = ptColor,
+                                                )
+                                            }
+                                        }
+                                        val sub = buildString {
+                                            append(PlannerEngine.describeHabitFrequency(habit))
+                                            append("  ·  ")
+                                            append(chip.text)
+                                            habit.reminderTime?.let { append("  ·  $it") }
                                         }
                                         Text(
-                                            text = "$weeklyTarget 次/周",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 8.dp),
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (chip.met) accent else colors.onSurfaceVariant,
                                         )
-                                        IconButton(
-                                            onClick = {
-                                                TodoHaptics.tick(view)
-                                                weeklyTarget = (weeklyTarget + 1).coerceAtMost(7)
-                                            },
-                                            modifier = Modifier.size(34.dp),
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            editingHabit = habit
+                                            name = habit.name
+                                            freqKind = habit.frequencyKind
+                                            weekdays = habit.weekdays.ifEmpty { listOf(1, 2, 3, 4, 5) }
+                                            weeklyTarget = habit.weeklyTarget
+                                            time = habit.reminderTime
+                                            points = habit.rewardPoints.toString()
+                                            colorKey = habit.color
+                                            scope.launch { listState.animateScrollToItem(0) }
+                                        },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "编辑",
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            TodoHaptics.tick(view)
+                                            pendingDeleteHabit = habit
+                                        },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "删除",
+                                            tint = colors.error,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+
+                                // Mon..Sun interactive check-in / backfill strip (future, unscheduled, and archived disabled)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    weekDays.forEachIndexed { idx, dk ->
+                                        val done = PlannerEngine.isHabitDoneOnDay(habit, dk)
+                                        val isToday = dk == todayKey
+                                        val isFuture = PlannerEngine.parseDayKey(dk).isAfter(todayDate)
+                                        val isScheduled = PlannerEngine.isHabitScheduledOnDay(habit, dk)
+                                        val canTap = done || (!habit.archived && !isFuture && isScheduled)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(32.dp)
+                                                .alpha(if (canTap) 1f else 0.36f)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(
+                                                    if (done) accent else studio.surfaceSubtle,
+                                                )
+                                                .then(
+                                                    if (isToday && !done && canTap) {
+                                                        Modifier.border(1.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(9.dp))
+                                                    } else if (!done) {
+                                                        Modifier.border(0.5.dp, colors.outlineVariant, RoundedCornerShape(9.dp))
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                                .clickable(enabled = canTap) {
+                                                    TodoHaptics.tick(view)
+                                                    onToggleHabitCheck(habit.id, dk)
+                                                },
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(Icons.Rounded.Add, contentDescription = "增加", modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                HABIT_COLOR_CHOICES.forEach { (key, col) ->
-                                    val selected = colorKey == key
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(col)
-                                            .then(
-                                                if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                                else Modifier,
-                                            )
-                                            .clickable {
-                                                TodoHaptics.tick(view)
-                                                colorKey = key
-                                            },
-                                    )
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    val trimmed = name.trim()
-                                    if (trimmed.isEmpty()) return@Button
-                                    TodoHaptics.confirm(view)
-                                    val cur = editingHabit
-                                    if (cur == null) {
-                                        onAddHabit(trimmed, freqKind, weekdays, weeklyTarget, colorKey, time, points.toIntOrNull() ?: 0)
-                                    } else {
-                                        onUpdateHabit(
-                                            cur.copy(
-                                                name = trimmed,
-                                                frequencyKind = freqKind,
-                                                weekdays = weekdays,
-                                                weeklyTarget = weeklyTarget,
-                                                color = colorKey, reminderTime = time, rewardPoints = points.toIntOrNull() ?: 0,
-                                            ),
-                                        )
-                                    }
-                                    resetForm()
-                                },
-                                enabled = name.isNotBlank(),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text(if (editingHabit == null) "添加习惯" else "保存")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (habits.isEmpty()) {
-                item(key = "habits_empty") {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("还没有每日习惯", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "支持每天、指定星期或每周弹性 N 次打卡；跨天自动翻新，绝不会变成红色往日遗留。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            } else {
-                items(habits, key = { it.id }) { habit ->
-                    val accent = habitAccentColor(habit.color, MaterialTheme.colorScheme.primary)
-                    val chip = PlannerEngine.habitStatusChip(habit, todayKey)
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(accent),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = habit.name,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${PlannerEngine.describeHabitFrequency(habit)}  ·  ${chip.text}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (chip.met) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        editingHabit = habit
-                                        name = habit.name
-                                        freqKind = habit.frequencyKind
-                                        weekdays = habit.weekdays.ifEmpty { listOf(1, 2, 3, 4, 5) }
-                                        weeklyTarget = habit.weeklyTarget
-                                        time = habit.reminderTime
-                                        points = habit.rewardPoints.toString()
-                                        colorKey = habit.color
-                                    },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = {
-                                        TodoHaptics.tick(view)
-                                        pendingDeleteHabit = habit
-                                    },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        contentDescription = "删除",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-
-                            // Mon..Sun interactive check-in / backfill strip
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                weekDays.forEachIndexed { idx, dk ->
-                                    val done = PlannerEngine.isHabitDoneOnDay(habit, dk)
-                                    val isToday = dk == todayKey
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(32.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(
-                                                if (done) accent
-                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                                            )
-                                            .then(
-                                                if (isToday && !done) {
-                                                    Modifier.border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
+                                            Text(
+                                                text = dayLetters[idx],
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (done || isToday) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (done) {
+                                                    contrastForegroundOn(accent)
                                                 } else {
-                                                    Modifier
+                                                    colors.onSurfaceVariant
                                                 },
                                             )
-                                            .clickable {
-                                                TodoHaptics.tick(view)
-                                                onToggleHabitCheck(habit.id, dk)
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = dayLetters[idx],
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (done || isToday) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (done) {
-                                                if (accent.luminance() > 0.55f) MaterialTheme.colorScheme.onPrimary else Color.White
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                        )
+                                        }
                                     }
                                 }
                             }
@@ -498,11 +573,8 @@ fun HabitManagerScreen(
 
     val deleteTarget = pendingDeleteHabit
     if (deleteTarget != null) {
-        AlertDialog(
+        WarmStudioAlertDialog(
             onDismissRequest = { pendingDeleteHabit = null },
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            shape = RoundedCornerShape(18.dp),
             title = { Text("删除习惯") },
             text = { Text("确定删除「${deleteTarget.name}」吗？删除后将不再出现在每日习惯列表中。") },
             confirmButton = {
@@ -516,12 +588,12 @@ fun HabitManagerScreen(
                         pendingDeleteHabit = null
                     },
                 ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                    Text("删除", color = colors.error, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteHabit = null }) {
-                    Text("取消")
+                    Text("取消", color = colors.onSurfaceVariant)
                 }
             },
         )

@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 class JournalRepository internal constructor(private val dataDir: File) {
@@ -83,6 +86,60 @@ class JournalRepository internal constructor(private val dataDir: File) {
         }
     }
 
+    fun updateTopic(
+        topicId: String,
+        now: Long = System.currentTimeMillis(),
+        edit: (ReflectionTopic) -> ReflectionTopic,
+    ): Boolean {
+        var updatedAny = false
+        mutate { cur ->
+            val nextTopics = cur.reflectionTopics.map { existing ->
+                if (existing.id != topicId || existing.deletedAt != null) return@map existing
+                val draft = edit(existing)
+                val cleanName = draft.name.trim()
+                if (cleanName.isEmpty()) return@map existing
+                val normalized = draft.copy(
+                    id = existing.id,
+                    name = cleanName,
+                    createdAt = existing.createdAt,
+                    updatedAt = existing.updatedAt,
+                    deletedAt = null,
+                )
+                updatedAny = true
+                if (normalized == existing) existing
+                else normalized.copy(
+                    updatedAt = monotonicTs(now, maxOf(existing.updatedAt, existing.createdAt, existing.deletedAt ?: 0)),
+                )
+            }
+            cur.copy(
+                reflectionTopics = nextTopics.sortedWith(
+                    compareBy(
+                        ReflectionTopic::order,
+                        ReflectionTopic::createdAt,
+                        ReflectionTopic::id,
+                    )
+                ),
+            )
+        }
+        return updatedAny
+    }
+
+    fun deleteTopic(topicId: String, now: Long = System.currentTimeMillis()): ReflectionTopic? {
+        var deleted: ReflectionTopic? = null
+        mutate { cur ->
+            val target = cur.reflectionTopics.firstOrNull { it.id == topicId && it.deletedAt == null }
+                ?: return@mutate cur
+            val at = monotonicTs(now, maxOf(target.updatedAt, target.createdAt, target.deletedAt ?: 0L))
+            deleted = target
+            cur.copy(
+                reflectionTopics = cur.reflectionTopics.map { topic ->
+                    if (topic.id == topicId) topic.copy(deletedAt = at, updatedAt = at) else topic
+                },
+            )
+        }
+        return deleted
+    }
+
     fun orderTopics(ids: List<String>, now: Long = System.currentTimeMillis()) {
         val order = ids.withIndex().associate { it.value to it.index }
         mutate { cur ->
@@ -116,14 +173,18 @@ class JournalRepository internal constructor(private val dataDir: File) {
         content: String,
         rewards: RewardRepository,
         now: Long = System.currentTimeMillis(),
-    ) {
-        java.time.LocalDate.parse(day)
+    ): Boolean {
+        val parsedDay = LocalDate.parse(day)
+        if (now >= REAL_EPOCH_THRESHOLD_MS) {
+            val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+            if (parsedDay.isAfter(today)) return false
+        }
         val next =
             synchronized(lock) {
                 val cur = _data.value
                 val topic =
                     cur.reflectionTopics.firstOrNull { it.id == topicId && it.deletedAt == null }
-                        ?: return
+                        ?: return false
                 val id = "reflection:$topicId:$day"
                 val old =
                     cur.activeEntries()
@@ -166,6 +227,7 @@ class JournalRepository internal constructor(private val dataDir: File) {
                 updated
             }
         onDataMutated?.invoke(next, true)
+        return true
     }
 
     fun addEntry(
@@ -283,4 +345,8 @@ class JournalRepository internal constructor(private val dataDir: File) {
 
     private fun newId(): String =
         "jr_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+
+    companion object {
+        private const val REAL_EPOCH_THRESHOLD_MS = 946_684_800_000L // 2000-01-01T00:00:00Z
+    }
 }

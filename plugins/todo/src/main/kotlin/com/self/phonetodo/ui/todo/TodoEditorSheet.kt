@@ -91,11 +91,17 @@ import com.self.phonetodo.ui.components.EditorSheetController
 import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.SubtaskCheckbox
 import com.self.phonetodo.ui.components.TodoHaptics
+import com.self.phonetodo.ui.components.WarmStudioDatePickerDialog
 import com.self.phonetodo.ui.components.WheelDateTimePicker
+import com.self.phonetodo.ui.components.firstLineOpticalOffsets
 import com.self.phonetodo.ui.components.isolateVerticalNestedScroll
+import com.self.phonetodo.ui.components.parsePointsInput
+import com.self.phonetodo.ui.theme.studioColors
 import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
 import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
+import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
 import java.time.Instant
+import java.util.Locale
 
 /**
  * Single-screen in-window overlay bottom sheet for creating/editing a todo (or subtask).
@@ -156,9 +162,12 @@ fun TodoEditorSheet(
 
     val editingKey = editingTodo?.id
     val isSubtask = editingTodo?.parentId != null
+    val effectiveTimeZone = remember(editingKey, defaultTimeZone) {
+        editingTodo?.reminder?.timeZone ?: defaultTimeZone
+    }
     val todayKey = remember { PlannerEngine.todayDayKey() }
-    val defaultZdt = remember(defaultTimeZone) {
-        ReminderCalculator.defaultNewReminderDateTime(defaultTimeZone)
+    val defaultZdt = remember(effectiveTimeZone) {
+        ReminderCalculator.defaultNewReminderDateTime(effectiveTimeZone)
     }
 
     val initialTodo = remember(editingKey) { editingTodo }
@@ -182,7 +191,7 @@ fun TodoEditorSheet(
         } else {
             initialTodo?.planTarget?.takeIf { initialTodo.planScope == PlanScope.DAY && it.isNotBlank() }
                 ?: initialTodo?.reminder?.let { rem ->
-                    PlannerEngine.localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))
+                    ReminderCalculator.displayEpochMsOrNull(rem)?.let(PlannerEngine::localDayKeyOfMs)
                 }
                 ?: defaultPlanTarget
                 ?: todayKey
@@ -193,9 +202,11 @@ fun TodoEditorSheet(
     }
     val initialDate = remember(editingKey) {
         initialTodo?.reminder?.let { rem ->
-            Instant.ofEpochMilli(ReminderCalculator.displayEpochMs(rem))
-                .atZone(ReminderCalculator.safeZone(rem.timeZone))
-                .toLocalDate()
+            ReminderCalculator.displayEpochMsOrNull(rem)?.let { epoch ->
+                Instant.ofEpochMilli(epoch)
+                    .atZone(ReminderCalculator.safeZone(rem.timeZone))
+                    .toLocalDate()
+            }
         } ?: if (initialTodo == null && defaultPlanTarget == todayKey) defaultZdt.toLocalDate() else if (initialPlanScope == PlanScope.DAY && !initialPlanTarget.isNullOrBlank()) {
             PlannerEngine.parseDayKey(initialPlanTarget)
         } else {
@@ -204,9 +215,11 @@ fun TodoEditorSheet(
     }
     val initialTime = remember(editingKey) {
         initialTodo?.reminder?.let { rem ->
-            Instant.ofEpochMilli(ReminderCalculator.displayEpochMs(rem))
-                .atZone(ReminderCalculator.safeZone(rem.timeZone))
-                .toLocalTime()
+            ReminderCalculator.displayEpochMsOrNull(rem)?.let { epoch ->
+                Instant.ofEpochMilli(epoch)
+                    .atZone(ReminderCalculator.safeZone(rem.timeZone))
+                    .toLocalTime()
+            }
         } ?: defaultZdt.toLocalTime()
     }
     val initialRepeat = remember(editingKey) { initialTodo?.reminder?.repeat ?: Repeat() }
@@ -220,6 +233,12 @@ fun TodoEditorSheet(
             initialSelection = TextRange(initialText.length),
         )
     }
+    val titleFocusRequester = remember(editingKey) { FocusRequester() }
+    LaunchedEffect(editingKey) {
+        if (initialTodo == null) {
+            runCatching { titleFocusRequester.requestFocus() }
+        }
+    }
     // Reset both text and outer form scroll states cleanly whenever switching between todos/subtasks
     val textScrollState = remember(editingKey) { ScrollState(0) }
     val formScrollState = remember(editingKey) { ScrollState(0) }
@@ -228,6 +247,9 @@ fun TodoEditorSheet(
     var linkedPlanId by remember(editingKey) { mutableStateOf(initialPlanId) }
     var planScope by remember(editingKey) { mutableStateOf(initialPlanScope) }
     var planTarget by remember(editingKey) { mutableStateOf(initialPlanTarget) }
+    var reminderTouched by remember(editingKey) { mutableStateOf(initialTodo != null) }
+    var planDayTouched by remember(editingKey) { mutableStateOf(initialTodo != null || (defaultPlanTarget != null && defaultPlanTarget != todayKey)) }
+    var showExecDatePicker by remember(editingKey) { mutableStateOf(false) }
     var addingSubtask by remember(editingKey) { mutableStateOf(false) }
     var newSubtaskDraft by remember(editingKey) { mutableStateOf("") }
     var draftResolved by remember(editingKey) { mutableStateOf(false) }
@@ -263,6 +285,8 @@ fun TodoEditorSheet(
     )
     fun reminderDraft() = ReminderEditorDraft(reminderEnabled, pickedDate.atTime(pickedHour, pickedMinute), repeat)
 
+    val parsedPoints = parsePointsInput(points)
+
     fun computeHasChanges(trimmedText: String): Boolean = trimmedText != initialText.trim() ||
         categoryId != initialCatId ||
         linkedPlanId != initialPlanId ||
@@ -270,22 +294,52 @@ fun TodoEditorSheet(
         planTarget != initialPlanTarget ||
         reminderDraft().differsFrom(initialReminderDraft) ||
         strongAlert != initialStrongAlert ||
-        pinned != initialPinned || (points.toIntOrNull() ?: 0) != initialPoints
+        pinned != initialPinned || (parsedPoints ?: initialPoints) != initialPoints
 
-    fun buildFinalReminder(current: Reminder?, nowMs: Long = System.currentTimeMillis()): Reminder? =
-        reminderDraft().resolve(
+    fun buildFinalReminder(current: Reminder?, nowMs: Long = System.currentTimeMillis()): Reminder? {
+        if (planScope == PlanScope.BACKLOG) return null
+        if (initialTodo == null && reminderEnabled && !reminderTouched) {
+            val fresh = ReminderCalculator.defaultNewReminderDateTime(effectiveTimeZone, nowMs)
+            val dateToUse = if (planDayTouched && planScope == PlanScope.DAY && !planTarget.isNullOrBlank()) {
+                PlannerEngine.parseDayKey(planTarget!!)
+            } else {
+                fresh.toLocalDate()
+            }
+            return ReminderCalculator.buildReminder(
+                date = dateToUse,
+                hour = fresh.hour,
+                minute = fresh.minute,
+                tz = effectiveTimeZone,
+                repeat = repeat,
+                nowMs = nowMs,
+            )
+        }
+        return reminderDraft().resolve(
             initial = initialReminderDraft.takeIf { initialTodo != null },
             current = current,
-            fallbackZone = initialTodo?.reminder?.timeZone ?: defaultTimeZone,
+            fallbackZone = effectiveTimeZone,
             nowMs = nowMs,
         )
+    }
 
     fun saveDraft(text: String, autoSaved: Boolean) {
+        val safePoints = parsePointsInput(points) ?: initialPoints
+        val submitNow = System.currentTimeMillis()
         val initial = initialTodo
         if (initial == null) {
+            val finalReminder = buildFinalReminder(null, nowMs = submitNow)
+            val finalScope = planScope
+            val finalTarget = when {
+                finalScope != PlanScope.DAY -> null
+                !planDayTouched && finalReminder != null ->
+                    ReminderCalculator.displayEpochMsOrNull(finalReminder)?.let(PlannerEngine::localDayKeyOfMs)
+                        ?: PlannerEngine.todayDayKey(submitNow)
+                !planDayTouched -> PlannerEngine.todayDayKey(submitNow)
+                else -> planTarget
+            }
             onSave(
-                text, categoryId, buildFinalReminder(null), strongAlert, pinned,
-                planScope, planTarget, linkedPlanId, points.toIntOrNull() ?: 0, autoSaved,
+                text, categoryId, finalReminder, strongAlert, pinned,
+                finalScope, finalTarget, linkedPlanId, safePoints, autoSaved,
             )
             return
         }
@@ -295,18 +349,19 @@ fun TodoEditorSheet(
             current.copy(
                 text = editedField(initialText.trim(), text, current.text),
                 categoryId = editedField(initialCatId, categoryId, current.categoryId),
-                reminder = buildFinalReminder(current.reminder),
+                reminder = buildFinalReminder(current.reminder, nowMs = submitNow),
                 strongAlert = editedField(initialStrongAlert, strongAlert, current.strongAlert),
                 pinned = editedField(initialPinned, pinned, current.pinned),
                 planScope = if (scheduleChanged) planScope else current.planScope,
                 planTarget = if (scheduleChanged) planTarget else current.planTarget,
                 planId = editedField(initialPlanId, linkedPlanId, current.planId),
-                rewardPoints = editedField(initialPoints, points.toIntOrNull() ?: 0, current.rewardPoints),
+                rewardPoints = editedField(initialPoints, safePoints, current.rewardPoints),
             )
         }
     }
 
     fun selectExecutionDay(dayKey: String) {
+        planDayTouched = true
         planScope = PlanScope.DAY
         planTarget = dayKey
         pickedDate = PlannerEngine.parseDayKey(dayKey)
@@ -314,6 +369,8 @@ fun TodoEditorSheet(
 
     fun applyQuickPreset(rem: Reminder) {
         hideKeyboard()
+        reminderTouched = true
+        planDayTouched = true
         reminderEnabled = true
         pickedDate = ReminderCalculator.parseDate(rem.date)
         val t = ReminderCalculator.parseTime(rem.time)
@@ -491,10 +548,32 @@ fun TodoEditorSheet(
                         Text("删除", color = MaterialTheme.colorScheme.error)
                     }
                 }
+                val canHeaderSubmit = textFieldState.text.toString().isNotBlank() && parsedPoints != null && !controller.isClosing
+                TextButton(
+                    enabled = canHeaderSubmit,
+                    onClick = {
+                        commitSubtaskDraftIfAny()
+                        val trimmed = textFieldState.text.toString().trim()
+                        if (trimmed.isNotEmpty() && parsePointsInput(points) != null) {
+                            draftResolved = true
+                            if (onBackToParent != null) hideKeyboard()
+                            saveDraft(trimmed, autoSaved = false)
+                            if (onBackToParent != null) onBackToParent()
+                            else controller.closeWithAnimation(onDismiss)
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (editingTodo == null) "添加" else "保存",
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (canHeaderSubmit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    )
+                }
             }
         },
         bodyContent = { controller ->
             val currentText = textFieldState.text.toString()
+            val studio = MaterialTheme.studioColors
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -509,8 +588,10 @@ fun TodoEditorSheet(
                     state = textFieldState,
                     scrollState = textScrollState,
                     placeholder = { Text(if (isSubtask) "写下子任务…" else "写下要做的事…") },
+                    colors = warmStudioTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(titleFocusRequester)
                         .isolateVerticalNestedScroll { textScrollState.maxValue > 0 }
                         .onGloballyPositioned { coords ->
                             textFieldCoords = coords
@@ -528,7 +609,8 @@ fun TodoEditorSheet(
                 val tomorrowKey = remember(todayKey) { PlannerEngine.shiftDayKey(todayKey, 1) }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                    color = studio.surfaceSubtle,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -550,6 +632,8 @@ fun TodoEditorSheet(
                                 selected = backlogSelected,
                                 onClick = {
                                     hideKeyboard()
+                                    planDayTouched = true
+                                    reminderTouched = true
                                     planScope = PlanScope.BACKLOG
                                     planTarget = null
                                     reminderEnabled = false
@@ -585,12 +669,7 @@ fun TodoEditorSheet(
                                 selected = customDaySelected,
                                 onClick = {
                                     hideKeyboard()
-                                    val nextDay = if (planTarget.isNullOrBlank() || planTarget == todayKey || planTarget == tomorrowKey) {
-                                        PlannerEngine.shiftDayKey(todayKey, 2)
-                                    } else {
-                                        planTarget!!
-                                    }
-                                    selectExecutionDay(nextDay)
+                                    showExecDatePicker = true
                                 },
                                 label = { Text("指定日期") },
                                 colors = chipColors,
@@ -612,14 +691,22 @@ fun TodoEditorSheet(
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
-                                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "前一天", modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "前一天", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                                 }
                                 Text(
                                     text = "${h.title} · ${h.subtitle}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            hideKeyboard()
+                                            showExecDatePicker = true
+                                        }
+                                        .padding(vertical = 4.dp),
                                 )
                                 IconButton(
                                     onClick = {
@@ -628,7 +715,7 @@ fun TodoEditorSheet(
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
-                                    Icon(Icons.Rounded.ChevronRight, contentDescription = "后一天", modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.ChevronRight, contentDescription = "后一天", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -639,7 +726,8 @@ fun TodoEditorSheet(
                 if (editingTodo != null && editingTodo.parentId == null && onAddSubtask != null) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                        color = studio.surfaceSubtle,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -694,6 +782,7 @@ fun TodoEditorSheet(
 
                             subtasks.forEach { sub ->
                                 val isToday = sub.planScope == PlanScope.DAY && sub.planTarget == todayKey
+                                val (subBoxTop, subTextTop) = firstLineOpticalOffsets(MaterialTheme.typography.bodySmall.lineHeight, 36.dp, minTextTopPadding = 6.dp)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -706,21 +795,24 @@ fun TodoEditorSheet(
                                             subtaskFieldCoords = null
                                             onEditSubtask?.invoke(sub)
                                         },
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     SubtaskCheckbox(
                                         checked = sub.done,
                                         onToggle = { onToggleSubtask?.invoke(sub.id) },
+                                        modifier = Modifier.padding(top = subBoxTop),
                                     )
                                     Text(
                                         text = sub.text,
                                         style = MaterialTheme.typography.bodySmall,
                                         textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
-                                        color = if (sub.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
+                                        color = if (sub.done) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(top = subTextTop, bottom = subTextTop),
                                     )
                                     if (!sub.done && onSetSubtaskPlan != null) {
                                         Surface(
@@ -773,6 +865,7 @@ fun TodoEditorSheet(
                                         onValueChange = { newSubtaskDraft = it },
                                         placeholder = { Text("输入子任务…") },
                                         singleLine = true,
+                                        colors = warmStudioTextFieldColors(),
                                         shape = RoundedCornerShape(10.dp),
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                         keyboardActions = KeyboardActions(
@@ -879,6 +972,7 @@ fun TodoEditorSheet(
                         onClick = {
                             hideKeyboard()
                             val next = !reminderEnabled
+                            reminderTouched = true
                             reminderEnabled = next
                             if (next && planScope == PlanScope.BACKLOG) {
                                 planScope = PlanScope.DAY
@@ -908,21 +1002,21 @@ fun TodoEditorSheet(
                         ) {
                             FilterChip(
                                 selected = false,
-                                onClick = { applyQuickPreset(ReminderCalculator.quickReminderAfterMinutes(10, defaultTimeZone)) },
+                                onClick = { applyQuickPreset(ReminderCalculator.quickReminderAfterMinutes(10, effectiveTimeZone)) },
                                 label = { Text("+10分") },
                                 colors = chipColors,
                                 border = warmStudioFilterChipBorder(false),
                             )
                             FilterChip(
                                 selected = false,
-                                onClick = { applyQuickPreset(ReminderCalculator.quickReminderAfterMinutes(60, defaultTimeZone)) },
+                                onClick = { applyQuickPreset(ReminderCalculator.quickReminderAfterMinutes(60, effectiveTimeZone)) },
                                 label = { Text("+1小时") },
                                 colors = chipColors,
                                 border = warmStudioFilterChipBorder(false),
                             )
                             FilterChip(
                                 selected = false,
-                                onClick = { applyQuickPreset(ReminderCalculator.quickReminderTodayOrTomorrowAt(20, 0, defaultTimeZone)) },
+                                onClick = { applyQuickPreset(ReminderCalculator.quickReminderTodayOrTomorrowAt(20, 0, effectiveTimeZone)) },
                                 label = { Text("今晚20:00") },
                                 colors = chipColors,
                                 border = warmStudioFilterChipBorder(false),
@@ -931,7 +1025,7 @@ fun TodoEditorSheet(
                                 selected = false,
                                 onClick = {
                                     applyQuickPreset(
-                                        ReminderCalculator.quickReminderTodayOrTomorrowAt(9, 0, defaultTimeZone, forceTomorrow = true),
+                                        ReminderCalculator.quickReminderTodayOrTomorrowAt(9, 0, effectiveTimeZone, forceTomorrow = true),
                                     )
                                 },
                                 label = { Text("明早09:00") },
@@ -945,14 +1039,22 @@ fun TodoEditorSheet(
                             selectedHour = pickedHour,
                             selectedMinute = pickedMinute,
                             onDateChanged = { newDate ->
+                                reminderTouched = true
+                                planDayTouched = true
                                 pickedDate = newDate
                                 if (planScope == PlanScope.BACKLOG || planScope == PlanScope.DAY) {
                                     planScope = PlanScope.DAY
                                     planTarget = PlannerEngine.formatDayKey(newDate)
                                 }
                             },
-                            onHourChanged = { pickedHour = it },
-                            onMinuteChanged = { pickedMinute = it },
+                            onHourChanged = {
+                                reminderTouched = true
+                                pickedHour = it
+                            },
+                            onMinuteChanged = {
+                                reminderTouched = true
+                                pickedMinute = it
+                            },
                             onInteract = ::hideKeyboard,
                         )
 
@@ -1007,14 +1109,11 @@ fun TodoEditorSheet(
                         AnimatedVisibility(visible = customRepeatOpen) {
                             CustomRepeatPanel(
                                 repeat = repeat,
-                                anchorDate = "%04d-%02d-%02d".format(
-                                    pickedDate.year,
-                                    pickedDate.monthValue,
-                                    pickedDate.dayOfMonth,
-                                ),
+                                anchorDate = pickedDate.toString(),
                                 anchorWeekday = ReminderCalculator.toDeskWeekday(pickedDate.dayOfWeek),
                                 onRepeatChanged = { next ->
                                     hideKeyboard()
+                                    reminderTouched = true
                                     repeat = next
                                 },
                             )
@@ -1084,7 +1183,7 @@ fun TodoEditorSheet(
                                 else controller.closeWithAnimation(onDismiss)
                             }
                         },
-                        enabled = currentText.isNotBlank() && !controller.isClosing,
+                        enabled = currentText.isNotBlank() && parsedPoints != null && !controller.isClosing,
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp),
@@ -1103,6 +1202,18 @@ fun TodoEditorSheet(
             }
         },
     )
+
+    if (showExecDatePicker) {
+        val initialPicked = planTarget?.let { PlannerEngine.parseDayKeyOrNull(it) } ?: PlannerEngine.parseDayKey(todayKey)
+        WarmStudioDatePickerDialog(
+            initialDate = initialPicked,
+            onConfirm = { picked ->
+                selectExecutionDay(picked.toString())
+                showExecDatePicker = false
+            },
+            onDismiss = { showExecDatePicker = false },
+        )
+    }
 }
 
 internal fun isPointInsideAnyRect(point: Offset, vararg rects: Rect?): Boolean =

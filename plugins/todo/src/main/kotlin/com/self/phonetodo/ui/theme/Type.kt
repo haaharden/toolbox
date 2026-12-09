@@ -15,6 +15,14 @@ val Typography = Typography(
         letterSpacing = (-1.2).sp,
         fontFeatureSettings = "tnum",
     ),
+    headlineLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.8).sp,
+        fontFeatureSettings = "tnum",
+    ),
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,

@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.ui.theme.studioColors
@@ -270,6 +272,33 @@ fun StudioSlidingSegmentedBar(
 }
 
 /**
+ * Computes optical top offsets for pairing a top-aligned checkbox ([checkboxSize]) with a
+ * potentially multi-line text column whose first line has [firstLineHeight], keeping the
+ * checkbox visually centered on line 1 across all font scales.
+ *
+ * Returns `(checkboxTopOffset, textTopPadding)`.
+ */
+@Composable
+fun firstLineOpticalOffsets(
+    firstLineHeight: TextUnit,
+    checkboxSize: Dp,
+    minTextTopPadding: Dp = 6.dp,
+): Pair<Dp, Dp> {
+    val lineDp = with(LocalDensity.current) { firstLineHeight.toDp() }
+    val halfBox = checkboxSize / 2f
+    val halfLine = lineDp / 2f
+    return if (halfBox >= halfLine) {
+        val textTop = (halfBox - halfLine).coerceAtLeast(minTextTopPadding)
+        val boxTop = (textTop + halfLine - halfBox).coerceAtLeast(0.dp)
+        boxTop to textTop
+    } else {
+        val textTop = minTextTopPadding
+        val boxTop = (textTop + halfLine - halfBox).coerceAtLeast(0.dp)
+        boxTop to textTop
+    }
+}
+
+/**
  * Things 3 × Apple Reminders completion checkbox:
  * crisp 22dp visual ring centered inside a generous 40dp hit target to prevent accidental row opens.
  */
@@ -305,11 +334,12 @@ fun AnimatedTodoCheckbox(
     Box(
         modifier = modifier
             .size(40.dp)
-            .clickable(
+            .toggleable(
+                value = checked,
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Checkbox,
-                onClick = {
+                onValueChange = {
                     if (!checked) TodoHaptics.confirm(view) else TodoHaptics.tick(view)
                     onToggle()
                 },
@@ -397,11 +427,12 @@ fun SubtaskCheckbox(
     Box(
         modifier = modifier
             .size(36.dp)
-            .clickable(
+            .toggleable(
+                value = checked,
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Checkbox,
-                onClick = {
+                onValueChange = {
                     if (!checked) TodoHaptics.confirm(view) else TodoHaptics.tick(view)
                     onToggle()
                 },

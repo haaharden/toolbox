@@ -63,7 +63,7 @@ internal fun dailyReminders(
         val due =
             when (habit.frequencyKind) {
                 HabitFrequencyKind.DAILY -> true
-                HabitFrequencyKind.WEEKDAYS -> day.dayOfWeek.value % 7 in habit.weekdays
+                HabitFrequencyKind.WEEKDAYS -> PlannerEngine.isHabitScheduledOnDay(habit, key)
                 HabitFrequencyKind.WEEKLY_COUNT ->
                     PlannerEngine.habitWeeklyCompletedCount(
                         habit,

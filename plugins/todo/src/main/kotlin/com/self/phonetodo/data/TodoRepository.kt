@@ -27,6 +27,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -291,8 +294,9 @@ class TodoRepository internal constructor(private val dataDir: File, private val
         val current = _data.value.activeTodos()
         val parent = current.firstOrNull { it.id == parentId } ?: return null
         val root = parent.parentId?.let { pid -> current.firstOrNull { it.id == pid } } ?: parent
-        val scope = if (inheritParentPlan) root.planScope else planScope
-        val target = if (inheritParentPlan) root.planTarget else planTarget
+        val shouldInherit = inheritParentPlan && root.planScope != PlanScope.DAY
+        val scope = if (shouldInherit) root.planScope else planScope
+        val target = if (shouldInherit) root.planTarget else planTarget
         return addTodo(
             text = text,
             categoryId = root.categoryId,
@@ -309,6 +313,7 @@ class TodoRepository internal constructor(private val dataDir: File, private val
     private fun alignReminderForReschedule(todo: Todo, scope: PlanScope, target: String?, now: Long): Reminder? {
         val reminder = todo.reminder ?: return null
         if (todo.done) return reminder
+        if (scope == PlanScope.BACKLOG) return null
         if (reminder.repeat.kind == RepeatKind.NONE && ReminderCalculator.isFiredOrOverdue(reminder, now)) return null
         if (scope == PlanScope.DAY && !target.isNullOrBlank()) {
             val nextAt = reminder.nextAt
@@ -635,10 +640,19 @@ class TodoRepository internal constructor(private val dataDir: File, private val
     }
 
     fun toggleHabitCheck(habitId: String, dayKey: String, now: Long = System.currentTimeMillis()): Boolean {
+        val parsedDay = runCatching { LocalDate.parse(dayKey) }.getOrNull() ?: return false
         val (next, done) = synchronized(lock) {
             val current = _data.value
             val habit = current.activeHabits().firstOrNull { it.id == habitId } ?: return false
             val done = dayKey !in habit.completedDates
+            if (done) {
+                if (habit.archived) return false
+                if (now >= REAL_EPOCH_THRESHOLD_MS) {
+                    val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+                    if (parsedDay.isAfter(today)) return false
+                }
+                if (!PlannerEngine.isHabitScheduledOnDay(habit, dayKey)) return false
+            }
             val updated = habit.copy(
                 completedDates = if (done) (habit.completedDates + dayKey).distinct().sorted() else habit.completedDates - dayKey,
                 checkUpdatedAt = habit.checkUpdatedAt + (dayKey to monotonicTs(now, habit.checkUpdatedAt[dayKey] ?: 0L)),
@@ -1541,4 +1555,8 @@ class TodoRepository internal constructor(private val dataDir: File, private val
     }
 
     fun exportJson(): String = json.encodeToString(TodoData.serializer(), _data.value)
+
+    companion object {
+        private const val REAL_EPOCH_THRESHOLD_MS = 946_684_800_000L // 2000-01-01T00:00:00Z
+    }
 }

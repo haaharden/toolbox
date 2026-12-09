@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import com.self.phonetodo.data.TodoRepository
 import com.self.phonetodo.model.PhoneTodoComponentNames
@@ -99,10 +100,22 @@ class ReminderScheduler(
         if (!dailyEnabled) { alarmManager.cancel(alarm); return }
         if (fireMissed) for (item in due.filter { it.at <= now }) {
             val habit = item.habitId
-            NotificationHelper.showMemoTidyNotification(context, if (habit == null) "今晚反思" else "习惯打卡", if (habit == null) "记录今天的反思" else item.title,
-                if (habit == null) DAILY_REQ_CODE else requestCodeFor("habit:$habit"), if (habit == null) "reflections" else "today")
-            settings.update { current -> if (habit == null) current.copy(reflectionRemindedOn = day.toString()) else current.copy(
-                habitRemindedOn = current.habitRemindedOn + (habit to (day.toString() + "@" + item.time))) }
+            val posted = NotificationHelper.showMemoTidyNotification(
+                context,
+                if (habit == null) "今晚反思" else "习惯打卡",
+                if (habit == null) "记录今天的反思" else item.title,
+                if (habit == null) DAILY_REQ_CODE else requestCodeFor("habit:$habit"),
+                if (habit == null) "reflections" else "today",
+            )
+            if (posted) {
+                settings.update { current ->
+                    if (habit == null) {
+                        current.copy(reflectionRemindedOn = day.toString())
+                    } else {
+                        current.copy(habitRemindedOn = current.habitRemindedOn + (habit to (day.toString() + "@" + item.time)))
+                    }
+                }
+            }
         }
         val midnight = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val next = minOf(midnight, due.filter { it.at > now }.minOfOrNull { it.at } ?: midnight)
@@ -145,12 +158,16 @@ class ReminderScheduler(
         synchronized(scheduleLock) { if (isActive()) scheduleTrigger(triggerAtMs, showIntent, fireIntent) }
     }
 
+    private fun alarmIntentUri(todoId: String): Uri =
+        Uri.parse("toolbox-todo://alarm/${Uri.encode(todoId)}")
+
     private fun scheduleExactAlarm(todoId: String, triggerAtMs: Long) {
         val bridge = HostComponentBridge.getOrNull() ?: return
         val fireIntent = PendingIntent.getBroadcast(
             context,
             requestCodeFor(todoId),
             bridge.reminderReceiverIntent(context, ReminderIntentConstants.ACTION_FIRE_REMINDER).apply {
+                data = alarmIntentUri(todoId)
                 putExtra(ReminderIntentConstants.EXTRA_TODO_ID, todoId)
                 putExtra(ReminderIntentConstants.EXTRA_FIRED_AT, triggerAtMs)
             },
@@ -162,6 +179,7 @@ class ReminderScheduler(
             requestCodeFor(todoId) + 1,
             Intent().apply {
                 setClassName(context.packageName, PhoneTodoComponentNames.MAIN_ACTIVITY)
+                data = alarmIntentUri(todoId)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(PhoneTodoComponentNames.EXTRA_TODO_ID, todoId)
             },
@@ -193,15 +211,23 @@ class ReminderScheduler(
 
     fun cancelAlarm(todoId: String) {
         val bridge = HostComponentBridge.getOrNull() ?: return
-        val pi = PendingIntent.getBroadcast(
-            context,
-            requestCodeFor(todoId),
+        val intents = listOf(
+            bridge.reminderReceiverIntent(context, ReminderIntentConstants.ACTION_FIRE_REMINDER).apply {
+                data = alarmIntentUri(todoId)
+            },
             bridge.reminderReceiverIntent(context, ReminderIntentConstants.ACTION_FIRE_REMINDER),
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
         )
-        if (pi != null) {
-            alarmManager.cancel(pi)
-            pi.cancel()
+        for (intent in intents) {
+            val pi = PendingIntent.getBroadcast(
+                context,
+                requestCodeFor(todoId),
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            )
+            if (pi != null) {
+                alarmManager.cancel(pi)
+                pi.cancel()
+            }
         }
     }
 

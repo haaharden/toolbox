@@ -44,7 +44,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.model.RewardLedgerEntry
+import com.self.phonetodo.ui.components.PointsField
+import com.self.phonetodo.ui.components.parsePointsInput
+import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
 import com.self.phonetodo.ui.theme.studioColors
+import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -231,11 +235,9 @@ fun RewardLedgerScreen(
     }
 
     if (showCustomDialog) {
-        AlertDialog(
+        val pts = parsePointsInput(bonusPoints) ?: 0
+        WarmStudioAlertDialog(
             onDismissRequest = { showCustomDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            shape = RoundedCornerShape(18.dp),
             title = { Text("手动记分") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -245,27 +247,27 @@ fun RewardLedgerScreen(
                         label = { Text("名称") },
                         placeholder = { Text("例如：一口气搞定难缠的文档") },
                         singleLine = true,
+                        colors = warmStudioTextFieldColors(),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    PointsField(
                         value = bonusPoints,
-                        onValueChange = { s -> bonusPoints = s.takeIf { it.isEmpty() || it == "-" || it.toIntOrNull() != null } ?: bonusPoints },
-                        label = { Text("积分（可为负数）") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                        modifier = Modifier.fillMaxWidth(),
+                        onChange = { bonusPoints = it },
+                        label = "积分（可填负数扣分）",
                     )
                     OutlinedTextField(
                         value = bonusDetail,
                         onValueChange = { bonusDetail = it },
                         label = { Text("备注（可选）") },
                         singleLine = true,
+                        colors = warmStudioTextFieldColors(),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             },
             confirmButton = {
-                val pts = bonusPoints.toIntOrNull() ?: 0
                 TextButton(
                     enabled = bonusTitle.isNotBlank() && pts != 0,
                     onClick = {
@@ -276,12 +278,12 @@ fun RewardLedgerScreen(
                         showCustomDialog = false
                     },
                 ) {
-                    Text("保存")
+                    Text("保存", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showCustomDialog = false }) {
-                    Text("取消")
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
         )

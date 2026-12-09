@@ -13,6 +13,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 /**
  * Single source of truth for reminder time calculation, overdue/fired status,
@@ -81,7 +82,9 @@ object ReminderCalculator {
 
     private fun mondayOf(date: LocalDate): LocalDate = date.minusDays((date.dayOfWeek.value - 1).toLong())
 
-    fun parseDate(dateStr: String): LocalDate = runCatching { LocalDate.parse(dateStr) }.getOrElse { LocalDate.now() }
+    fun parseDateOrNull(dateStr: String): LocalDate? = runCatching { LocalDate.parse(dateStr) }.getOrNull()
+
+    fun parseDate(dateStr: String): LocalDate = parseDateOrNull(dateStr) ?: LocalDate.now()
 
     fun parseTime(timeStr: String): LocalTime {
         val parts = timeStr.split(":")
@@ -93,15 +96,25 @@ object ReminderCalculator {
     fun wallToEpochMs(date: LocalDate, time: LocalTime, zone: ZoneId): Long =
         ZonedDateTime.of(date, time, zone).toInstant().toEpochMilli()
 
+    fun anchorEpochMsOrNull(rem: Reminder): Long? =
+        parseDateOrNull(rem.date)?.let { wallToEpochMs(it, parseTime(rem.time), safeZone(rem.timeZone)) }
+
     fun anchorEpochMs(rem: Reminder): Long =
         wallToEpochMs(parseDate(rem.date), parseTime(rem.time), safeZone(rem.timeZone))
+
+    /**
+     * Timestamp used for display and chronological ordering; returns null when the reminder has
+     * no runtime timestamps and an unparseable anchor date so malformed records never leak into Today.
+     */
+    fun displayEpochMsOrNull(rem: Reminder): Long? =
+        rem.lastFiredAt ?: rem.nextAt ?: anchorEpochMsOrNull(rem)
 
     /**
      * Timestamp used for display and chronological ordering.
      * Fired reminders keep their fired/anchor timestamp so they NEVER jump to the bottom!
      */
     fun displayEpochMs(rem: Reminder): Long =
-        rem.lastFiredAt ?: rem.nextAt ?: anchorEpochMs(rem)
+        displayEpochMsOrNull(rem) ?: anchorEpochMs(rem)
 
     /** True once a reminder has fired or passed its scheduled time (renders red until checked off). */
     fun isFiredOrOverdue(rem: Reminder, now: Long = System.currentTimeMillis()): Boolean {
@@ -157,13 +170,14 @@ object ReminderCalculator {
 
         val rem = todo.reminder
         if (rem != null) {
-            return displayEpochMs(rem) < startOfTodayMs
+            val epoch = displayEpochMsOrNull(rem) ?: return false
+            return epoch < startOfTodayMs
         }
         return when (todo.planScope) {
             PlanScope.BACKLOG, PlanScope.WEEK, PlanScope.MONTH -> false
             PlanScope.DAY -> {
-                val target = todo.planTarget ?: return false
-                target < PlannerEngine.formatDayKey(today)
+                val targetDate = PlannerEngine.parseDayKeyOrNull(todo.planTarget) ?: return false
+                targetDate.isBefore(today)
             }
             null -> todo.createdAt < startOfTodayMs
         }
@@ -180,7 +194,8 @@ object ReminderCalculator {
 
         val rem = todo.reminder
         if (rem != null) {
-            return isFiredOrOverdue(rem, now) || displayEpochMs(rem) <= endOfTodayMs
+            val epoch = displayEpochMsOrNull(rem) ?: return false
+            return isFiredOrOverdue(rem, now) || epoch <= endOfTodayMs
         }
         if (todo.planScope == PlanScope.BACKLOG) return false
         return when (todo.planScope) {
@@ -217,7 +232,7 @@ object ReminderCalculator {
 
     fun nextOccurrence(rem: Reminder, afterEpochMs: Long): Long? {
         val zone = safeZone(rem.timeZone)
-        val anchor = parseDate(rem.date)
+        val anchor = parseDateOrNull(rem.date) ?: return null
         val time = parseTime(rem.time)
         val n = rem.repeat.interval.coerceAtLeast(1)
 
@@ -306,7 +321,7 @@ object ReminderCalculator {
             zdt.year != today.year -> "${zdt.year}/${zdt.monthValue}/${zdt.dayOfMonth} 周${WEEKDAY_NAMES[toDeskWeekday(zdt.dayOfWeek)]}"
             else -> "${zdt.monthValue}/${zdt.dayOfMonth} 周${WEEKDAY_NAMES[toDeskWeekday(zdt.dayOfWeek)]}"
         }
-        return "$datePrefix %02d:%02d".format(zdt.hour, zdt.minute)
+        return "$datePrefix %02d:%02d".format(Locale.ROOT, zdt.hour, zdt.minute)
     }
 
     fun describeRepeat(repeat: Repeat, anchorDate: String): String {
@@ -351,10 +366,8 @@ object ReminderCalculator {
         return "$tzPrefix${formatIn(ts, rem.timeZone)}$repeatText"
     }
 
-    fun todayIn(tz: String): String {
-        val zdt = ZonedDateTime.now(safeZone(tz))
-        return "%04d-%02d-%02d".format(zdt.year, zdt.monthValue, zdt.dayOfMonth)
-    }
+    fun todayIn(tz: String): String =
+        ZonedDateTime.now(safeZone(tz)).toLocalDate().toString()
 
     fun buildReminder(
         date: LocalDate,
@@ -364,8 +377,8 @@ object ReminderCalculator {
         repeat: Repeat = Repeat(),
         nowMs: Long = System.currentTimeMillis(),
     ): Reminder {
-        val dateStr = "%04d-%02d-%02d".format(date.year, date.monthValue, date.dayOfMonth)
-        val timeStr = "%02d:%02d".format(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        val dateStr = date.toString()
+        val timeStr = String.format(Locale.ROOT, "%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
         val base = Reminder(
             date = dateStr,
             time = timeStr,

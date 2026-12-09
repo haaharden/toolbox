@@ -40,6 +40,7 @@ data class UsageOverview(
     val longestSessionMillis: Long = 0L,
     val yesterdayUnlocks: Int = 0,
     val yesterdayScreenMillis: Long = 0L,
+    val hasYesterdayData: Boolean = false,
     val hourlyBreakdown: List<HourlyUsage> = List(24) { HourlyUsage(it, 0f, 0) },
     val sevenDayTrend: List<DailyTrendPoint> = emptyList(),
     val topApps: List<AppUsageItem> = emptyList(),

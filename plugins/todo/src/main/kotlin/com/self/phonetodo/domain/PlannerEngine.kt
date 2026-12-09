@@ -14,6 +14,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.time.temporal.IsoFields
+import java.util.Locale
 
 data class PeriodHeaderText(
     val title: String,
@@ -83,8 +84,7 @@ object PlannerEngine {
     // Day / ISO Week / Month period keys & navigation
     // -------------------------------------------------------------------------
 
-    fun formatDayKey(date: LocalDate): String =
-        "%04d-%02d-%02d".format(date.year, date.monthValue, date.dayOfMonth)
+    fun formatDayKey(date: LocalDate): String = date.toString()
 
     fun todayDayKey(nowMs: Long = System.currentTimeMillis()): String =
         formatDayKey(Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate())
@@ -92,13 +92,53 @@ object PlannerEngine {
     fun localDayKeyOfMs(epochMs: Long): String =
         formatDayKey(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate())
 
+    fun parseDayKeyOrNull(dayKey: String?): LocalDate? =
+        dayKey?.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
     fun scheduledDay(todo: Todo): String? {
-        if (todo.planScope == PlanScope.DAY && todo.planTarget != null && runCatching { LocalDate.parse(todo.planTarget) }.isSuccess) return todo.planTarget
-        return todo.reminder?.let { localDayKeyOfMs(ReminderCalculator.displayEpochMs(it)) }
+        if (todo.planScope == PlanScope.DAY) {
+            val parsed = parseDayKeyOrNull(todo.planTarget)
+            if (parsed != null) return parsed.toString()
+        }
+        return todo.reminder?.let { ReminderCalculator.displayEpochMsOrNull(it)?.let(::localDayKeyOfMs) }
     }
 
+    /** Mirrors DeskTodo `taskDay`: unscheduled subtasks inherit their parent's scheduled day. */
+    fun effectiveTodoDay(task: Todo, byId: Map<String, Todo>): String? {
+        val direct = scheduledDay(task)
+        if (direct != null || task.planScope != null) return direct
+        val parent = task.parentId?.let { byId[it] } ?: return null
+        return scheduledDay(parent)
+    }
+
+    /**
+     * Classifies a todo into one of the three primary ranges using [LocalDate] comparison:
+     * `0` = 今日 (including overdue), `1` = 本周 (tomorrow..today+7), `2` = 未来 (> today+7 or unscheduled).
+     */
+    fun todoRangeIndex(task: Todo, todayKey: String, byId: Map<String, Todo>): Int {
+        val today = parseDayKey(todayKey)
+        val endOfWeek = today.plusDays(7)
+        val date = parseDayKeyOrNull(effectiveTodoDay(task, byId))
+        return when {
+            date == null || date.isAfter(endOfWeek) -> 2
+            date.isAfter(today) -> 1
+            else -> 0
+        }
+    }
+
+    /** True when a completed todo belongs to [targetDay]'s completed section (prefers local `doneAt`). */
+    fun isCompletedOnDay(task: Todo, targetDay: String, byId: Map<String, Todo>): Boolean {
+        if (!task.done || task.deletedAt != null) return false
+        val doneDay = task.doneAt?.let(::localDayKeyOfMs) ?: effectiveTodoDay(task, byId)
+        return doneDay == targetDay
+    }
+
+    /** Shared predicate for Today's pending items (used by both TodoScreen and host PluginSummary). */
+    fun isTodayPendingTodo(task: Todo, todayKey: String, byId: Map<String, Todo>): Boolean =
+        task.deletedAt == null && !task.done && todoRangeIndex(task, todayKey, byId) == 0
+
     fun parseDayKey(dayKey: String): LocalDate =
-        runCatching { LocalDate.parse(dayKey) }.getOrElse { LocalDate.now() }
+        parseDayKeyOrNull(dayKey) ?: LocalDate.now()
 
     fun shiftDayKey(dayKey: String, deltaDays: Long): String =
         formatDayKey(parseDayKey(dayKey).plusDays(deltaDays))
@@ -110,7 +150,7 @@ object PlannerEngine {
         val date = parseDayKey(dayKey)
         val isoYear = date.get(IsoFields.WEEK_BASED_YEAR)
         val isoWeek = date.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
-        return "%04d-W%02d".format(isoYear, isoWeek)
+        return String.format(Locale.ROOT, "%04d-W%02d", isoYear, isoWeek)
     }
 
     fun weekDateRange(weekKey: String): WeekDateRange {
@@ -144,7 +184,7 @@ object PlannerEngine {
     fun shiftMonthKey(monthKey: String, deltaMonths: Long): String {
         val ym = runCatching { YearMonth.parse(monthKey) }.getOrElse { YearMonth.now() }
         val next = ym.plusMonths(deltaMonths)
-        return "%04d-%02d".format(next.year, next.monthValue)
+        return String.format(Locale.ROOT, "%04d-%02d", next.year, next.monthValue)
     }
 
     fun daysOfWeek(weekKey: String): List<String> {
@@ -257,7 +297,8 @@ object PlannerEngine {
 
         val rem = todo.reminder
         if (rem != null) {
-            val remDay = localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))
+            val epoch = ReminderCalculator.displayEpochMsOrNull(rem) ?: return false
+            val remDay = localDayKeyOfMs(epoch)
             if (remDay == targetDay) return true
             if (targetDay == today && !todo.done && ReminderCalculator.isFiredOrOverdue(rem, nowMs)) return true
             if (todo.done && todo.doneAt != null && localDayKeyOfMs(todo.doneAt) == targetDay) return true
@@ -276,7 +317,8 @@ object PlannerEngine {
         if (todo.planScope == PlanScope.WEEK && todo.planTarget == targetWeek) return true
         val rem = todo.reminder
         if (rem != null) {
-            return weekKeyOfDay(localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))) == targetWeek
+            val epoch = ReminderCalculator.displayEpochMsOrNull(rem) ?: return false
+            return weekKeyOfDay(localDayKeyOfMs(epoch)) == targetWeek
         }
         if (todo.planScope == PlanScope.DAY && !todo.planTarget.isNullOrBlank() && weekKeyOfDay(todo.planTarget) == targetWeek) return true
         if (todo.planScope == null && weekKeyOfDay(localDayKeyOfMs(todo.createdAt)) == targetWeek) return true
@@ -289,7 +331,8 @@ object PlannerEngine {
         if (todo.planScope == PlanScope.WEEK && !todo.planTarget.isNullOrBlank() && monthKeyOfWeek(todo.planTarget) == targetMonth) return true
         val rem = todo.reminder
         if (rem != null) {
-            return monthKeyOfDay(localDayKeyOfMs(ReminderCalculator.displayEpochMs(rem))) == targetMonth
+            val epoch = ReminderCalculator.displayEpochMsOrNull(rem) ?: return false
+            return monthKeyOfDay(localDayKeyOfMs(epoch)) == targetMonth
         }
         if (todo.planScope == PlanScope.DAY && !todo.planTarget.isNullOrBlank() && monthKeyOfDay(todo.planTarget) == targetMonth) return true
         if (todo.planScope == null && monthKeyOfDay(localDayKeyOfMs(todo.createdAt)) == targetMonth) return true
@@ -541,7 +584,7 @@ object PlannerEngine {
         val zone = ZoneId.systemDefault()
         val zdt = Instant.ofEpochMilli(epochMs).atZone(zone)
         val nowZdt = Instant.ofEpochMilli(nowMs).atZone(zone)
-        val hm = "%02d:%02d".format(zdt.hour, zdt.minute)
+        val hm = String.format(Locale.ROOT, "%02d:%02d", zdt.hour, zdt.minute)
         val targetDay = formatDayKey(zdt.toLocalDate())
         val today = formatDayKey(nowZdt.toLocalDate())
         return when {
@@ -565,7 +608,7 @@ object PlannerEngine {
     fun quarterKeyOfDay(dayKey: String): String {
         val d = parseDayKey(dayKey)
         val q = ((d.monthValue - 1) / 3) + 1
-        return "%04d-Q%d".format(d.year, q)
+        return String.format(Locale.ROOT, "%04d-Q%d", d.year, q)
     }
 
     fun shiftQuarterKey(quarterKey: String, deltaQuarters: Int): String {
@@ -575,7 +618,7 @@ object PlannerEngine {
         val idx = (baseYear * 4 + (baseQ - 1)) + deltaQuarters
         val y = Math.floorDiv(idx, 4)
         val q = Math.floorMod(idx, 4) + 1
-        return "%04d-Q%d".format(y, q)
+        return String.format(Locale.ROOT, "%04d-Q%d", y, q)
     }
 
     fun defaultPeriodKeyForHorizon(horizonType: PlanHorizonType, todayKey: String): String? = when (horizonType) {

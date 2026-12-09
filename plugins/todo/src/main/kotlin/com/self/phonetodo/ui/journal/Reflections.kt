@@ -1,17 +1,72 @@
 package com.self.phonetodo.ui.journal
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.data.JournalRepository
 import com.self.phonetodo.data.RewardRepository
-import com.self.phonetodo.model.*
-import com.self.phonetodo.ui.components.*
+import com.self.phonetodo.domain.PlannerEngine
+import com.self.phonetodo.domain.editedField
+import com.self.phonetodo.model.AppSettings
+import com.self.phonetodo.model.JournalData
+import com.self.phonetodo.model.JournalEntry
+import com.self.phonetodo.model.ReflectionTopic
+import com.self.phonetodo.ui.components.CompactTimePill
+import com.self.phonetodo.ui.components.DaySelector
+import com.self.phonetodo.ui.components.PointsField
+import com.self.phonetodo.ui.components.TodoHaptics
+import com.self.phonetodo.ui.components.parsePointsInput
+import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
+import com.self.phonetodo.ui.theme.studioColors
+import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
+import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.util.UUID
 
@@ -20,23 +75,152 @@ internal fun ReflectionInput(
     topic: ReflectionTopic,
     day: String,
     entry: JournalEntry?,
+    drafts: MutableMap<String, String> = remember { mutableMapOf() },
+    readOnly: Boolean = false,
     save: (String) -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val studio = MaterialTheme.studioColors
     val saved = entry?.content.orEmpty()
-    var draft by rememberSaveable(day, topic.id, saved) { mutableStateOf(saved) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        OutlinedTextField(
-            draft,
-            { draft = it },
-            label = { Text(topic.name) },
-            placeholder = { Text(topic.prompt) },
-            modifier = Modifier.fillMaxWidth(),
-            minLines = 2,
-        )
-        if (draft != saved)
-            TextButton(onClick = { save(draft) }, modifier = Modifier.align(Alignment.End)) {
-                Text("保存反思")
+    val draftKey = "$day:${topic.id}"
+    var draft by remember(draftKey, saved) {
+        mutableStateOf(drafts[draftKey] ?: saved)
+    }
+
+    // Auto-debounce save so typing in-line never silently drops unsaved thoughts
+    LaunchedEffect(draft, saved, readOnly) {
+        if (!readOnly && draft != saved) {
+            delay(900L)
+            if (draft != saved) {
+                save(draft)
+                drafts.remove(draftKey)
             }
+        }
+    }
+
+    val isRecorded = saved.isNotBlank()
+    val isDirty = draft != saved
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        border = BorderStroke(
+            width = 0.5.dp,
+            color = if (isDirty) colors.primary.copy(alpha = 0.45f) else colors.outlineVariant,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = topic.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                if (isDirty && !readOnly) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.primary,
+                        contentColor = colors.onPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                save(draft)
+                                drafts.remove(draftKey)
+                            },
+                    ) {
+                        Text(
+                            text = "保存",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                } else if (isRecorded) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = studio.success.copy(alpha = if (studio.isDark) 0.18f else 0.11f),
+                        contentColor = studio.success,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = studio.success,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = if (topic.points != 0) {
+                                    "已记录 " + (if (topic.points > 0) "+${topic.points}" else "${topic.points}") + "分"
+                                } else {
+                                    "已记录"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = studio.success,
+                            )
+                        }
+                    }
+                } else if (topic.points != 0) {
+                    val ptColor = if (topic.points > 0) studio.success else studio.danger
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = ptColor.copy(alpha = if (studio.isDark) 0.16f else 0.09f),
+                    ) {
+                        Text(
+                            text = (if (topic.points > 0) "+" else "") + "${topic.points} 分",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = ptColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+
+            if (topic.prompt.isNotBlank()) {
+                Text(
+                    text = topic.prompt,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { next ->
+                    draft = next
+                    if (next == saved) drafts.remove(draftKey) else drafts[draftKey] = next
+                },
+                readOnly = readOnly,
+                placeholder = { Text("写下今天的思考与复盘…") },
+                colors = warmStudioTextFieldColors(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 6,
+            )
+        }
     }
 }
 
@@ -45,131 +229,532 @@ internal fun ReflectionsScreen(
     repository: JournalRepository,
     rewards: RewardRepository,
     settings: AppSettings,
+    todayKey: String,
+    openManageTick: Int = 0,
+    resetTodayTick: Int = 0,
+    bottomPadding: Dp = 108.dp,
+    drafts: MutableMap<String, String> = remember { mutableMapOf() },
     setTime: (String?) -> Unit,
-    editLegacy: (JournalEntry) -> Unit,
 ) {
     val data by repository.data.collectAsState()
-    var dayKey by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
+    ReflectionsScreenContent(
+        data = data,
+        settings = settings,
+        todayKey = todayKey,
+        openManageTick = openManageTick,
+        resetTodayTick = resetTodayTick,
+        bottomPadding = bottomPadding,
+        drafts = drafts,
+        setTime = setTime,
+        onSaveReflection = { topicId, day, content ->
+            repository.saveReflection(topicId, day, content, rewards)
+        },
+        onAddTopic = { draft -> repository.saveTopic(draft) },
+        onUpdateTopic = { initial, name, prompt, points ->
+            repository.updateTopic(initial.id) { current ->
+                current.copy(
+                    name = editedField(initial.name, name.trim(), current.name),
+                    prompt = editedField(initial.prompt, prompt.trim(), current.prompt),
+                    points = editedField(initial.points, points, current.points),
+                )
+            }
+        },
+        onToggleArchiveTopic = { topic ->
+            repository.updateTopic(topic.id) { current -> current.copy(archived = !topic.archived) }
+        },
+        onDeleteTopic = { topicId -> repository.deleteTopic(topicId) },
+        onOrderTopics = { ids -> repository.orderTopics(ids) },
+    )
+}
+
+@Composable
+internal fun ReflectionsScreenContent(
+    data: JournalData,
+    settings: AppSettings,
+    todayKey: String,
+    openManageTick: Int = 0,
+    resetTodayTick: Int = 0,
+    bottomPadding: Dp = 108.dp,
+    drafts: MutableMap<String, String> = remember { mutableMapOf() },
+    setTime: (String?) -> Unit,
+    onSaveReflection: (topicId: String, day: String, content: String) -> Unit,
+    onAddTopic: (ReflectionTopic) -> Unit,
+    onUpdateTopic: (initial: ReflectionTopic, name: String, prompt: String, points: Int) -> Unit,
+    onToggleArchiveTopic: (ReflectionTopic) -> Unit,
+    onDeleteTopic: (String) -> Unit,
+    onOrderTopics: (List<String>) -> Unit,
+) {
+    val view = LocalView.current
+    val colors = MaterialTheme.colorScheme
+    val studio = MaterialTheme.studioColors
+    val todayDate = remember(todayKey) { PlannerEngine.parseDayKey(todayKey) }
+
+    var dayKey by rememberSaveable { mutableStateOf(todayKey) }
+    var lastObservedToday by remember { mutableStateOf(todayKey) }
     var managing by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ReflectionTopic?>(null) }
-    val topics =
+    var pendingDeleteTopic by remember { mutableStateOf<ReflectionTopic?>(null) }
+    var handledManageTick by remember { mutableStateOf(openManageTick) }
+    var handledResetTick by remember { mutableStateOf(resetTodayTick) }
+
+    // Auto-follow midnight rollover when user was viewing today, and clamp future dates
+    LaunchedEffect(todayKey) {
+        if (dayKey == lastObservedToday || PlannerEngine.parseDayKey(dayKey).isAfter(todayDate)) {
+            dayKey = todayKey
+        }
+        lastObservedToday = todayKey
+    }
+    LaunchedEffect(openManageTick) {
+        if (openManageTick > handledManageTick) {
+            handledManageTick = openManageTick
+            managing = true
+        }
+    }
+    LaunchedEffect(resetTodayTick) {
+        if (resetTodayTick > handledResetTick) {
+            handledResetTick = resetTodayTick
+            dayKey = todayKey
+        }
+    }
+
+    val topics = remember(data) {
         data.reflectionTopics
             .filter { it.deletedAt == null }
             .sortedWith(
-                compareBy(ReflectionTopic::order, ReflectionTopic::createdAt, ReflectionTopic::id)
+                compareBy(ReflectionTopic::order, ReflectionTopic::createdAt, ReflectionTopic::id),
             )
-    val entries = data.activeEntries().filter { it.dateKey == dayKey }
+    }
+    val entries = remember(data, dayKey) { data.activeEntries().filter { it.dateKey == dayKey } }
+    val visibleTopics = remember(topics, entries) {
+        topics.filter { topic -> !topic.archived || entries.any { it.topicId == topic.id } }
+    }
+    val orphanedEntries = remember(entries, topics) {
+        entries.filter { e ->
+            (e.topicId == null || topics.none { it.id == e.topicId }) &&
+                (e.content.isNotBlank() || e.title.isNotBlank())
+        }
+    }
+    val isFutureDay = PlannerEngine.parseDayKey(dayKey).isAfter(todayDate)
+
     LazyColumn(
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { DaySelector(LocalDate.parse(dayKey)) { dayKey = it.toString() } }
-        item { ReminderTimeField("晚间提醒", settings.reflectionReminderTime, setTime) }
-        item {
-            Row {
-                TextButton(onClick = { managing = !managing }) {
-                    Text(if (managing) "收起主题" else "管理主题")
+        item(key = "day_selector") {
+            DaySelector(
+                day = PlannerEngine.parseDayKey(dayKey),
+                maxDay = todayDate,
+                today = todayDate,
+                onChange = { next ->
+                    val clamped = if (next.isAfter(todayDate)) todayDate else next
+                    dayKey = clamped.toString()
+                },
+            )
+        }
+
+        item(key = "controls_row") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CompactTimePill(
+                    value = settings.reflectionReminderTime,
+                    onChange = setTime,
+                    emptyLabel = "晚间提醒",
+                    dialogTitle = "晚间反思提醒",
+                    defaultHour = 21,
+                    defaultMinute = 30,
+                )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (managing) colors.primaryContainer else studio.surfaceSubtle,
+                    contentColor = if (managing) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                    border = BorderStroke(0.5.dp, if (managing) colors.primary.copy(alpha = 0.35f) else colors.outlineVariant),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            TodoHaptics.tick(view)
+                            managing = !managing
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = if (managing) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (managing) "完成管理" else "管理主题",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (managing) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                        )
+                    }
                 }
-                TextButton(
-                    onClick = {
-                        editing =
-                            ReflectionTopic(
-                                UUID.randomUUID().toString(),
-                                "",
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.primary,
+                    contentColor = colors.onPrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            TodoHaptics.tap(view)
+                            editing = ReflectionTopic(
+                                id = "",
+                                name = "",
                                 order = (topics.maxOfOrNull { it.order } ?: -1) + 1,
                             )
-                    }
-                ) {
-                    Text("添加主题")
-                }
-            }
-        }
-        if (managing)
-            itemsIndexed(topics, key = { _, t -> "manage:" + t.id }) { index, topic ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { editing = topic }, modifier = Modifier.weight(1f)) {
-                        Text(topic.name + if (topic.archived) "（归档）" else "")
-                    }
-                    TextButton(
-                        enabled = index > 0,
-                        onClick = {
-                            repository.orderTopics(
-                                topics
-                                    .map { it.id }
-                                    .toMutableList()
-                                    .apply { add(index - 1, removeAt(index)) }
-                            )
                         },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Text("上移")
-                    }
-                    TextButton(
-                        onClick = { repository.saveTopic(topic.copy(archived = !topic.archived)) }
-                    ) {
-                        Text(if (topic.archived) "恢复" else "归档")
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "主题",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onPrimary,
+                        )
                     }
                 }
             }
-        items(
-            topics.filter { topic -> !topic.archived || entries.any { it.topicId == topic.id } },
-            key = { it.id },
-        ) { topic ->
-            ReflectionInput(
-                topic,
-                dayKey,
-                entries.filter { it.topicId == topic.id }.maxByOrNull { it.updatedAt },
-            ) {
-                repository.saveReflection(topic.id, dayKey, it, rewards)
+        }
+
+        if (managing) {
+            item(key = "manage_topics_card") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    contentColor = colors.onSurface,
+                    border = BorderStroke(0.5.dp, colors.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (topics.isEmpty()) {
+                        Text(
+                            text = "暂无反思主题，点击右上角「+ 主题」添加。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    } else {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            topics.forEachIndexed { index, topic ->
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = colors.outlineVariant,
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            TodoHaptics.tap(view)
+                                            editing = topic
+                                        }
+                                        .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = topic.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (topic.archived) colors.onSurfaceVariant else colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (topic.archived) {
+                                                Text(
+                                                    text = "已归档",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.onSurfaceVariant,
+                                                )
+                                            }
+                                            if (topic.points != 0) {
+                                                val ptColor = if (topic.points > 0) studio.success else studio.danger
+                                                Text(
+                                                    text = (if (topic.points > 0) "+" else "") + "${topic.points}分",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = ptColor,
+                                                )
+                                            }
+                                        }
+                                        if (topic.prompt.isNotBlank()) {
+                                            Text(
+                                                text = topic.prompt,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (index > 0) {
+                                        IconButton(
+                                            onClick = {
+                                                TodoHaptics.tick(view)
+                                                onOrderTopics(
+                                                    topics.map { it.id }.toMutableList().apply {
+                                                        add(index - 1, removeAt(index))
+                                                    },
+                                                )
+                                            },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.ArrowUpward,
+                                                contentDescription = "上移",
+                                                tint = colors.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            TodoHaptics.tick(view)
+                                            onToggleArchiveTopic(topic)
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (topic.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                            contentDescription = if (topic.archived) "恢复主题" else "归档主题",
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            TodoHaptics.tick(view)
+                                            pendingDeleteTopic = topic
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "删除主题",
+                                            tint = colors.error,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        items(
-            entries.filter {
-                it.topicId == null || topics.none { topic -> topic.id == it.topicId }
-            },
-            key = { "entry:" + it.id },
-        ) { entry ->
-            TextButton(onClick = { editLegacy(entry) }) {
-                Text(entry.title.ifBlank { entry.content.take(40) })
+
+        if (visibleTopics.isEmpty() && orphanedEntries.isEmpty()) {
+            item(key = "reflections_empty") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    contentColor = colors.onSurface,
+                    border = BorderStroke(0.5.dp, colors.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 26.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "还没有反思主题",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "添加一个每天值得问自己的问题（如「今天最满意的一件事」「明天最重要的一步」），睡前花两分钟记录即可。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(visibleTopics, key = { it.id }) { topic ->
+                ReflectionInput(
+                    topic = topic,
+                    day = dayKey,
+                    entry = entries.filter { it.topicId == topic.id }.maxByOrNull { it.updatedAt },
+                    drafts = drafts,
+                    readOnly = isFutureDay,
+                    save = { content -> onSaveReflection(topic.id, dayKey, content) },
+                )
+            }
+        }
+
+        // Historical entries from deleted/unlinked topics rendered as calm read-only Warm Studio cards
+        if (orphanedEntries.isNotEmpty()) {
+            item(key = "orphaned_header") {
+                Text(
+                    text = "历史反思记录（只读）",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                )
+            }
+            items(orphanedEntries, key = { "entry:" + it.id }) { entry ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = studio.surfaceSubtle,
+                    contentColor = colors.onSurface,
+                    border = BorderStroke(0.5.dp, colors.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = entry.title.ifBlank { "历史反思" },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "已归档/删除主题",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        if (entry.content.isNotBlank()) {
+                            SelectionContainer {
+                                Text(
+                                    text = entry.content,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+
     editing?.let { topic ->
+        val isNew = topic.id.isEmpty()
         var name by remember(topic.id) { mutableStateOf(topic.name) }
         var prompt by remember(topic.id) { mutableStateOf(topic.prompt) }
         var points by remember(topic.id) { mutableStateOf(topic.points.toString()) }
-        AlertDialog(
+        val parsedPoints = parsePointsInput(points)
+        WarmStudioAlertDialog(
             onDismissRequest = { editing = null },
-            title = { Text("反思主题") },
+            title = { Text(if (isNew) "新建反思主题" else "编辑反思主题", style = MaterialTheme.typography.titleMedium) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
-                        name,
-                        { name = it },
+                        value = name,
+                        onValueChange = { name = it },
                         label = { Text("主题名称") },
+                        placeholder = { Text("例如：今日复盘") },
                         singleLine = true,
+                        colors = warmStudioTextFieldColors(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(prompt, { prompt = it }, label = { Text("反思提示") })
+                    OutlinedTextField(
+                        value = prompt,
+                        onValueChange = { prompt = it },
+                        label = { Text("引导提示（常驻显示）") },
+                        placeholder = { Text("例如：今天最值得记住的一件事是什么？") },
+                        minLines = 2,
+                        colors = warmStudioTextFieldColors(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     PointsField(points, { points = it })
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = name.isNotBlank(),
+                    enabled = name.isNotBlank() && parsedPoints != null,
                     onClick = {
-                        repository.saveTopic(
-                            topic.copy(
-                                name = name,
-                                prompt = prompt,
-                                points = points.toIntOrNull() ?: 0,
+                        val pts = parsePointsInput(points) ?: return@TextButton
+                        if (isNew) {
+                            onAddTopic(
+                                topic.copy(
+                                    id = UUID.randomUUID().toString(),
+                                    name = name.trim(),
+                                    prompt = prompt.trim(),
+                                    points = pts,
+                                ),
                             )
-                        )
+                        } else {
+                            onUpdateTopic(topic, name, prompt, pts)
+                        }
                         editing = null
                     },
                 ) {
-                    Text("保存")
+                    Text("保存", fontWeight = FontWeight.SemiBold)
                 }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } },
+            dismissButton = {
+                TextButton(onClick = { editing = null }) {
+                    Text("取消", color = colors.onSurfaceVariant)
+                }
+            },
+        )
+    }
+
+    pendingDeleteTopic?.let { target ->
+        WarmStudioAlertDialog(
+            onDismissRequest = { pendingDeleteTopic = null },
+            title = { Text("删除反思主题") },
+            text = { Text("确定删除「${target.name}」吗？该主题过往的反思记录仍会以只读形式保留。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        TodoHaptics.confirm(view)
+                        onDeleteTopic(target.id)
+                        pendingDeleteTopic = null
+                    },
+                ) {
+                    Text("删除", color = colors.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTopic = null }) {
+                    Text("取消", color = colors.onSurfaceVariant)
+                }
+            },
         )
     }
 }

@@ -69,9 +69,13 @@ import com.self.phonetodo.model.TodoMatchScope
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
 import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
+import com.self.phonetodo.ui.components.PointsField
 import com.self.phonetodo.ui.components.TodoHaptics
+import com.self.phonetodo.ui.components.parsePointsInput
+import com.self.phonetodo.ui.theme.studioColors
 import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
 import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
+import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -200,15 +204,16 @@ fun RewardRulesScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
+                                                    val badgeColor = if (rule.points > 0) MaterialTheme.studioColors.success else MaterialTheme.studioColors.danger
                                                     Surface(
                                                         shape = RoundedCornerShape(6.dp),
-                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                        color = badgeColor.copy(alpha = if (MaterialTheme.studioColors.isDark) 0.18f else 0.12f),
                                                     ) {
                                                         Text(
                                                             text = if (rule.points > 0) "+${rule.points}" else rule.points.toString(),
                                                             style = MaterialTheme.typography.labelSmall,
                                                             fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.primary,
+                                                            color = badgeColor,
                                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                                         )
                                                     }
@@ -267,7 +272,7 @@ private fun describeRule(
 ): String {
     val parts = mutableListOf<String>()
     when (rule.triggerKind) {
-        RewardTriggerKind.MANUAL_ACTION -> parts += "手动一键加分"
+        RewardTriggerKind.MANUAL_ACTION -> parts += if (rule.points > 0) "手动一键加分" else "手动一键扣分"
         RewardTriggerKind.TODO_COMPLETE -> {
             parts += when (rule.todoScope) {
                 TodoMatchScope.ANY -> "任意待办"
@@ -344,8 +349,9 @@ private fun RewardRuleEditorSheet(
 
     fun buildRuleOrNull(): RewardRule? {
         val trimmedName = name.trim()
-        val parsedPoints = pointsText.toIntOrNull() ?: 0
+        val parsedPoints = parsePointsInput(pointsText, allowNegative = kind != RewardTriggerKind.PHONE_USAGE) ?: 0
         if (trimmedName.isEmpty() || parsedPoints == 0) return null
+        if (kind == RewardTriggerKind.PHONE_USAGE && parsedPoints <= 0) return null
         val base = initial ?: RewardRule(
             id = "",
             name = trimmedName,
@@ -512,21 +518,21 @@ private fun RewardRuleEditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedTextField(
+                    val isPhoneUsage = kind == RewardTriggerKind.PHONE_USAGE
+                    PointsField(
                         value = pointsText,
-                        onValueChange = { s -> if (s.isEmpty() || s == "-" || s.toIntOrNull() != null) pointsText = s },
-                        label = { Text("积分（可为负数）") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        onChange = { pointsText = it },
+                        label = if (isPhoneUsage) "奖励积分（正整数）" else "积分（可填负数）",
+                        allowNegative = !isPhoneUsage,
                         modifier = Modifier.weight(1f),
                     )
-                    if (kind != RewardTriggerKind.PHONE_USAGE) {
+                    if (!isPhoneUsage) {
                         OutlinedTextField(
                             value = dailyLimitText,
                             onValueChange = { s -> dailyLimitText = s.filter { it.isDigit() }.take(2) },
                             label = { Text("每日上限(空=不限)") },
                             singleLine = true,
+                            colors = warmStudioTextFieldColors(),
                             shape = RoundedCornerShape(14.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
@@ -809,9 +815,10 @@ private fun RewardRuleEditorSheet(
                 }
 
                 Spacer(Modifier.height(4.dp))
-                val parsedPoints = pointsText.toIntOrNull() ?: 0
+                val parsedPoints = parsePointsInput(pointsText, allowNegative = kind != RewardTriggerKind.PHONE_USAGE) ?: 0
+                val pointsValid = if (kind == RewardTriggerKind.PHONE_USAGE) parsedPoints > 0 else parsedPoints != 0
                 Button(
-                    enabled = name.isNotBlank() && parsedPoints != 0 && !controller.isClosing,
+                    enabled = name.isNotBlank() && pointsValid && !controller.isClosing,
                     onClick = {
                         val built = buildRuleOrNull() ?: return@Button
                         draftResolved = true

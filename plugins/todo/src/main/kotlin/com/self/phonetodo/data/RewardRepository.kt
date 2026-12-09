@@ -280,9 +280,10 @@ class RewardRepository internal constructor(private val dataDir: File) {
         screenMillis: Long,
         force: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
+        hasData: Boolean = unlocks > 0 || screenMillis > 0L,
     ): UsageSettlementResult {
-        // Avoid handing out phantom awards on brand-new installs where yesterday had 0 recorded usage
-        if (!force && unlocks <= 0 && screenMillis <= 0L) {
+        // Distinguish "no collected usage data" (e.g. fresh install) from a real measured 0-unlock day
+        if (!hasData) {
             return UsageSettlementResult(targetDayKey, alreadySettled = true, totalPoints = 0, matchedRuleNames = emptyList())
         }
         var alreadySettled = false
@@ -472,10 +473,13 @@ class RewardRepository internal constructor(private val dataDir: File) {
         persistRule(draft, initial, System.currentTimeMillis())
 
     private fun persistRule(rule: RewardRule, initial: RewardRule?, nowMs: Long): RewardRule? {
+        if (rule.name.isBlank()) return null
+        if (rule.points == 0) return null
+        if (rule.triggerKind == RewardTriggerKind.PHONE_USAGE && rule.points <= 0) return null
         val clean = rule.copy(
             id = rule.id.ifBlank { newId("rule") },
             name = rule.name.trim(),
-            points = rule.points.also { require(it != 0) },
+            points = rule.points,
             dailyLimit = rule.dailyLimit?.takeIf { it > 0 },
             maxUnlocks = rule.maxUnlocks.coerceIn(1, 500),
             maxScreenMinutes = rule.maxScreenMinutes.coerceIn(5, 1440),

@@ -4,11 +4,10 @@ import com.self.phonetodo.model.FocusTracker
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlin.math.roundToLong
 
 object FocusClock {
     fun elapsed(tracker: FocusTracker, now: Long): Long =
-        tracker.runningStartedAt?.let { ((now - it).coerceAtLeast(0) / 1000.0).roundToLong() } ?: 0
+        tracker.runningStartedAt?.let { (now - it).coerceAtLeast(0L) / 1000L } ?: 0L
 
     fun stop(tracker: FocusTracker, now: Long): FocusTracker {
         val seconds = elapsed(tracker, now)

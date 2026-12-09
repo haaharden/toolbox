@@ -51,10 +51,14 @@ fun StatsScreen(
     subtitle: String = "",
     onBack: (() -> Unit)? = null,
 ) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .then(if (onBack != null) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier),
     ) {
         if (onBack != null) {
@@ -341,6 +345,7 @@ fun StatsScreen(
                 }
             }
         }
+    }
     }
     }
 }

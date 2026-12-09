@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.PushPin
@@ -32,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,8 +53,11 @@ import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
 import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
+import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
+import com.self.phonetodo.ui.theme.studioColors
 import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
 import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
+import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
 
 @Composable
 fun ThoughtEditorSheet(
@@ -68,12 +74,12 @@ fun ThoughtEditorSheet(
 ) {
     val view = LocalView.current
 
-    var title by remember(editingThought?.id) { mutableStateOf(editingThought?.title.orEmpty()) }
-    var contentValue by remember(editingThought?.id) {
+    var title by rememberSaveable(editingThought?.id) { mutableStateOf(editingThought?.title.orEmpty()) }
+    var contentValue by rememberSaveable(editingThought?.id, stateSaver = TextFieldValue.Saver) {
         val initial = editingThought?.content.orEmpty()
         mutableStateOf(TextFieldValue(text = initial, selection = TextRange(initial.length)))
     }
-    var pinned by remember(editingThought?.id) { mutableStateOf(editingThought?.pinned ?: false) }
+    var pinned by rememberSaveable(editingThought?.id) { mutableStateOf(editingThought?.pinned ?: false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var activeController by remember { mutableStateOf<EditorSheetController?>(null) }
     var draftResolved by remember(editingThought?.id) { mutableStateOf(false) }
@@ -203,6 +209,7 @@ fun ThoughtEditorSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 14.dp),
@@ -219,6 +226,7 @@ fun ThoughtEditorSheet(
                     },
                     textStyle = MaterialTheme.typography.titleMedium,
                     maxLines = 3,
+                    colors = warmStudioTextFieldColors(),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -255,7 +263,8 @@ fun ThoughtEditorSheet(
 
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        color = MaterialTheme.studioColors.surfaceSubtle,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -296,7 +305,7 @@ fun ThoughtEditorSheet(
                     Text(
                         text = "$charCount 字",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -310,10 +319,10 @@ fun ThoughtEditorSheet(
                         )
                     },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                    colors = warmStudioTextFieldColors(),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                    minLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 Spacer(Modifier.height(2.dp))
@@ -322,11 +331,8 @@ fun ThoughtEditorSheet(
     )
 
     if (showDiscardDialog) {
-        AlertDialog(
+        WarmStudioAlertDialog(
             onDismissRequest = { showDiscardDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            shape = RoundedCornerShape(18.dp),
             title = { Text("放弃未保存的修改？") },
             text = { Text("当前思考内容尚未保存，确定放弃本次编辑吗？") },
             confirmButton = {

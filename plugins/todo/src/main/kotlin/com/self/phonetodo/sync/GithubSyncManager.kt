@@ -15,6 +15,9 @@ import com.self.phonetodo.model.ThoughtData
 import com.self.phonetodo.model.TodoData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -350,6 +353,8 @@ class GithubSyncManager internal constructor(
     }
 
     private val syncMutex = Mutex()
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
     private val http = OkHttpClient.Builder()
         .addInterceptor { chain ->
             if (!runtime.active) throw IOException("待办已停用")
@@ -417,43 +422,48 @@ class GithubSyncManager internal constructor(
     suspend fun syncNow(): Result<String> = runtime.runSync { synchronizeFiles() }
 
     private suspend fun synchronizeFiles(): Result<String> = syncMutex.withLock {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val settings = settingsRepository.settings.value
-                val repo = normalizeRepo(settings.githubSyncRepo)
-                val token = settingsRepository.loadGithubToken()
-                if (!settings.githubSyncEnabled || repo == null || token.isBlank()) {
-                    return@runCatching "未启用 GitHub 同步"
-                }
+        _syncing.value = true
+        try {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val settings = settingsRepository.settings.value
+                    val repo = normalizeRepo(settings.githubSyncRepo)
+                    val token = settingsRepository.loadGithubToken()
+                    if (!settings.githubSyncEnabled || repo == null || token.isBlank()) {
+                        return@runCatching "未启用 GitHub 同步"
+                    }
 
-                val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
-                val report = syncFiles(
-                    repo, token, todoRepository, httpTransport, rewardRepository, thoughtRepository, journalRepository, { job.ensureActive() },
-                )
-                val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-                val warnings = buildList {
-                    if (report.skippedFiles.isNotEmpty()) add("已跳过无法解码的云文件 ${report.skippedFiles.joinToString()}")
-                    if (report.pendingFiles.isNotEmpty()) add("仍有本地改动待上传 ${report.pendingFiles.joinToString()}")
-                }
-                val statusMsg = when {
-                    warnings.isNotEmpty() -> "同步警告：${warnings.joinToString("；")} ($timeStr)"
-                    report.uploaded -> "同步成功 ($timeStr)"
-                    else -> "已是最新 ($timeStr)"
-                }
-                val now = System.currentTimeMillis()
-                settingsRepository.update {
-                    it.copy(
-                        lastSyncAt = if (warnings.isEmpty()) now else it.lastSyncAt,
-                        lastSyncStatus = statusMsg,
+                    val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
+                    val report = syncFiles(
+                        repo, token, todoRepository, httpTransport, rewardRepository, thoughtRepository, journalRepository, { job.ensureActive() },
                     )
-                }
-                statusMsg
-            }.onFailure { err ->
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                settingsRepository.update {
-                    it.copy(lastSyncStatus = "同步暂停：${err.message?.take(80) ?: "网络不可达"}")
+                    val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                    val warnings = buildList {
+                        if (report.skippedFiles.isNotEmpty()) add("已跳过无法解码的云文件 ${report.skippedFiles.joinToString()}")
+                        if (report.pendingFiles.isNotEmpty()) add("仍有本地改动待上传 ${report.pendingFiles.joinToString()}")
+                    }
+                    val statusMsg = when {
+                        warnings.isNotEmpty() -> "同步警告：${warnings.joinToString("；")} ($timeStr)"
+                        report.uploaded -> "同步成功 ($timeStr)"
+                        else -> "已是最新 ($timeStr)"
+                    }
+                    val now = System.currentTimeMillis()
+                    settingsRepository.update {
+                        it.copy(
+                            lastSyncAt = if (warnings.isEmpty()) now else it.lastSyncAt,
+                            lastSyncStatus = statusMsg,
+                        )
+                    }
+                    statusMsg
+                }.onFailure { err ->
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    settingsRepository.update {
+                        it.copy(lastSyncStatus = "同步暂停：${err.message?.take(80) ?: "网络不可达"}")
+                    }
                 }
             }
+        } finally {
+            _syncing.value = false
         }
     }
 

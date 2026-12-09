@@ -299,9 +299,12 @@ object NotificationHelper {
         }
     }
 
-    fun showMemoTidyNotification(context: Context, title: String, body: String, id: Int = NOTIFICATION_ID_MEMO_TIDY, tab: String = "memos") {
+    fun showMemoTidyNotification(context: Context, title: String, body: String, id: Int = NOTIFICATION_ID_MEMO_TIDY, tab: String = "memos"): Boolean {
         val appCtx = context.applicationContext
         val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.areNotificationsEnabled()) return false
+        val channel = nm.getNotificationChannel(CHANNEL_REMINDER)
+        if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return false
         val openIntent = PendingIntent.getActivity(
             appCtx,
             id,
@@ -322,7 +325,7 @@ object NotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
-        runCatching { nm.notify(id, builder.build()) }
+        return runCatching { nm.notify(id, builder.build()) }.isSuccess
     }
 
     fun sendTestNotification(context: Context, strong: Boolean) {

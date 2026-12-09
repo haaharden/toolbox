@@ -23,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,8 +48,11 @@ import com.self.phonetodo.importer.ImportPreview
 import com.self.phonetodo.importer.TodoDataPort
 import com.self.phonetodo.model.Category
 import com.self.phonetodo.model.Todo
+import com.self.phonetodo.ui.components.SubtaskCheckbox
+import com.self.phonetodo.ui.components.firstLineOpticalOffsets
 import com.self.phonetodo.ui.components.isolateVerticalNestedScroll
 import com.self.phonetodo.ui.theme.studioColors
+import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -176,6 +178,7 @@ fun ImportScreen(
                         state = pasteState,
                         scrollState = pasteScrollState,
                         placeholder = { Text("粘贴 JSON / CSV，或每行一条待办（支持 - [ ] 清单）") },
+                        colors = warmStudioTextFieldColors(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .isolateVerticalNestedScroll { pasteScrollState.maxValue > 0 },
@@ -251,22 +254,23 @@ fun ImportScreen(
                             Text(w, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
 
+                        val (cbTop, txtTop) = firstLineOpticalOffsets(MaterialTheme.typography.bodyMedium.lineHeight, 36.dp, minTextTopPadding = 6.dp)
                         if (p.activeTodos.isNotEmpty()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = includeActive, onCheckedChange = { includeActive = it })
-                                Text("导入未完成待办（${p.activeTodos.size} 条）")
+                            Row(verticalAlignment = Alignment.Top) {
+                                SubtaskCheckbox(checked = includeActive, onToggle = { includeActive = !includeActive }, modifier = Modifier.padding(top = cbTop))
+                                Text("导入未完成待办（${p.activeTodos.size} 条）", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(top = txtTop, bottom = txtTop))
                             }
                         }
                         if (p.repeatTodos.isNotEmpty()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = includeRepeat, onCheckedChange = { includeRepeat = it })
-                                Text("导入重复待办（${p.repeatTodos.size} 条）")
+                            Row(verticalAlignment = Alignment.Top) {
+                                SubtaskCheckbox(checked = includeRepeat, onToggle = { includeRepeat = !includeRepeat }, modifier = Modifier.padding(top = cbTop))
+                                Text("导入重复待办（${p.repeatTodos.size} 条）", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(top = txtTop, bottom = txtTop))
                             }
                         }
                         if (p.archivedTodos.isNotEmpty()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = includeArchived, onCheckedChange = { includeArchived = it })
-                                Text("同时导入已完成 / 历史记录（${p.archivedTodos.size} 条）")
+                            Row(verticalAlignment = Alignment.Top) {
+                                SubtaskCheckbox(checked = includeArchived, onToggle = { includeArchived = !includeArchived }, modifier = Modifier.padding(top = cbTop))
+                                Text("同时导入已完成 / 历史记录（${p.archivedTodos.size} 条）", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(top = txtTop, bottom = txtTop))
                             }
                         }
 
