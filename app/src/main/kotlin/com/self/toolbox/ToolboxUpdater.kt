@@ -2,6 +2,8 @@ package com.self.toolbox
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -23,6 +25,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.security.MessageDigest
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import java.util.concurrent.TimeUnit
@@ -48,6 +51,32 @@ private data class GhAssetDto(
     val name: String = "",
     @SerialName("browser_download_url") val downloadUrl: String = "",
 )
+
+internal data class ApkIdentity(
+    val packageName: String,
+    val signingDigests: Set<String>,
+    val versionCode: Long,
+) {
+    fun requireValidUpdate(update: ApkIdentity) {
+        require(update.packageName == packageName) { "下载的 APK 包名与当前应用不一致" }
+        require(signingDigests.isNotEmpty() && update.signingDigests.isNotEmpty()) {
+            "无法验证更新：当前应用或下载的 APK 缺少签名证书"
+        }
+        require(update.signingDigests == signingDigests) { "下载的 APK 签名证书与当前应用不一致" }
+        require(update.versionCode > versionCode) {
+            "更新 APK 的版本代码（${update.versionCode}）必须高于当前版本（$versionCode）"
+        }
+    }
+}
+
+private fun PackageInfo.apkIdentity(): ApkIdentity {
+    val sha256 = MessageDigest.getInstance("SHA-256")
+    // Signing history may include retired keys. Only current signers identify this APK.
+    val signingDigests = signingInfo?.apkContentsSigners.orEmpty().mapTo(mutableSetOf()) {
+        sha256.digest(it.toByteArray()).toHexString()
+    }
+    return ApkIdentity(packageName, signingDigests, longVersionCode)
+}
 
 object ToolboxUpdater {
     private val json = Json { ignoreUnknownKeys = true }
@@ -191,22 +220,26 @@ object ToolboxUpdater {
         context: Context,
         services: ToolboxServiceRegistry,
         apkFile: File,
-    ): Result<ApkInstallOutcome> {
-        val archive = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
-        if (archive?.packageName != context.packageName) {
-            return Result.failure(IllegalArgumentException("下载的 APK 不是 Toolbox 更新包"))
+    ): Result<ApkInstallOutcome> = runCatching {
+        withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val flags = PackageManager.GET_SIGNING_CERTIFICATES
+            val archive = requireNotNull(pm.getPackageArchiveInfo(apkFile.absolutePath, flags)) {
+                "无法读取更新 APK 或验证其签名，请重新下载"
+            }
+            val installed = pm.getPackageInfo(context.packageName, flags)
+            installed.apkIdentity().requireValidUpdate(archive.apkIdentity())
         }
-        val shell = services.find(HostShellBridge::class.java)
-        if (shell?.installApk(apkFile)?.isSuccess == true) {
-            return Result.success(ApkInstallOutcome.SHIZUKU_SILENT_SUCCESS)
-        }
-        return installApk(context, apkFile).map { launched ->
-            if (launched) ApkInstallOutcome.SYSTEM_INSTALLER_LAUNCHED
-            else ApkInstallOutcome.PERMISSION_REQUIRED
-        }
-    }
 
-    fun installApk(context: Context, apkFile: File): Result<Boolean> = runCatching {
+        val shell = services.find(HostShellBridge::class.java)
+        when {
+            shell?.installApk(apkFile)?.isSuccess == true -> ApkInstallOutcome.SHIZUKU_SILENT_SUCCESS
+            launchSystemInstaller(context, apkFile) -> ApkInstallOutcome.SYSTEM_INSTALLER_LAUNCHED
+            else -> ApkInstallOutcome.PERMISSION_REQUIRED
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    private fun launchSystemInstaller(context: Context, apkFile: File): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
@@ -215,7 +248,7 @@ object ToolboxUpdater {
                 Uri.parse("package:${context.packageName}"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(permIntent)
-            return@runCatching false
+            return false
         }
 
         val uri = FileProvider.getUriForFile(
@@ -229,7 +262,7 @@ object ToolboxUpdater {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-        true
+        return true
     }
 
     fun isRemoteVersionNewer(localVer: String, remoteVer: String): Boolean {

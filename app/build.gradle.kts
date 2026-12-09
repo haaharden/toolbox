@@ -8,9 +8,18 @@ plugins {
 
 val keystorePropsFile = rootProject.file("keystore/keystore.properties")
 val keystoreProps = Properties().apply {
-  if (keystorePropsFile.exists()) {
+  if (keystorePropsFile.isFile) {
     keystorePropsFile.inputStream().use { load(it) }
   }
+}
+val releaseKeystore = keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { rootProject.file(it) }
+val releaseSigningProblem = when {
+  !keystorePropsFile.isFile -> "Release signing requires keystore/keystore.properties."
+  releaseKeystore == null -> "Release signing requires storeFile in keystore/keystore.properties."
+  !releaseKeystore.isFile -> "Release signing keystore file is missing: $releaseKeystore"
+  else -> listOf("storePassword", "keyAlias", "keyPassword")
+    .firstOrNull { keystoreProps.getProperty(it).isNullOrBlank() }
+    ?.let { "Release signing requires $it in keystore/keystore.properties." }
 }
 
 android {
@@ -27,12 +36,10 @@ android {
 
   signingConfigs {
     create("release") {
-      if (keystorePropsFile.exists()) {
-        storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-        storePassword = keystoreProps.getProperty("storePassword")
-        keyAlias = keystoreProps.getProperty("keyAlias")
-        keyPassword = keystoreProps.getProperty("keyPassword")
-      }
+      storeFile = releaseKeystore
+      storePassword = keystoreProps.getProperty("storePassword")
+      keyAlias = keystoreProps.getProperty("keyAlias")
+      keyPassword = keystoreProps.getProperty("keyPassword")
     }
   }
 
@@ -40,9 +47,7 @@ android {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
-      if (keystorePropsFile.exists()) {
-        signingConfig = signingConfigs.getByName("release")
-      }
+      signingConfig = signingConfigs.getByName("release")
       proguardFiles(
         getDefaultProguardFile("proguard-android-optimize.txt"),
         "proguard-rules.pro",
@@ -72,6 +77,15 @@ android {
   testOptions {
     unitTests.isReturnDefaultValues = true
   }
+}
+
+// Both APK and bundle packaging require signing, even if AGP considers the config incomplete.
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+  val problem = releaseSigningProblem
+  doLast { if (problem != null) throw GradleException(problem) }
+}
+tasks.matching { it.name in setOf("validateSigningRelease", "packageRelease", "packageReleaseBundle") }.configureEach {
+  dependsOn(verifyReleaseSigning)
 }
 
 kotlin {
