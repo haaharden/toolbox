@@ -102,6 +102,7 @@ interface AgentRuntime {
     var toolHandler: PiToolHandler?
 
     fun start(customProviders: List<CustomProviderConfig>)
+    fun shutdown()
     suspend fun awaitReady()
     fun syncCustomProviders(customProviders: List<CustomProviderConfig>)
     fun refreshProviderQuota(providerId: String = PiBridgeCodec.PRIMARY_OAUTH_PROVIDER_ID, force: Boolean = false)

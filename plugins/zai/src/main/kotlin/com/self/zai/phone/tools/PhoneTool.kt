@@ -19,14 +19,26 @@ interface PhoneToolContext {
 
     fun resolveElement(id: Int): UiElement? = lastSnapshot?.elements?.firstOrNull { it.index == id }
     suspend fun observeScreen(prefix: String? = null, forceImage: Boolean = false): ToolExecutionResult
-    suspend fun refreshTreeSnapshot(): ScreenSnapshot? = lastSnapshot
+    suspend fun refreshTreeSnapshot(): ScreenSnapshot?
+    fun resolveTargetElement(tool: String, args: JSONObject, snapshot: ScreenSnapshot?): UiElement?
     suspend fun checkSubActionSafety(
         callId: String,
         toolName: String,
         args: JSONObject,
         humanLabel: String,
         targetElement: UiElement?,
-    ): BeforeToolVerdict? = null
+        snapshot: ScreenSnapshot?,
+    ): BeforeToolVerdict?
+}
+
+/** Use identical pixel coordinates for safety hit-testing and device input. */
+internal fun screenPoint(args: JSONObject, width: Int, height: Int, edgeInset: Int): Pair<Int, Int> {
+    fun pixel(axis: String, size: Int): Int {
+        val normalized = args.optInt(axis, 500).coerceIn(0, 1000)
+        val end = (size - edgeInset).coerceAtLeast(0)
+        return (normalized / 1000f * size).toInt().coerceIn(edgeInset.coerceAtMost(end), end)
+    }
+    return pixel("x", width) to pixel("y", height)
 }
 
 /**

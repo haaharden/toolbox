@@ -58,6 +58,11 @@ class SafetyGuard(
         }
 
         if (settings.confirmSensitiveActions && toolName in SENSITIVE_CHECKED_TOOLS) {
+            val submitKey = isSubmitKey(toolName, args)
+            if (toolName == "press_key" && !submitKey) return null
+            if (submitKey && currentSnapshot == null) {
+                return BeforeToolVerdict(block = true, terminate = false, reason = "无法读取当前页面，已停止提交操作。")
+            }
             val targetLabel = targetElement?.displayLabel.orEmpty()
             val textArg = args.optString("text")
             val queryArg = args.optString("query")
@@ -72,8 +77,8 @@ class SafetyGuard(
             val screenFallbackReason = if (
                 sensitiveHit == null &&
                 !isPasswordField &&
-                isCoordinateAction &&
-                !targetHasExplicitLabel
+                (submitKey || (isCoordinateAction && !targetHasExplicitLabel) ||
+                    (toolName == "input_text" && targetElement == null))
             ) {
                 findSensitiveScreenContext(currentSnapshot)
             } else {
@@ -84,13 +89,13 @@ class SafetyGuard(
                 val title = when {
                     isPasswordField -> "涉及密码输入，需要你确认"
                     sensitiveHit != null -> "检测到敏感操作「$sensitiveHit」"
-                    else -> "敏感页面坐标点击，需要你确认"
+                    else -> "当前页面涉及「$screenFallbackReason」，需要你确认"
                 }
                 val detail = when {
                     sensitiveHit != null || isPasswordField ->
                         humanLabel + if (targetLabel.isNotBlank()) "（目标：$targetLabel）" else ""
                     else ->
-                        "$humanLabel（当前页面包含「$screenFallbackReason」，坐标目标无法可靠识别，请核对画面后确认）"
+                        "$humanLabel（当前页面包含「$screenFallbackReason」，请核对画面后确认）"
                 }
                 val allowed = askUserConfirmation(callId, title, detail)
                 if (!allowed) {
@@ -136,21 +141,26 @@ class SafetyGuard(
         val deferred = CompletableDeferred<Boolean>()
         confirmationWaiters[callId] = deferred
         _pendingConfirmation.value = PendingConfirmation(callId = callId, title = title, detail = detail)
-        val result = withTimeoutOrNull(confirmationTimeoutMs) { deferred.await() } ?: false
-        confirmationWaiters.remove(callId)
-        if (_pendingConfirmation.value?.callId == callId) {
-            _pendingConfirmation.value = null
+        return try {
+            withTimeoutOrNull(confirmationTimeoutMs) { deferred.await() } ?: false
+        } finally {
+            confirmationWaiters.remove(callId, deferred)
+            if (_pendingConfirmation.value?.callId == callId) _pendingConfirmation.value = null
         }
-        return result
     }
 
     companion object {
         private val SELF_GUARDED_TOOLS = setOf("tap", "tap_xy", "long_press", "swipe", "input_text", "scroll_find_tap", "run_actions")
-        private val SENSITIVE_CHECKED_TOOLS = setOf("tap", "tap_xy", "input_text", "long_press", "scroll_find_tap", "open_uri")
+        private val SENSITIVE_CHECKED_TOOLS = setOf("tap", "tap_xy", "input_text", "long_press", "scroll_find_tap", "open_uri", "press_key")
+
+        private val SUBMIT_KEYS = setOf("enter", "dpad_center", "numpad_enter", "space", "66", "23", "160", "62")
+
+        internal fun isSubmitKey(tool: String, args: JSONObject): Boolean =
+            tool == "press_key" && args.optString("key").trim().lowercase().removePrefix("keycode_") in SUBMIT_KEYS
 
         private val SENSITIVE_KEYWORDS = listOf(
             "确认支付", "立即支付", "付款", "转账", "确认转账", "支付密码", "输入密码",
-            "卸载", "删除账号", "注销账号", "清除数据", "格式化", "pay now", "confirm payment",
+            "卸载", "删除账号", "注销账号", "清除数据", "格式化", "支付", "密码", "pay now", "payment", "transfer", "password", "uninstall", "delete account",
         )
     }
 }

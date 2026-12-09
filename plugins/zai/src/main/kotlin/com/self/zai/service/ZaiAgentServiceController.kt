@@ -144,7 +144,8 @@ class ZaiAgentServiceController : ZaiAgentServiceDelegate {
         }
 
         fun stop(context: Context) {
-            HostComponentBridge.getOrNull()?.stopZaiAgentService(context)
+            val intent = HostComponentBridge.getOrNull()?.zaiAgentServiceIntent(context, ACTION_STOP_SERVICE) ?: return
+            context.stopService(intent)
         }
 
         fun postTaskFinishedFallback(context: Context, summary: String) {

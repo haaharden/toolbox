@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -140,6 +142,35 @@ class PiEngine(
             if (webView == null) {
                 createAndLoadWebView()
             }
+        }
+    }
+
+    @Synchronized
+    override fun shutdown() {
+        scope.cancel()
+        toolHandler = null
+        orderedEventChannel.cancel()
+        readySignal.cancel()
+        _isReady.value = false
+        pendingResetCreditCalls.values.forEach { it.cancel() }
+        pendingResetCreditCalls.clear()
+        nativeHttp.cancelAll()
+        loopbackServer.closeAll()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            destroyWebView()
+        } else {
+            mainHandler.post { destroyWebView() }
+        }
+    }
+
+    private fun destroyWebView() {
+        val view = webView ?: return
+        webView = null
+        try {
+            WebViewCompat.removeWebMessageListener(view, "ZaiBridge")
+            view.stopLoading()
+        } finally {
+            view.destroy()
         }
     }
 
@@ -341,6 +372,7 @@ class PiEngine(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createAndLoadWebView() {
+        if (!scope.isActive || webView != null) return
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
             .build()
@@ -367,6 +399,7 @@ class PiEngine(
                     view: WebView,
                     detail: RenderProcessGoneDetail,
                 ): Boolean {
+                    if (webView !== view || !scope.isActive) return true
                     resetRuntimeState(reason = "WebView 渲染进程结束，正在重建")
                     webView = null
                     runCatching { view.destroy() }
@@ -389,10 +422,13 @@ class PiEngine(
         wv.loadUrl("https://appassets.androidplatform.net/assets/pi/index.html")
     }
 
+    @Synchronized
     private fun resetRuntimeState(reason: String) {
+        if (!scope.isActive) return
         pendingLoginJob?.cancel()
         pendingLoginJob = null
         _isReady.value = false
+        readySignal.cancel()
         readySignal = CompletableDeferred()
         nativeHttp.cancelAll()
         loopbackServer.closeAll()
@@ -419,7 +455,9 @@ class PiEngine(
         }
     }
 
+    @Synchronized
     private fun handleOrderedEvent(msg: JSONObject) {
+        if (!scope.isActive) return
         when (msg.optString("type")) {
             "ready" -> {
                 _piVersion.value = msg.optString("pi")
@@ -560,13 +598,15 @@ class PiEngine(
             "before_tool" -> {
                 val bridgeId = msg.optString("id")
                 val verdict = runCatching {
-                    toolHandler?.beforeTool(
+                    checkNotNull(toolHandler).beforeTool(
                         sessionId = msg.optString("session"),
                         callId = msg.optString("call"),
                         tool = msg.optString("tool"),
                         args = msg.optJSONObject("args") ?: JSONObject(),
                     )
-                }.getOrNull()
+                }.getOrElse {
+                    BeforeToolVerdict(block = true, terminate = false, reason = "安全检查失败，已停止操作。")
+                }
                 if (verdict != null && verdict.block) {
                     replyJs(
                         bridgeId,
@@ -659,7 +699,7 @@ class PiEngine(
 
     private fun evalJs(script: String) {
         mainHandler.post {
-            webView?.evaluateJavascript(script, null)
+            if (scope.isActive) webView?.evaluateJavascript(script, null)
         }
     }
 

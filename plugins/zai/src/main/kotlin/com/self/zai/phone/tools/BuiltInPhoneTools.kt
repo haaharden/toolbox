@@ -1,5 +1,6 @@
 package com.self.zai.phone.tools
 
+import com.self.zai.phone.SafetyGuard
 import com.self.zai.phone.ScreenSnapshot
 import com.self.zai.phone.UiElement
 import com.self.zai.pi.ToolExecutionResult
@@ -92,15 +93,10 @@ private object TapXyTool : PhoneTool {
     override fun humanLabel(args: JSONObject): String = "点击坐标 (${args.optInt("x")}, ${args.optInt("y")})"
 
     override suspend fun execute(ctx: PhoneToolContext, args: JSONObject): ToolExecutionResult {
-        val (w, h) = ctx.channel.screenDimensions()
-        val nx = args.optInt("x", 500).coerceIn(0, 1000)
-        val ny = args.optInt("y", 500).coerceIn(0, 1000)
-        val px = (nx / 1000f * w).toInt().coerceIn(1, w - 1)
-        val py = (ny / 1000f * h).toInt().coerceIn(1, h - 1)
-        val ok = ctx.channel.tap(px, py)
+        val ok = tapCoordinates(ctx, args)
         if (!ok) return ToolExecutionResult("坐标点击失败：请检查无障碍或 Shizuku 状态。", isError = true)
         ctx.channel.waitForUiStable(minWaitMs = 120L, quietWindowMs = 160L, maxWaitMs = 800L)
-        return ctx.observeScreen(prefix = "已点击坐标 ($nx, $ny)")
+        return ctx.observeScreen(prefix = humanLabel(args))
     }
 }
 
@@ -126,9 +122,7 @@ private object LongPressTool : PhoneTool {
                 ?: return ToolExecutionResult("未找到对应控件，请先 read_screen。", isError = true)
             el.centerX to el.centerY
         } else {
-            val nx = args.optInt("x", 500).coerceIn(0, 1000)
-            val ny = args.optInt("y", 500).coerceIn(0, 1000)
-            (nx / 1000f * w).toInt() to (ny / 1000f * h).toInt()
+            screenPoint(args, w, h, edgeInset = 0)
         }
         val ok = ctx.channel.longPress(px, py, duration)
         if (!ok) return ToolExecutionResult("长按失败：请检查无障碍或 Shizuku 连接。", isError = true)
@@ -188,13 +182,8 @@ private object InputTextTool : PhoneTool {
     override suspend fun execute(ctx: PhoneToolContext, args: JSONObject): ToolExecutionResult {
         val text = args.optString("text")
         val target = if (args.has("id")) ctx.resolveElement(args.optInt("id", -1)) else null
-        val ok = performFastInputText(ctx, text, target, args.optBoolean("press_enter", false))
-        if (!ok) {
-            return ToolExecutionResult(
-                "输入文本失败：未能定位可编辑输入框，请先点击输入框或确认已开启无障碍服务。",
-                isError = true,
-            )
-        }
+        if (args.has("id") && target == null) return ToolExecutionResult("未找到指定输入框。", isError = true)
+        performFastInputText(ctx, text, target, args.optBoolean("press_enter", false))?.let { return it }
         ctx.channel.waitForUiStable(minWaitMs = 120L, quietWindowMs = 160L, maxWaitMs = 800L)
         return ctx.observeScreen(prefix = "已输入文本「${text.take(40)}」")
     }
@@ -248,6 +237,7 @@ private object ScrollFindTapTool : PhoneTool {
                     args = JSONObject().put("id", match.index).put("query", query),
                     humanLabel = "点击「${match.displayLabel}」",
                     targetElement = match,
+                    snapshot = snap,
                 )
                 if (verdict != null && verdict.block) {
                     return ToolExecutionResult(verdict.reason, isError = true)
@@ -300,7 +290,7 @@ private object RunActionsTool : PhoneTool {
             "actions",
             JSONObject()
                 .put("type", "array")
-                .put("description", "按顺序执行的动作数组（最多 6 步）。每步支持 type: tap(id 或 text)、input_text(text, 可选 id/target_text, press_enter)、swipe(direction)、press_key(key)、wait_for_text(text, timeout_ms)")
+                .put("description", "按顺序执行的动作数组（最多 6 步）。每步支持 type: tap(id 或 text)、tap_xy(x, y)、input_text(text, 可选 id/target_text, press_enter)、swipe(direction)、press_key(key)、wait_for_text(text, timeout_ms)")
                 .put("items", JSONObject().put("type", "object")),
         )
         .put(
@@ -329,7 +319,6 @@ private object RunActionsTool : PhoneTool {
             val stepObj = actions.optJSONObject(i)
                 ?: return ctx.observeScreen(prefix = "批处理第 ${i + 1} 步格式无效，已完成 ${executedLabels.size} 步")
 
-            // Refresh tree before steps after the first (and on step 0 when matching by live text rather than old IDs)
             if (i > 0) {
                 val livePkg = ctx.channel.currentForegroundPackage()
                 if (!allowAppSwitch &&
@@ -341,28 +330,37 @@ private object RunActionsTool : PhoneTool {
                         prefix = "已执行 ${executedLabels.size}/$maxSteps 步（${executedLabels.joinToString(" → ")}），检测到页面跳转到 $livePkg，提前返回供你判断",
                     )
                 }
-                ctx.refreshTreeSnapshot()
-            } else if (ctx.lastSnapshot == null || !stepObj.has("id")) {
-                ctx.refreshTreeSnapshot()
             }
 
             val type = stepObj.optString("type").trim().lowercase()
+            val snapshot = ctx.refreshTreeSnapshot()
+            if (snapshot == null && (type != "press_key" || SafetyGuard.isSubmitKey(type, stepObj))) {
+                return ToolExecutionResult("批处理第 ${i + 1} 步无法读取当前页面，已停止操作。", isError = true)
+            }
+            val target = when (type) {
+                "tap" -> resolveSubActionElement(snapshot, stepObj, textKey = "text")
+                "input_text" -> resolveSubActionElement(snapshot, stepObj, textKey = "target_text", preferEditable = true)
+                "tap_xy" -> ctx.resolveTargetElement(type, stepObj, snapshot)
+                "swipe", "press_key", "wait_for_text" -> null
+                else -> return ToolExecutionResult("批处理第 ${i + 1} 步不支持的动作类型：$type", isError = true)
+            }
+            val label = when (type) {
+                "tap" -> "点击「${target?.displayLabel.orEmpty()}」"
+                "tap_xy" -> TapXyTool.humanLabel(stepObj)
+                "input_text" -> "输入文字"
+                "press_key" -> "按键(${stepObj.optString("key", "back")})"
+                else -> type
+            }
+            val verdict = ctx.checkSubActionSafety(
+                callId = "batch_${i}_${UUID.randomUUID()}", toolName = type, args = stepObj,
+                humanLabel = label, targetElement = target, snapshot = snapshot,
+            )
+            if (verdict?.block == true) {
+                return ToolExecutionResult("批处理第 ${i + 1} 步被安全拦截：${verdict.reason}", isError = true)
+            }
             when (type) {
                 "tap" -> {
-                    val el = resolveSubActionElement(ctx, stepObj, textKey = "text")
-                        ?: return ctx.observeScreen(
-                            prefix = "已执行 ${executedLabels.size}/$maxSteps 步，第 ${i + 1} 步未找到点击目标（${stepObj.optString("text").ifBlank { "#${stepObj.optInt("id", -1)}" }}）",
-                        )
-                    val verdict = ctx.checkSubActionSafety(
-                        callId = "batch_${i}_${UUID.randomUUID().toString().take(6)}",
-                        toolName = "tap",
-                        args = stepObj,
-                        humanLabel = "点击「${el.displayLabel}」",
-                        targetElement = el,
-                    )
-                    if (verdict != null && verdict.block) {
-                        return ctx.observeScreen(prefix = "批处理第 ${i + 1} 步被安全拦截：${verdict.reason}")
-                    }
+                    val el = target ?: return ctx.observeScreen(prefix = "已执行 ${executedLabels.size}/$maxSteps 步，第 ${i + 1} 步未找到点击目标")
                     val ok = ctx.channel.tapNode(el.bounds, el.centerX, el.centerY)
                     if (!ok) {
                         return ctx.observeScreen(prefix = "已执行 ${executedLabels.size}/$maxSteps 步，第 ${i + 1} 步点击失败")
@@ -373,23 +371,18 @@ private object RunActionsTool : PhoneTool {
 
                 "input_text" -> {
                     val text = stepObj.optString("text")
-                    val target = resolveSubActionElement(ctx, stepObj, textKey = "target_text", preferEditable = true)
-                    val verdict = ctx.checkSubActionSafety(
-                        callId = "batch_${i}_${UUID.randomUUID().toString().take(6)}",
-                        toolName = "input_text",
-                        args = stepObj,
-                        humanLabel = "输入「${text.take(14)}」",
-                        targetElement = target,
-                    )
-                    if (verdict != null && verdict.block) {
-                        return ctx.observeScreen(prefix = "批处理第 ${i + 1} 步被安全拦截：${verdict.reason}")
+                    if (target == null && (stepObj.has("id") || stepObj.optString("target_text").isNotBlank())) {
+                        return ToolExecutionResult("未找到指定输入框，已停止批处理。", isError = true)
                     }
-                    val ok = performFastInputText(ctx, text, target, stepObj.optBoolean("press_enter", false))
-                    if (!ok) {
-                        return ctx.observeScreen(prefix = "已执行 ${executedLabels.size}/$maxSteps 步，第 ${i + 1} 步输入文本失败")
-                    }
+                    performFastInputText(ctx, text, target, stepObj.optBoolean("press_enter", false))?.let { return it }
                     executedLabels += "输入「${text.take(10)}」"
                     ctx.channel.waitForUiStable(minWaitMs = 120L, quietWindowMs = 150L, maxWaitMs = 800L)
+                }
+
+                "tap_xy" -> {
+                    if (!tapCoordinates(ctx, stepObj)) return ToolExecutionResult("坐标点击失败。", isError = true)
+                    executedLabels += label
+                    ctx.channel.waitForUiStable()
                 }
 
                 "swipe" -> {
@@ -425,11 +418,6 @@ private object RunActionsTool : PhoneTool {
                     }
                 }
 
-                else -> {
-                    return ctx.observeScreen(
-                        prefix = "已执行 ${executedLabels.size}/$maxSteps 步，第 ${i + 1} 步不支持的动作类型：$type",
-                    )
-                }
             }
         }
 
@@ -548,6 +536,12 @@ private object WaitTool : PhoneTool {
     }
 }
 
+private suspend fun tapCoordinates(ctx: PhoneToolContext, args: JSONObject): Boolean {
+    val (w, h) = ctx.channel.screenDimensions()
+    val (px, py) = screenPoint(args, w, h, edgeInset = 1)
+    return ctx.channel.tap(px, py)
+}
+
 private suspend fun performSwipeArgs(ctx: PhoneToolContext, args: JSONObject): Boolean {
     val (w, h) = ctx.channel.screenDimensions()
     val duration = args.optInt("duration_ms", 300).coerceIn(120, 1500)
@@ -576,32 +570,38 @@ private suspend fun performFastInputText(
     text: String,
     target: UiElement?,
     pressEnter: Boolean,
-): Boolean {
+): ToolExecutionResult? {
     var ok = ctx.channel.inputText(text, target?.bounds)
     if (!ok && target != null) {
         ctx.channel.tapNode(target.bounds, target.centerX, target.centerY)
         delay(200L)
         ok = ctx.channel.inputText(text, target.bounds)
     }
-    if (!ok) return false
+    if (!ok) return ToolExecutionResult("输入文本失败：请检查目标输入框和无障碍服务。", isError = true)
     if (pressEnter) {
         delay(60L)
-        ctx.channel.pressKey("enter")
+        val snapshot = ctx.refreshTreeSnapshot()
+        val verdict = ctx.checkSubActionSafety(
+            callId = "enter_${UUID.randomUUID()}", toolName = "press_key", args = JSONObject().put("key", "enter"),
+            humanLabel = "输入后按回车", targetElement = null, snapshot = snapshot,
+        )
+        if (verdict?.block == true) return ToolExecutionResult(verdict.reason, isError = true)
+        if (!ctx.channel.pressKey("enter")) return ToolExecutionResult("按回车失败。", isError = true)
     }
-    return true
+    return null
 }
 
 private fun resolveSubActionElement(
-    ctx: PhoneToolContext,
+    snapshot: ScreenSnapshot?,
     stepObj: JSONObject,
     textKey: String,
     preferEditable: Boolean = false,
 ): UiElement? {
+    val elements = snapshot?.elements.orEmpty()
     if (stepObj.has("id")) {
-        return ctx.resolveElement(stepObj.optInt("id", -1))
+        return elements.firstOrNull { it.index == stepObj.optInt("id", -1) }
     }
     val query = stepObj.optString(textKey).trim()
-    val elements = ctx.lastSnapshot?.elements.orEmpty()
     if (query.isNotEmpty()) {
         return findBestElementByQuery(elements, query, preferEditable = preferEditable)
     }
