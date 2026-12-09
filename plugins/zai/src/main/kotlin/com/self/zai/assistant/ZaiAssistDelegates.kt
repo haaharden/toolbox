@@ -151,6 +151,6 @@ class ZaiBootBroadcastDelegate : ZaiBootBroadcastHandler {
             return
         }
         val host = context.findToolboxService<ZaiContainerProvider>() ?: return
-        host.container.deviceHealthCoordinator.onBootOrUpgrade()
+        host.container?.deviceHealthCoordinator?.onBootOrUpgrade()
     }
 }

@@ -6,6 +6,7 @@ import com.self.zai.model.PerceptionMode
 import com.self.zai.phone.channel.PhoneDeviceChannel
 import com.self.zai.phone.tools.PhoneToolContext
 import com.self.zai.phone.tools.PhoneToolRegistry
+import com.self.zai.phone.tools.screenPoint
 import com.self.zai.pi.BeforeToolVerdict
 import com.self.zai.pi.PiToolHandler
 import com.self.zai.pi.ToolExecutionResult
@@ -89,10 +90,13 @@ class PhoneController(
 
         stepCount.incrementAndGet()
         val activePackage = channel.currentForegroundPackage()
-        if (tool in TARGET_CHECKED_TOOLS) {
-            refreshSnapshotIfStale(activePackage)
+        val snapshot = if (SafetyGuard.isSubmitKey(tool, args) && repository.settings.value.confirmSensitiveActions) {
+            refreshTreeSnapshot()
+        } else {
+            if (tool in TARGET_CHECKED_TOOLS) refreshSnapshotIfStale(activePackage)
+            lastSnapshot
         }
-        val targetElement = resolveTargetElement(tool, args)
+        val targetElement = resolveTargetElement(tool, args, snapshot)
 
         return safetyGuard.evaluate(
             callId = callId,
@@ -103,7 +107,7 @@ class PhoneController(
             activePackage = activePackage,
             ownPackage = channel.ownPackageName,
             targetElement = targetElement,
-            currentSnapshot = lastSnapshot,
+            currentSnapshot = snapshot,
         )
     }
 
@@ -118,23 +122,18 @@ class PhoneController(
         }
     }
 
-    private fun resolveTargetElement(tool: String, args: JSONObject): UiElement? {
-        if (args.has("id")) {
-            return resolveElement(args.optInt("id", -1))
+    override fun resolveTargetElement(tool: String, args: JSONObject, snapshot: ScreenSnapshot?): UiElement? {
+        val snap = snapshot ?: return null
+        if (tool != "tap_xy" && tool in TARGET_CHECKED_TOOLS && args.has("id")) {
+            return snap.elements.firstOrNull { it.index == args.optInt("id", -1) }
         }
-        val isCoordTool = tool == "tap_xy" || (tool == "long_press" && args.has("x") && args.has("y"))
-        if (!isCoordTool || !args.has("x") || !args.has("y")) return null
-
-        val snap = lastSnapshot ?: return null
+        if (tool != "tap_xy" && tool != "long_press") return null
         val (fallbackW, fallbackH) = channel.screenDimensions()
         val w = if (snap.screenWidth > 0) snap.screenWidth else fallbackW
         val h = if (snap.screenHeight > 0) snap.screenHeight else fallbackH
         if (w <= 0 || h <= 0) return null
 
-        val nx = args.optInt("x", 500).coerceIn(0, 1000)
-        val ny = args.optInt("y", 500).coerceIn(0, 1000)
-        val px = (nx / 1000f * w).toInt().coerceIn(0, w)
-        val py = (ny / 1000f * h).toInt().coerceIn(0, h)
+        val (px, py) = screenPoint(args, w, h, edgeInset = if (tool == "tap_xy") 1 else 0)
 
         val hits = snap.elements.filter { el ->
             val b = el.bounds
@@ -187,9 +186,7 @@ class PhoneController(
     override suspend fun refreshTreeSnapshot(): ScreenSnapshot? {
         channel.ensureReady()
         val (w, h) = channel.screenDimensions()
-        val snap = channel.captureTree(w, h) ?: return null
-        lastSnapshot = snap
-        return snap
+        return channel.captureTree(w, h).also { lastSnapshot = it }
     }
 
     override suspend fun checkSubActionSafety(
@@ -198,6 +195,7 @@ class PhoneController(
         args: JSONObject,
         humanLabel: String,
         targetElement: UiElement?,
+        snapshot: ScreenSnapshot?,
     ): BeforeToolVerdict? {
         val activePackage = channel.currentForegroundPackage()
         return safetyGuard.evaluate(
@@ -206,10 +204,10 @@ class PhoneController(
             args = args,
             humanLabel = humanLabel,
             settings = repository.settings.value,
-            activePackage = activePackage,
+            activePackage = activePackage.ifBlank { snapshot?.packageName.orEmpty() },
             ownPackage = channel.ownPackageName,
             targetElement = targetElement,
-            currentSnapshot = lastSnapshot,
+            currentSnapshot = snapshot,
         )
     }
 

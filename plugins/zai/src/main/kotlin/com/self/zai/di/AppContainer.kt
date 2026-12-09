@@ -41,7 +41,7 @@ import com.self.zai.web.WebSearchClient
 
 /** Implemented by Application so Services/Activities/Receivers can retrieve [AppContainer] without importing root Application. */
 interface ZaiContainerProvider {
-    val container: AppContainer
+    val container: AppContainer?
 }
 
 /**
@@ -189,5 +189,14 @@ class AppContainer(
     fun startRuntime() {
         agentCoordinator.startRuntime()
         deviceHealthCoordinator.startMonitoring()
+    }
+
+    fun shutdownRuntime() {
+        deviceHealthCoordinator.stopMonitoring()
+        agentCoordinator.shutdown()
+        assistantSessionBridge.requestDismissOverlay()
+        assistantSessionBridge.lockscreenUnlockRequester = null
+        agentRuntime.shutdown()
+        sessionRepository.close()
     }
 }

@@ -1,8 +1,10 @@
 package com.self.zai.pi
 
 import android.util.Base64
+import com.self.zai.data.protectCredentials
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -26,6 +28,7 @@ class NativeHttp(
 ) {
 
     private val client = OkHttpClient.Builder()
+        .protectCredentials()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS) // streaming SSE
         .writeTimeout(60, TimeUnit.SECONDS)
@@ -70,6 +73,7 @@ class NativeHttp(
 
                 val call = client.newCall(builder.build())
                 activeCalls[id] = call
+                ensureActive()
 
                 call.execute().use { resp ->
                     val respHeaders = JSONObject()

@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -435,6 +436,18 @@ class AgentCoordinator(
         return Result.success(Unit)
     }
 
+    fun shutdown() {
+        scope.cancel()
+        if (_isRunning.value) {
+            stopActiveRun()
+        } else {
+            phoneController.clearPendingConfirmations()
+            chromeHost.dismissOverlay()
+            chromeHost.stopForegroundService()
+        }
+        runtime.toolHandler = null
+    }
+
     fun stopActiveRun() {
         val targetSessionId = _runningSessionId.value ?: _activeSessionId.value
         phoneController.clearPendingConfirmations()
@@ -443,7 +456,8 @@ class AgentCoordinator(
         _isRunning.value = false
         _liveStepLabel.value = ""
         chromeHost.dismissOverlay()
-        stopForegroundServiceIfActive()
+        foregroundServiceActive = false
+        chromeHost.stopForegroundService()
         updateLastAssistantMessage(targetSessionId, flushImmediately = true) { msg ->
             val closedSteps = msg.steps.map {
                 if (it.state == StepState.RUNNING) it.copy(state = StepState.ERROR, detail = "已停止") else it

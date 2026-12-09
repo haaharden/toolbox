@@ -66,13 +66,17 @@ import com.self.zai.ui.settings.SettingsActions
 import com.self.zai.ui.settings.SettingsScreen
 import com.self.zai.ui.settings.SettingsUiState
 import com.self.zai.ui.theme.ZaiTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 private enum class ZaiOverlayRoute { NONE, MODELS, SETTINGS, SKILLS, MCP }
 
 /**
  * Decoupled Toolbox plugin encapsulating the complete Zai AI assistant & phone automation engine.
  */
-class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
+class ZaiPlugin internal constructor(
+    private val createContainer: (Application) -> AppContainer,
+) : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
+    constructor() : this({ AppContainer(it) })
 
     override val id: String = PLUGIN_ID
     override val displayName: String = "Zai 助手"
@@ -92,17 +96,20 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
         ),
     )
 
-    private lateinit var appContainer: AppContainer
+    private val appContainer = MutableStateFlow<AppContainer?>(null)
+    @Volatile private var enabled = false
     private var inputHost: MainComposerInputHost? = null
     private var pendingShareIntent: Intent? = null
 
     override val isActivated: Boolean
-        get() = ::appContainer.isInitialized
+        get() = container != null
 
-    override val container: AppContainer
-        get() = appContainer
+    override val container: AppContainer?
+        get() = appContainer.value
 
+    @Synchronized
     override fun onRegisterServices(app: Application, registry: ToolboxServiceRegistry) {
+        enabled = true
         registry.registerLazy(ZaiContainerProvider::class.java, id) {
             onActivate(app)
             this
@@ -136,37 +143,46 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
 
     @Synchronized
     override fun onActivate(app: Application) {
-        if (::appContainer.isInitialized) return
-        appContainer = AppContainer(app)
-        appContainer.startRuntime()
+        if (!enabled || isActivated) return
+        val runtime = createContainer(app)
+        try {
+            runtime.startRuntime()
+            appContainer.value = runtime
+        } catch (e: Throwable) {
+            runtime.shutdownRuntime()
+            throw e
+        }
     }
 
+    @Synchronized
     override fun onEnabledChanged(app: Application, enabled: Boolean, registry: ToolboxServiceRegistry) {
         if (enabled) {
             onRegisterServices(app, registry)
         } else {
-            stopActiveRun()
+            this.enabled = false
             registry.unregisterOwnedBy(id)
+            val runtime = container
+            appContainer.value = null
+            pendingShareIntent = null
+            inputHost?.release()
+            inputHost = null
+            runtime?.shutdownRuntime()
         }
     }
 
     override fun stopActiveRun() {
-        if (::appContainer.isInitialized) {
-            appContainer.agentCoordinator.stopActiveRun()
-        }
+        container?.agentCoordinator?.stopActiveRun()
     }
 
     override fun onActivityResume(activity: ComponentActivity) {
-        if (!::appContainer.isInitialized) return
-        appContainer.agentCoordinator.isAppInForeground = true
-        appContainer.deviceHealthCoordinator.ensureHealthyOnForeground(refreshShizuku = true)
+        val runtime = container ?: return
+        runtime.agentCoordinator.isAppInForeground = true
+        runtime.deviceHealthCoordinator.ensureHealthyOnForeground(refreshShizuku = true)
     }
 
     override fun onActivityPause(activity: ComponentActivity) {
         inputHost?.cancelChatVoiceInput()
-        if (::appContainer.isInitialized) {
-            appContainer.agentCoordinator.isAppInForeground = false
-        }
+        container?.agentCoordinator?.isAppInForeground = false
     }
 
     override fun onActivityDestroy(activity: ComponentActivity) {
@@ -175,6 +191,7 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
     }
 
     override fun handleIntent(app: Application, intent: Intent): Boolean {
+        if (!enabled) return false
         val action = intent.action
         if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
             onActivate(app)
@@ -199,10 +216,10 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
 
     @Composable
     override fun rememberSummary(): PluginSummary {
-        if (!::appContainer.isInitialized) return PluginSummary(subtitle)
-        val isRunning by appContainer.agentCoordinator.isRunning.collectAsState()
-        val sessions by appContainer.sessionRepository.sessions.collectAsState()
-        val piReady by appContainer.agentRuntime.isReady.collectAsState()
+        val runtime = appContainer.collectAsState().value ?: return PluginSummary(subtitle)
+        val isRunning by runtime.agentCoordinator.isRunning.collectAsState()
+        val sessions by runtime.sessionRepository.sessions.collectAsState()
+        val piReady by runtime.agentRuntime.isReady.collectAsState()
         val text = when {
             isRunning -> "任务运行中 · 点击查看实时步骤"
             !piReady -> "正在准备本地引擎…"
@@ -215,6 +232,7 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
     @Composable
     override fun Content(host: ToolboxHostContext, activity: ComponentActivity) {
         onActivate(activity.application)
+        val runtime = appContainer.collectAsState().value ?: return
 
         val hostTheme by host.themeMode.collectAsState()
         val mappedTheme = when (hostTheme) {
@@ -223,7 +241,7 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
             ToolboxThemeMode.DARK -> ThemeMode.DARK
             ToolboxThemeMode.AMOLED -> ThemeMode.AMOLED
         }
-        val activeInputHost = remember(activity) {
+        val activeInputHost = remember(activity, runtime) {
             inputHost ?: MainComposerInputHost(activity).also { inputHost = it }
         }
         LaunchedEffect(activeInputHost, pendingShareIntent) {
@@ -234,7 +252,7 @@ class ZaiPlugin : ToolboxPlugin, ZaiContainerProvider, AgentStopHandler {
 
         ZaiTheme(themeMode = mappedTheme) {
             ZaiPluginRoot(
-                container = appContainer,
+                container = runtime,
                 inputHost = activeInputHost,
                 onOpenToolboxSwitcher = host::openPluginSwitcher,
                 onOpenBrowserUrl = { url -> openAuthUrl(activity, url) },

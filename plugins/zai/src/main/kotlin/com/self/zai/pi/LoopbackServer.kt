@@ -3,10 +3,12 @@ package com.self.zai.pi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -35,9 +37,11 @@ class LoopbackServer(
     private val pendingResponses = ConcurrentHashMap<String, CompletableDeferred<PendingResponse>>()
     private val reqSeq = AtomicInteger(0)
 
+    @Synchronized
     fun listen(port: Int, host: String): Result<Int> {
         close(port)
         return runCatching {
+            scope.ensureActive()
             val bindHost = host.ifBlank { "127.0.0.1" }
             val socket = ServerSocket().apply {
                 reuseAddress = true
@@ -60,6 +64,7 @@ class LoopbackServer(
         }
     }
 
+    @Synchronized
     fun closeAll() {
         for (port in servers.keys.toList()) {
             close(port)
@@ -73,18 +78,18 @@ class LoopbackServer(
     private fun acceptLoop(port: Int, serverSocket: ServerSocket) {
         while (!serverSocket.isClosed) {
             val client = runCatching { serverSocket.accept() }.getOrNull() ?: break
-            scope.launch(Dispatchers.IO) {
-                handleClient(port, client)
+            openClients.add(client)
+            scope.launch(Dispatchers.IO) { handleClient(port, client) }.invokeOnCompletion {
+                openClients.remove(client)
+                runCatching { client.close() }
             }
         }
     }
 
     private suspend fun handleClient(port: Int, socket: Socket) {
-        openClients.add(socket)
         try {
-            socket.use { s ->
-                s.soTimeout = 10_000
-            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+            socket.soTimeout = 10_000
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
             val requestLine = reader.readLine() ?: return
             // Drain headers
             while (true) {
@@ -100,13 +105,16 @@ class LoopbackServer(
             pendingResponses[reqId] = deferred
             onRequest(port, reqId, url, method)
 
-            val resp = withTimeoutOrNull(15_000) { deferred.await() }
+            val resp = try {
+                withTimeoutOrNull(15_000) { deferred.await() }
                 ?: PendingResponse(
                     status = 200,
                     headers = JSONObject().put("Content-Type", "text/html; charset=utf-8"),
                     body = "<html><body style='font-family:sans-serif;padding:32px'><h3>已收到回调</h3><p>请返回 Zai 应用。</p></body></html>",
                 )
-            pendingResponses.remove(reqId)
+            } finally {
+                pendingResponses.remove(reqId)
+            }
 
             val bodyBytes = resp.body.toByteArray(Charsets.UTF_8)
             val statusText = when (resp.status) {
@@ -133,13 +141,12 @@ class LoopbackServer(
             sb.append("Content-Length: ${bodyBytes.size}\r\n")
             sb.append("Connection: close\r\n\r\n")
 
-                val out = s.getOutputStream()
-                out.write(sb.toString().toByteArray(Charsets.UTF_8))
-                out.write(bodyBytes)
-                out.flush()
-            }
-        } finally {
-            openClients.remove(socket)
+            val out = socket.getOutputStream()
+            out.write(sb.toString().toByteArray(Charsets.UTF_8))
+            out.write(bodyBytes)
+            out.flush()
+        } catch (_: IOException) {
+            // Shutdown or a disconnected OAuth client can close the socket while reading or writing.
         }
     }
 }

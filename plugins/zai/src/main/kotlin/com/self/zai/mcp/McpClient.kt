@@ -1,6 +1,7 @@
 package com.self.zai.mcp
 
 import com.self.zai.BuildConfig
+import com.self.zai.data.protectCredentials
 import com.self.zai.model.McpServerConfig
 import com.self.zai.model.McpToolSummary
 import com.self.zai.pi.ToolExecutionResult
@@ -40,13 +41,14 @@ interface McpToolClient {
  * - `tools/call` returning text & optional image content blocks, plus auto-reinit on expired session
  */
 class StreamableHttpMcpClient(
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build(),
 ) : McpToolClient {
 
+    private val client = client.newBuilder().protectCredentials().build()
     private val reqSeq = AtomicLong(1L)
     private val sessionIds = ConcurrentHashMap<String, String>()
     private val initializedUrls = ConcurrentHashMap<String, Boolean>()

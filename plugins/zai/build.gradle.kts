@@ -15,4 +15,5 @@ dependencies {
   implementation(libs.okhttp)
 
   testImplementation("org.json:json:20240303")
+  testImplementation("org.mockito:mockito-core:5.14.2")
 }

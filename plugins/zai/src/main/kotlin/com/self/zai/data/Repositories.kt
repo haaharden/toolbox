@@ -20,6 +20,7 @@ interface SessionRepository {
     fun deleteSession(sessionId: String)
     fun createNewSession(): ChatSession
     fun flushNow()
+    fun close()
 }
 
 /**

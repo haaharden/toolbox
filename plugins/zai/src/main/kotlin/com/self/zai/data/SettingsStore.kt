@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -128,6 +129,13 @@ class SettingsStore(
         pendingSessionsFlushJob?.cancel()
         pendingSessionsFlushJob = null
         ioScope.launch { writeDirtySessionsAtomic() }
+    }
+
+    override fun close() {
+        ioScope.cancel()
+        // Drain pending writes under fileWriteLock before another container opens these files.
+        writeLatestSettingsAtomic()
+        writeDirtySessionsAtomic()
     }
 
     private fun scheduleSessionsFlush() {

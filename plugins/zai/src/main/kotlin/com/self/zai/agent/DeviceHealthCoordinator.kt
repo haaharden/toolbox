@@ -9,6 +9,7 @@ import com.self.zai.shell.ShizukuBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,6 +47,8 @@ class DeviceHealthCoordinator(
             }
         }
     }
+
+    fun stopMonitoring() = scope.cancel()
 
     /** Unified foreground self-check called by MainActivity and ZaiAssistActivity. */
     fun ensureHealthyOnForeground(refreshShizuku: Boolean = false) {
