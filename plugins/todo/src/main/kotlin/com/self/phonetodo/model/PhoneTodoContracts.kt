@@ -15,6 +15,7 @@ object PhoneTodoComponentNames {
  * Receivers, Services, Activities, and Widgets interact with this interface instead of importing root `PhoneTodoApp`.
  */
 interface PhoneTodoRuntimeHost {
+    fun isTodoActive(): Boolean
     fun findActiveTodo(todoId: String): Todo?
     fun toggleTodoDone(todoId: String)
     fun snoozeReminder(todoId: String, minutes: Long)
@@ -24,6 +25,7 @@ interface PhoneTodoRuntimeHost {
     fun onScreenOff()
     fun onPhoneUnlocked(nowMs: Long)
     fun ensureUsageActiveIfInteractive(interactiveAndUnlocked: Boolean)
+    fun onDailyAlarm()
     fun onPeriodicTick()
     fun refreshUsageOverview(nowMs: Long): UsageOverview
     fun activePendingTodos(): List<Todo>

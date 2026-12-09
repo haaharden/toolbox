@@ -67,7 +67,7 @@ fun RewardLedgerScreen(
     var bonusDetail by remember { mutableStateOf("") }
 
     val grouped = remember(entries) {
-        entries.groupBy { it.dayKey }.entries.sortedByDescending { it.key }
+        entries.filter { it.revokedAt == null }.groupBy { it.dayKey }.entries.sortedByDescending { it.key }
     }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
 
@@ -236,23 +236,23 @@ fun RewardLedgerScreen(
             containerColor = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
             shape = RoundedCornerShape(18.dp),
-            title = { Text("记一笔临时加分") },
+            title = { Text("手动记分") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = bonusTitle,
                         onValueChange = { bonusTitle = it },
-                        label = { Text("做了什么值得夸的事") },
+                        label = { Text("名称") },
                         placeholder = { Text("例如：一口气搞定难缠的文档") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = bonusPoints,
-                        onValueChange = { s -> bonusPoints = s.filter { it.isDigit() }.take(4) },
-                        label = { Text("奖励分值 (+)") },
+                        onValueChange = { s -> bonusPoints = s.takeIf { it.isEmpty() || it == "-" || it.toIntOrNull() != null } ?: bonusPoints },
+                        label = { Text("积分（可为负数）") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -267,7 +267,7 @@ fun RewardLedgerScreen(
             confirmButton = {
                 val pts = bonusPoints.toIntOrNull() ?: 0
                 TextButton(
-                    enabled = bonusTitle.isNotBlank() && pts > 0,
+                    enabled = bonusTitle.isNotBlank() && pts != 0,
                     onClick = {
                         onAddCustomBonus(bonusTitle.trim(), pts, bonusDetail.trim())
                         bonusTitle = ""
@@ -276,7 +276,7 @@ fun RewardLedgerScreen(
                         showCustomDialog = false
                     },
                 ) {
-                    Text("确认加分")
+                    Text("保存")
                 }
             },
             dismissButton = {

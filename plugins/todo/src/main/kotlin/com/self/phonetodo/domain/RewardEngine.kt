@@ -35,6 +35,15 @@ object RewardEngine {
         compareSyncPayload(a.copy(revokedAt = null), b.copy(revokedAt = null), RewardLedgerEntry.serializer())
     }
 
+    fun disableLegacyAutoRules(data: RewardData, now: Long): RewardData = data.copy(rules = data.rules.map { rule ->
+        if (rule.deletedAt == null && rule.enabled && rule.triggerKind in setOf(RewardTriggerKind.TODO_COMPLETE, RewardTriggerKind.HABIT_CHECKIN, RewardTriggerKind.PLAN_COMPLETE)) {
+            rule.copy(enabled = false, updatedAt = monotonicTs(now, rule.effectiveTs()))
+        } else rule
+    })
+
+    fun mergeForSync(local: RewardData, remote: RewardData, now: Long): RewardData =
+        disableLegacyAutoRules(merge(local, remote, now), now)
+
     fun defaultRewardData(): RewardData = RewardData(
         version = REWARD_DATA_VERSION,
         rules = defaultRules(),

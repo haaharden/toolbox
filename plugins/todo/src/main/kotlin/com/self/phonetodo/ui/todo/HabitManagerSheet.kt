@@ -84,7 +84,7 @@ private val WEEKDAY_SHORT = mapOf(1 to "一", 2 to "二", 3 to "三", 4 to "四"
 fun HabitManagerScreen(
     habits: List<Habit>,
     todayKey: String,
-    onAddHabit: (name: String, freq: HabitFrequencyKind, weekdays: List<Int>, weeklyTarget: Int, color: String) -> Unit,
+    onAddHabit: (name: String, freq: HabitFrequencyKind, weekdays: List<Int>, weeklyTarget: Int, color: String, reminderTime: String?, points: Int) -> Unit,
     onUpdateHabit: (Habit) -> Unit,
     onToggleHabitCheck: (String, String) -> Unit,
     onDeleteHabit: (String) -> Unit,
@@ -98,6 +98,8 @@ fun HabitManagerScreen(
     var freqKind by remember { mutableStateOf(HabitFrequencyKind.DAILY) }
     var weekdays by remember { mutableStateOf(listOf(1, 2, 3, 4, 5)) }
     var weeklyTarget by remember { mutableIntStateOf(3) }
+    var points by remember { mutableStateOf("0") }
+    var time by remember { mutableStateOf<String?>(null) }
     var colorKey by remember { mutableStateOf("pine") }
 
     fun resetForm() {
@@ -106,6 +108,8 @@ fun HabitManagerScreen(
         freqKind = HabitFrequencyKind.DAILY
         weekdays = listOf(1, 2, 3, 4, 5)
         weeklyTarget = 3
+        points = "0"
+        time = null
         colorKey = "pine"
     }
 
@@ -189,6 +193,9 @@ fun HabitManagerScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
+
+                        com.self.phonetodo.ui.components.PointsField(points, { points = it })
+                        com.self.phonetodo.ui.components.ReminderTimeField("打卡提醒", time, { time = it })
 
                         // Frequency selector
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -324,7 +331,7 @@ fun HabitManagerScreen(
                                     TodoHaptics.confirm(view)
                                     val cur = editingHabit
                                     if (cur == null) {
-                                        onAddHabit(trimmed, freqKind, weekdays, weeklyTarget, colorKey)
+                                        onAddHabit(trimmed, freqKind, weekdays, weeklyTarget, colorKey, time, points.toIntOrNull() ?: 0)
                                     } else {
                                         onUpdateHabit(
                                             cur.copy(
@@ -332,7 +339,7 @@ fun HabitManagerScreen(
                                                 frequencyKind = freqKind,
                                                 weekdays = weekdays,
                                                 weeklyTarget = weeklyTarget,
-                                                color = colorKey,
+                                                color = colorKey, reminderTime = time, rewardPoints = points.toIntOrNull() ?: 0,
                                             ),
                                         )
                                     }
@@ -415,6 +422,8 @@ fun HabitManagerScreen(
                                         freqKind = habit.frequencyKind
                                         weekdays = habit.weekdays.ifEmpty { listOf(1, 2, 3, 4, 5) }
                                         weeklyTarget = habit.weeklyTarget
+                                        time = habit.reminderTime
+                                        points = habit.rewardPoints.toString()
                                         colorKey = habit.color
                                     },
                                     modifier = Modifier.size(34.dp),

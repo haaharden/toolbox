@@ -8,6 +8,7 @@ import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.model.JOURNAL_DATA_VERSION
 import com.self.phonetodo.model.JournalData
 import com.self.phonetodo.model.JournalEntry
+import com.self.phonetodo.model.ReflectionTopic
 import com.self.phonetodo.model.JournalMood
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,7 +29,7 @@ class JournalRepository internal constructor(private val dataDir: File) {
 
     private val lock = Any()
     private val dataFile = File(dataDir.apply { mkdirs() }, "journals.json")
-    private val backupFile = File(dataDir, "journals.json.bak")
+    private val store = DurableJsonFile(dataFile, json, JournalData.serializer())
 
     private val _data = MutableStateFlow(loadInitial())
     val data: StateFlow<JournalData> = _data.asStateFlow()
@@ -36,35 +37,9 @@ class JournalRepository internal constructor(private val dataDir: File) {
     @Volatile
     var onDataMutated: ((JournalData, Boolean) -> Unit)? = null
 
-    private fun loadInitial(): JournalData {
-        if (!dataFile.exists()) {
-            return JournalData(version = JOURNAL_DATA_VERSION)
-        }
-        val primary = runCatching {
-            json.decodeFromString<JournalData>(dataFile.readText(Charsets.UTF_8))
-        }.getOrNull()
-        if (primary != null) return primary
+    private fun loadInitial(): JournalData = store.load() ?: JournalData()
 
-        val backup = if (backupFile.isFile) {
-            runCatching { json.decodeFromString<JournalData>(backupFile.readText(Charsets.UTF_8)) }.getOrNull()
-        } else {
-            null
-        }
-        return backup ?: JournalData(version = JOURNAL_DATA_VERSION)
-    }
-
-    private fun writeAtomically(next: JournalData) {
-        dataDir.mkdirs()
-        if (dataFile.isFile) {
-            runCatching { dataFile.copyTo(backupFile, overwrite = true) }
-        }
-        val tmp = File(dataDir, "journals.json.tmp")
-        tmp.writeText(json.encodeToString(JournalData.serializer(), next), Charsets.UTF_8)
-        if (!tmp.renameTo(dataFile)) {
-            tmp.copyTo(dataFile, overwrite = true)
-            tmp.delete()
-        }
-    }
+    private fun writeAtomically(next: JournalData) = store.write(next)
 
     private inline fun mutate(
         triggerSync: Boolean = true,
@@ -80,6 +55,117 @@ class JournalRepository internal constructor(private val dataDir: File) {
         }
         onDataMutated?.invoke(next, triggerSync)
         return next
+    }
+
+    fun saveTopic(draft: ReflectionTopic, now: Long = System.currentTimeMillis()) {
+        require(draft.name.isNotBlank())
+        mutate { cur ->
+            val existing = cur.reflectionTopics.firstOrNull { it.id == draft.id }
+            val updated =
+                draft.copy(
+                    name = draft.name.trim(),
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt =
+                        existing?.let {
+                            monotonicTs(now, maxOf(it.updatedAt, it.createdAt, it.deletedAt ?: 0))
+                        } ?: now,
+                )
+            cur.copy(
+                reflectionTopics =
+                    (cur.reflectionTopics.filterNot { it.id == draft.id } + updated).sortedWith(
+                        compareBy(
+                            ReflectionTopic::order,
+                            ReflectionTopic::createdAt,
+                            ReflectionTopic::id,
+                        )
+                    )
+            )
+        }
+    }
+
+    fun orderTopics(ids: List<String>, now: Long = System.currentTimeMillis()) {
+        val order = ids.withIndex().associate { it.value to it.index }
+        mutate { cur ->
+            cur.copy(
+                reflectionTopics =
+                    cur.reflectionTopics
+                        .map { topic ->
+                            val index = order[topic.id]
+                            if (index == null || index == topic.order) topic
+                            else
+                                topic.copy(
+                                    order = index,
+                                    updatedAt =
+                                        monotonicTs(now, maxOf(topic.updatedAt, topic.createdAt)),
+                                )
+                        }
+                        .sortedWith(
+                            compareBy(
+                                ReflectionTopic::order,
+                                ReflectionTopic::createdAt,
+                                ReflectionTopic::id,
+                            )
+                        )
+            )
+        }
+    }
+
+    fun saveReflection(
+        topicId: String,
+        day: String,
+        content: String,
+        rewards: RewardRepository,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        java.time.LocalDate.parse(day)
+        val next =
+            synchronized(lock) {
+                val cur = _data.value
+                val topic =
+                    cur.reflectionTopics.firstOrNull { it.id == topicId && it.deletedAt == null }
+                        ?: return
+                val id = "reflection:$topicId:$day"
+                val old =
+                    cur.activeEntries()
+                        .filter { it.dateKey == day && it.topicId == topicId }
+                        .maxByOrNull { it.updatedAt } ?: cur.entries.firstOrNull { it.id == id }
+                val base = old ?: JournalEntry(id = id, dateKey = day, createdAt = now)
+                val entry =
+                    base.copy(
+                        topicId = topicId,
+                        title = topic.name,
+                        content = content,
+                        deletedAt = null,
+                    )
+                val updated =
+                    if (old == entry) cur
+                    else
+                        cur.copy(
+                            entries =
+                                JournalEngine.sortEntries(
+                                    cur.entries.filterNot { it.id == entry.id } +
+                                        entry.copy(
+                                            updatedAt =
+                                                old?.let { monotonicTs(now, it.effectiveTs()) }
+                                                    ?: now
+                                        )
+                                )
+                        )
+                val event =
+                    PointEvent(
+                        "$id:",
+                        day,
+                        "每日反思：${topic.name}",
+                        topic.points,
+                        content.isNotBlank(),
+                        onceIncludingRevoked =
+                            old?.deletedAt == null && !old?.content.isNullOrBlank(),
+                    )
+                rewards.commitWith(store, updated, listOf(event), now)
+                _data.value = updated
+                updated
+            }
+        onDataMutated?.invoke(next, true)
     }
 
     fun addEntry(

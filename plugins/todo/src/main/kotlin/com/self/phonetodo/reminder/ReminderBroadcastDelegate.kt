@@ -7,6 +7,7 @@ import com.self.toolbox.pluginapi.TodoReminderBroadcastHandler
 import com.self.toolbox.pluginapi.findToolboxService
 
 object ReminderIntentConstants {
+    const val ACTION_DAILY = "com.self.phonetodo.ACTION_DAILY"
     const val ACTION_FIRE_REMINDER = "com.self.phonetodo.ACTION_FIRE_REMINDER"
     const val ACTION_MARK_DONE = "com.self.phonetodo.ACTION_MARK_DONE"
     const val ACTION_SNOOZE_10M = "com.self.phonetodo.ACTION_SNOOZE_10M"
@@ -24,7 +25,12 @@ class ReminderBroadcastDelegate : TodoReminderBroadcastHandler {
 
     override fun onReceive(context: Context, intent: Intent) {
         val host = context.findToolboxService<PhoneTodoRuntimeHost>() ?: return
+        if (!host.isTodoActive()) return
         when (intent.action) {
+            ReminderIntentConstants.ACTION_DAILY -> {
+                host.onDailyAlarm()
+                return
+            }
             ReminderIntentConstants.ACTION_TEST_STRONG_ALERT -> {
                 StrongAlertAudioController.acquireCpuWakeLockBriefly(context)
                 NotificationHelper.sendTestNotification(context, strong = true)

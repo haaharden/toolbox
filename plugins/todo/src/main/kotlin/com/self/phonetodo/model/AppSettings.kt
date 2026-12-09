@@ -11,6 +11,17 @@ enum class ThemeMode {
 }
 
 @Serializable
+data class FocusTracker(
+    val dayKey: String = "",
+    val todaySeconds: Long = 0,
+    val monthKey: String = "",
+    val monthSeconds: Long = 0,
+    val runningStartedAt: Long? = null,
+    val pointsPerMinute: Int = 1,
+    val settledDays: List<String> = emptyList(),
+)
+
+@Serializable
 data class AppSettings(
     val version: Int = 2,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -41,6 +52,11 @@ data class AppSettings(
     // GitHub private repository sync settings ("owner/repo")
     val githubSyncEnabled: Boolean = false,
     val githubSyncRepo: String = "",
+    val focusTracker: FocusTracker = FocusTracker(),
+    val reflectionReminderTime: String? = null,
+    val reflectionRemindedOn: String? = null,
+    val habitRemindedOn: Map<String, String> = emptyMap(),
+    val customPointsMigrated: Boolean = false,
     val lastSyncAt: Long? = null,
     val lastSyncStatus: String = "未配置同步",
 )

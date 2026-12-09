@@ -1,10 +1,5 @@
 package com.self.phonetodo.sync
 
-import com.google.gson.JsonParseException
-import com.google.gson.JsonParser
-import com.google.gson.Strictness
-import com.google.gson.stream.JsonReader
-import com.google.gson.stream.JsonToken
 import com.self.phonetodo.data.JournalRepository
 import com.self.phonetodo.data.RewardRepository
 import com.self.phonetodo.data.SettingsRepository
@@ -19,6 +14,7 @@ import com.self.phonetodo.model.RewardData
 import com.self.phonetodo.model.ThoughtData
 import com.self.phonetodo.model.TodoData
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,7 +43,6 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.io.StringReader
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.text.SimpleDateFormat
@@ -63,12 +58,13 @@ import java.util.concurrent.TimeUnit
  *   the user edited a todo while the HTTP request was in flight (zero lost updates).
  * - Syncs the four cloud documents independently when one contains undecodable data.
  */
-class GithubSyncManager(
+class GithubSyncManager internal constructor(
     private val todoRepository: TodoRepository,
     private val settingsRepository: SettingsRepository,
     private val rewardRepository: RewardRepository? = null,
     private val thoughtRepository: ThoughtRepository? = null,
     private val journalRepository: JournalRepository? = null,
+    private val runtime: com.self.phonetodo.domain.TodoRuntimeGate = com.self.phonetodo.domain.TodoRuntimeGate().apply { activate() },
 ) {
     internal data class RemoteFile(val sha: String, val rawText: String)
 
@@ -97,7 +93,7 @@ class GithubSyncManager(
             ignoreUnknownKeys = true
             encodeDefaults = true
         }
-        private val timestampedCollections = setOf("todos", "habits", "memos", "plans", "thoughts", "entries", "rules", "rewards", "ledger")
+        private val timestampedCollections = setOf("todos", "habits", "memos", "plans", "thoughts", "entries", "reflectionTopics", "rules", "rewards", "ledger")
 
         fun normalizeRepo(raw: String): String? {
             val cleaned = raw.trim()
@@ -125,8 +121,9 @@ class GithubSyncManager(
             rewardRepository: RewardRepository? = null,
             thoughtRepository: ThoughtRepository? = null,
             journalRepository: JournalRepository? = null,
+            checkActive: () -> Unit = {},
         ): SyncReport {
-            val run = SyncRun(repo, token, transport)
+            val run = SyncRun(repo, token, transport, checkActive)
             run.sync(
                 SYNC_FILE_PATH, TodoData.serializer(), TodoData(), { todoRepository.data.value },
                 SyncMerger::merge, todoRepository::mergeFromSync, SyncMerger::isSemanticallyEqual, createEmpty = true,
@@ -146,24 +143,14 @@ class GithubSyncManager(
             rewardRepository?.let {
                 run.sync(
                     REWARDS_SYNC_FILE_PATH, RewardData.serializer(), RewardData(), { it.data.value },
-                    RewardEngine::merge, it::mergeFromSync, RewardEngine::isSemanticallyEqual, createEmpty = true,
+                    RewardEngine::mergeForSync, it::mergeFromSync, RewardEngine::isSemanticallyEqual, createEmpty = true,
                 )
             }
             return run.report()
         }
 
         private fun parseCloudJson(text: String): JsonObject {
-            // kotlinx's tree parser accepts unquoted literal values, even with isLenient disabled.
-            try {
-                JsonReader(StringReader(text)).use { reader ->
-                    reader.strictness = Strictness.STRICT
-                    require(JsonParser.parseReader(reader).isJsonObject && reader.peek() == JsonToken.END_DOCUMENT)
-                }
-            } catch (e: JsonParseException) {
-                throw IllegalArgumentException("Invalid cloud JSON", e)
-            } catch (e: IOException) {
-                throw IllegalArgumentException("Invalid cloud JSON", e)
-            }
+            com.self.phonetodo.domain.validateJsonDocument(text)
             return json.parseToJsonElement(text).jsonObject
         }
 
@@ -210,7 +197,9 @@ class GithubSyncManager(
             path: List<String> = emptyList(),
         ): JsonElement = when (encoded) {
             is JsonObject -> {
-                val original = (remote as? JsonObject).orEmpty()
+                val fields = (remote as? JsonObject).orEmpty()
+                val orderedRecord = path.size == 2 && path[1] == "[]" && path[0] in setOf("todos", "habits", "plans")
+                val original = if (orderedRecord && "sortOrder" !in encoded) fields - "sortOrder" else fields
                 JsonObject(original + encoded.mapValues { (key, value) ->
                     when {
                         path == listOf("habits", "[]") && key == "checkUpdatedAt" -> value
@@ -296,7 +285,7 @@ class GithubSyncManager(
         }
     }
 
-    private class SyncRun(private val repo: String, private val token: String, private val transport: SyncTransport) {
+    private class SyncRun(private val repo: String, private val token: String, private val transport: SyncTransport, private val checkActive: () -> Unit) {
         private var uploaded = false
         private val skippedFiles = mutableListOf<String>()
         private val pendingFiles = mutableListOf<String>()
@@ -320,6 +309,7 @@ class GithubSyncManager(
                     val raw: JsonObject?
                     val remote: T
                     try {
+                        checkActive()
                         file = transport.fetchRemoteFile(repo, token, path)
                         raw = file?.let {
                             require(it.sha.isNotBlank()) { "Missing cloud document SHA" }
@@ -338,6 +328,7 @@ class GithubSyncManager(
                         val encoded = json.encodeToJsonElement(serializer, merged)
                         val content = preserveRemoteFields(encoded, raw).toString()
                         try {
+                            checkActive()
                             transport.putRemoteFile(repo, token, path, content, file?.sha)
                             uploaded = true
                         } catch (_: ShaConflictException) {
@@ -347,18 +338,23 @@ class GithubSyncManager(
                     }
                     // Use the original remote snapshot to retain cancellation evidence even when the merge prunes its log.
                     unappliedPull = null
+                    checkActive()
                     if (equal(applyRemote(remote, now), merged)) return
                     if (round == 2) pendingFiles.add(path)
                 }
             } finally {
                 // Upload failure must not hide remote completions, reschedules, or deletions from reminder replay.
-                unappliedPull?.let { (remote, now) -> applyRemote(remote, now) }
+                unappliedPull?.let { (remote, now) -> checkActive(); applyRemote(remote, now) }
             }
         }
     }
 
     private val syncMutex = Mutex()
     private val http = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            if (!runtime.active) throw IOException("待办已停用")
+            chain.proceed(chain.request())
+        }
         .protocols(listOf(Protocol.HTTP_1_1))
         .retryOnConnectionFailure(true)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -374,7 +370,11 @@ class GithubSyncManager(
             putRemoteFileAtPath(repo, token, path, content, sha)
     }
 
-    suspend fun connectAndSync(rawRepo: String, rawToken: String): Result<String> {
+    fun cancelNetwork() = http.dispatcher.cancelAll()
+
+    suspend fun connectAndSync(rawRepo: String, rawToken: String): Result<String> = runtime.runSync { connect(rawRepo, rawToken) }
+
+    private suspend fun connect(rawRepo: String, rawToken: String): Result<String> {
         val repo = normalizeRepo(rawRepo)
             ?: return Result.failure(IllegalArgumentException("仓库格式应为 用户名/仓库名（例如 haaharden/todo-sync）"))
         val token = rawToken.trim().ifBlank { settingsRepository.loadGithubToken() }
@@ -414,7 +414,9 @@ class GithubSyncManager(
         }
     }
 
-    suspend fun syncNow(): Result<String> = syncMutex.withLock {
+    suspend fun syncNow(): Result<String> = runtime.runSync { synchronizeFiles() }
+
+    private suspend fun synchronizeFiles(): Result<String> = syncMutex.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
                 val settings = settingsRepository.settings.value
@@ -424,8 +426,9 @@ class GithubSyncManager(
                     return@runCatching "未启用 GitHub 同步"
                 }
 
+                val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
                 val report = syncFiles(
-                    repo, token, todoRepository, httpTransport, rewardRepository, thoughtRepository, journalRepository,
+                    repo, token, todoRepository, httpTransport, rewardRepository, thoughtRepository, journalRepository, { job.ensureActive() },
                 )
                 val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                 val warnings = buildList {
@@ -446,6 +449,7 @@ class GithubSyncManager(
                 }
                 statusMsg
             }.onFailure { err ->
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 settingsRepository.update {
                     it.copy(lastSyncStatus = "同步暂停：${err.message?.take(80) ?: "网络不可达"}")
                 }

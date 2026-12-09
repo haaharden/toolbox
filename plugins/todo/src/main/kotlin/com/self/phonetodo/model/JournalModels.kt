@@ -38,6 +38,7 @@ data class JournalEntry(
     @Serializable(with = JournalEnergyLevelSerializer::class)
     val energyLevel: Int? = null,
     val tomorrowOneThing: String = "",
+    val topicId: String? = null,
 )
 
 private object JournalEnergyLevelSerializer : NullableIntegralIntSerializer() {
@@ -45,9 +46,23 @@ private object JournalEnergyLevelSerializer : NullableIntegralIntSerializer() {
 }
 
 @Serializable
+data class ReflectionTopic(
+    val id: String,
+    val name: String,
+    val prompt: String = "",
+    val points: Int = 0,
+    val order: Int = 0,
+    val archived: Boolean = false,
+    val createdAt: Long = 0,
+    val updatedAt: Long = createdAt,
+    val deletedAt: Long? = null,
+)
+
+@Serializable
 data class JournalData(
     val version: Int = JOURNAL_DATA_VERSION,
     val entries: List<JournalEntry> = emptyList(),
+    val reflectionTopics: List<ReflectionTopic> = emptyList(),
 ) {
     fun activeEntries(): List<JournalEntry> = entries.filter { it.deletedAt == null }
 }

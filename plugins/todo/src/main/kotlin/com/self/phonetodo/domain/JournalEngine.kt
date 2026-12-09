@@ -1,6 +1,6 @@
 package com.self.phonetodo.domain
 
-import com.self.phonetodo.model.JOURNAL_DATA_VERSION
+import com.self.phonetodo.model.ReflectionTopic
 import com.self.phonetodo.model.JournalData
 import com.self.phonetodo.model.JournalEntry
 import com.self.phonetodo.model.JournalMood
@@ -176,7 +176,13 @@ object JournalEngine {
             local.entries.map(::withClampedEnergy), remote.entries.map(::withClampedEnergy),
             JournalEntry::id, JournalEntry::deletedAt, nowMs - TOMBSTONE_TTL_MS, recordOrder,
         )
-        return JournalData(version = JOURNAL_DATA_VERSION, entries = sortEntries(merged))
+        val topics = mergeSyncRecords(
+            local.reflectionTopics, remote.reflectionTopics, ReflectionTopic::id, ReflectionTopic::deletedAt,
+            nowMs - TOMBSTONE_TTL_MS, syncRecordOrder(ReflectionTopic.serializer(), ReflectionTopic::deletedAt) {
+                maxOf(it.createdAt, it.updatedAt, it.deletedAt ?: 0L)
+            },
+        ).sortedWith(compareBy(ReflectionTopic::order, ReflectionTopic::createdAt, ReflectionTopic::id))
+        return JournalData(entries = sortEntries(merged), reflectionTopics = topics)
     }
 
     private fun withClampedEnergy(entry: JournalEntry): JournalEntry {

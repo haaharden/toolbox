@@ -21,15 +21,25 @@ import com.self.toolbox.pluginapi.HostComponentBridge
 class ReminderScheduler(
     private val context: Context,
     private val todoRepository: TodoRepository,
+    private val journals: com.self.phonetodo.data.JournalRepository,
+    private val settings: com.self.phonetodo.data.SettingsRepository,
+    private val isActive: () -> Boolean,
 ) {
     private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     private val scheduleLock = Any()
 
-    fun syncAll(data: TodoData = todoRepository.data.value, fireMissed: Boolean = false) {
+    fun syncAll(fireMissed: Boolean = false) {
         val now = System.currentTimeMillis()
         val missed = synchronized(scheduleLock) {
+            if (!isActive()) return
+            scheduleDaily(now, fireMissed)
+            val data = todoRepository.data.value
             val activePending = data.activeTodos().filter { !it.done && it.reminder?.nextAt != null }
             val activeIdSet = activePending.map { it.id }.toSet()
+            val prefs = context.getSharedPreferences("todo-alarms", Context.MODE_PRIVATE)
+            val previous = prefs.getStringSet("ids", emptySet()).orEmpty()
+            (previous - activeIdSet).forEach(::cancelAlarm)
+            if (previous != activeIdSet) prefs.edit().putStringSet("ids", activeIdSet).apply()
 
             // Cancel alarms for ALL inactive/completed/deleted/reminder-cleared todos (survives process restarts!)
             for (todo in data.todos) {
@@ -54,11 +64,13 @@ class ReminderScheduler(
         }
 
         // Dismiss already-posted notifications for completed, recurring-advanced, deleted, snoozed, or rescheduled todos
-        NotificationHelper.cancelStaleReminderNotifications(context, data)
+        NotificationHelper.cancelStaleReminderNotifications(context, todoRepository.data.value)
 
         // Fire missed reminders and write back strictly OUTSIDE scheduleLock
         for ((todo, nextAt) in missed) {
+            if (!isActive()) return
             val fired = todoRepository.advanceReminderAfterFired(todo.id, nextAt, now) ?: continue
+            if (!isActive()) return
             val delayMs = (now - nextAt).coerceAtLeast(0L)
             NotificationHelper.showTodoReminder(
                 context = context,
@@ -69,9 +81,51 @@ class ReminderScheduler(
         }
     }
 
+    fun hasDueDaily(now: Long): Boolean {
+        val zone = java.time.ZoneId.systemDefault()
+        val date = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        return com.self.phonetodo.domain.dailyReminders(todoRepository.data.value, journals.data.value, settings.settings.value, date, zone).any { it.at <= now }
+    }
+
+    private fun scheduleDaily(now: Long, fireMissed: Boolean) {
+        val zone = java.time.ZoneId.systemDefault()
+        val day = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val state = settings.update { com.self.phonetodo.domain.rearmHabits(todoRepository.data.value, it, java.time.Instant.ofEpochMilli(now).atZone(zone)) }
+        val due = com.self.phonetodo.domain.dailyReminders(todoRepository.data.value, journals.data.value, state, day, zone)
+        val bridge = HostComponentBridge.getOrNull() ?: return
+        val alarm = PendingIntent.getBroadcast(context, DAILY_REQ_CODE, bridge.reminderReceiverIntent(context, ReminderIntentConstants.ACTION_DAILY),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val dailyEnabled = state.reflectionReminderTime != null || state.focusTracker.runningStartedAt != null || state.focusTracker.todaySeconds > 0 || todoRepository.data.value.activeHabits().any { !it.archived && it.reminderTime != null }
+        if (!dailyEnabled) { alarmManager.cancel(alarm); return }
+        if (fireMissed) for (item in due.filter { it.at <= now }) {
+            val habit = item.habitId
+            NotificationHelper.showMemoTidyNotification(context, if (habit == null) "今晚反思" else "习惯打卡", if (habit == null) "记录今天的反思" else item.title,
+                if (habit == null) DAILY_REQ_CODE else requestCodeFor("habit:$habit"), if (habit == null) "reflections" else "today")
+            settings.update { current -> if (habit == null) current.copy(reflectionRemindedOn = day.toString()) else current.copy(
+                habitRemindedOn = current.habitRemindedOn + (habit to (day.toString() + "@" + item.time))) }
+        }
+        val midnight = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val next = minOf(midnight, due.filter { it.at > now }.minOfOrNull { it.at } ?: midnight)
+        val show = PendingIntent.getActivity(context, DAILY_REQ_CODE, Intent().setClassName(context.packageName, PhoneTodoComponentNames.MAIN_ACTIVITY), PendingIntent.FLAG_IMMUTABLE)
+        scheduleTrigger(next, show, alarm)
+    }
+
+    fun cancelAll() = synchronized(scheduleLock) {
+        val prefs = context.getSharedPreferences("todo-alarms", Context.MODE_PRIVATE)
+        val bridge = HostComponentBridge.getOrNull() ?: return@synchronized
+        cancelOwnedAlarms(prefs.getStringSet("ids", emptySet()).orEmpty(), todoRepository.data.value, ::cancelAlarm) { code, action ->
+            PendingIntent.getBroadcast(context, code, bridge.reminderReceiverIntent(context, action), PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let {
+                alarmManager.cancel(it)
+                it.cancel()
+            }
+        }
+        prefs.edit().remove("ids").apply()
+    }
+
     /** Schedules a real AlarmManager wake-up in [delaySeconds] so the user can lock the screen and test HyperOS delivery. */
     fun scheduleDelayedTestStrongAlert(delaySeconds: Long = 15L) {
         val bridge = HostComponentBridge.getOrNull() ?: return
+        if (!isActive()) return
         val triggerAtMs = System.currentTimeMillis() + delaySeconds.coerceAtLeast(3L) * 1_000L
         val fireIntent = PendingIntent.getBroadcast(
             context,
@@ -88,7 +142,7 @@ class ReminderScheduler(
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        scheduleTrigger(triggerAtMs, showIntent, fireIntent)
+        synchronized(scheduleLock) { if (isActive()) scheduleTrigger(triggerAtMs, showIntent, fireIntent) }
     }
 
     private fun scheduleExactAlarm(todoId: String, triggerAtMs: Long) {
@@ -154,6 +208,13 @@ class ReminderScheduler(
     private fun requestCodeFor(todoId: String): Int = (todoId.hashCode() and 0x0FFFFFFF) + 10_000
 
     companion object {
+        internal fun cancelOwnedAlarms(persisted: Set<String>, data: TodoData, cancelTodo: (String) -> Unit, cancelBroadcast: (Int, String) -> Unit) {
+            (persisted + data.todos.map { it.id }).forEach(cancelTodo)
+            cancelBroadcast(TEST_STRONG_ALERT_REQ_CODE, ReminderIntentConstants.ACTION_TEST_STRONG_ALERT)
+            cancelBroadcast(DAILY_REQ_CODE, ReminderIntentConstants.ACTION_DAILY)
+        }
+
+        private const val DAILY_REQ_CODE = 9993
         private const val TEST_STRONG_ALERT_REQ_CODE = 9_991
     }
 }

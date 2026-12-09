@@ -26,7 +26,7 @@ class ThoughtRepository internal constructor(private val dataDir: File) {
 
     private val lock = Any()
     private val dataFile = File(dataDir.apply { mkdirs() }, "thoughts.json")
-    private val backupFile = File(dataDir, "thoughts.json.bak")
+    private val store = DurableJsonFile(dataFile, json, ThoughtData.serializer())
 
     private val _data = MutableStateFlow(loadInitial())
     val data: StateFlow<ThoughtData> = _data.asStateFlow()
@@ -34,35 +34,9 @@ class ThoughtRepository internal constructor(private val dataDir: File) {
     @Volatile
     var onDataMutated: ((ThoughtData, Boolean) -> Unit)? = null
 
-    private fun loadInitial(): ThoughtData {
-        if (!dataFile.exists()) {
-            return ThoughtData(version = THOUGHT_DATA_VERSION)
-        }
-        val primary = runCatching {
-            json.decodeFromString<ThoughtData>(dataFile.readText(Charsets.UTF_8))
-        }.getOrNull()
-        if (primary != null) return primary
+    private fun loadInitial(): ThoughtData = store.load() ?: ThoughtData()
 
-        val backup = if (backupFile.isFile) {
-            runCatching { json.decodeFromString<ThoughtData>(backupFile.readText(Charsets.UTF_8)) }.getOrNull()
-        } else {
-            null
-        }
-        return backup ?: ThoughtData(version = THOUGHT_DATA_VERSION)
-    }
-
-    private fun writeAtomically(next: ThoughtData) {
-        dataDir.mkdirs()
-        if (dataFile.isFile) {
-            runCatching { dataFile.copyTo(backupFile, overwrite = true) }
-        }
-        val tmp = File(dataDir, "thoughts.json.tmp")
-        tmp.writeText(json.encodeToString(ThoughtData.serializer(), next), Charsets.UTF_8)
-        if (!tmp.renameTo(dataFile)) {
-            tmp.copyTo(dataFile, overwrite = true)
-            tmp.delete()
-        }
-    }
+    private fun writeAtomically(next: ThoughtData) = store.write(next)
 
     private inline fun mutate(
         triggerSync: Boolean = true,

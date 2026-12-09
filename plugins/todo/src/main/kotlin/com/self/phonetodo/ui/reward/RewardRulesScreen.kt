@@ -107,10 +107,6 @@ fun RewardRulesScreen(
     val sections = remember(rules) {
         listOf(
             "快捷动作（手动一键）" to rules.filter { it.triggerKind == RewardTriggerKind.MANUAL_ACTION },
-            "待办联动（完成自动加分）" to rules.filter { it.triggerKind == RewardTriggerKind.TODO_COMPLETE },
-            "习惯与规划联动" to rules.filter {
-                it.triggerKind == RewardTriggerKind.HABIT_CHECKIN || it.triggerKind == RewardTriggerKind.PLAN_COMPLETE
-            },
             "手机克制（次日自动结算）" to rules.filter { it.triggerKind == RewardTriggerKind.PHONE_USAGE },
         )
     }
@@ -209,7 +205,7 @@ fun RewardRulesScreen(
                                                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                                     ) {
                                                         Text(
-                                                            text = "+${rule.points}",
+                                                            text = if (rule.points > 0) "+${rule.points}" else rule.points.toString(),
                                                             style = MaterialTheme.typography.labelSmall,
                                                             fontWeight = FontWeight.Bold,
                                                             color = MaterialTheme.colorScheme.primary,
@@ -349,7 +345,7 @@ private fun RewardRuleEditorSheet(
     fun buildRuleOrNull(): RewardRule? {
         val trimmedName = name.trim()
         val parsedPoints = pointsText.toIntOrNull() ?: 0
-        if (trimmedName.isEmpty() || parsedPoints <= 0) return null
+        if (trimmedName.isEmpty() || parsedPoints == 0) return null
         val base = initial ?: RewardRule(
             id = "",
             name = trimmedName,
@@ -479,9 +475,6 @@ private fun RewardRuleEditorSheet(
                 ) {
                     listOf(
                         RewardTriggerKind.MANUAL_ACTION to "快捷动作",
-                        RewardTriggerKind.TODO_COMPLETE to "完成待办",
-                        RewardTriggerKind.HABIT_CHECKIN to "习惯打卡",
-                        RewardTriggerKind.PLAN_COMPLETE to "完成规划",
                         RewardTriggerKind.PHONE_USAGE to "手机克制",
                     ).forEach { (k, label) ->
                         val selected = kind == k
@@ -521,11 +514,11 @@ private fun RewardRuleEditorSheet(
                 ) {
                     OutlinedTextField(
                         value = pointsText,
-                        onValueChange = { s -> pointsText = s.filter { it.isDigit() }.take(4) },
-                        label = { Text("加分 (+)") },
+                        onValueChange = { s -> if (s.isEmpty() || s == "-" || s.toIntOrNull() != null) pointsText = s },
+                        label = { Text("积分（可为负数）") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         modifier = Modifier.weight(1f),
                     )
                     if (kind != RewardTriggerKind.PHONE_USAGE) {
@@ -818,7 +811,7 @@ private fun RewardRuleEditorSheet(
                 Spacer(Modifier.height(4.dp))
                 val parsedPoints = pointsText.toIntOrNull() ?: 0
                 Button(
-                    enabled = name.isNotBlank() && parsedPoints > 0 && !controller.isClosing,
+                    enabled = name.isNotBlank() && parsedPoints != 0 && !controller.isClosing,
                     onClick = {
                         val built = buildRuleOrNull() ?: return@Button
                         draftResolved = true

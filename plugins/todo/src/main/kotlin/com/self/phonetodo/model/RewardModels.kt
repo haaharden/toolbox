@@ -119,7 +119,7 @@ data class RewardData(
     fun activeRewards(): List<RewardItem> = rewards.filter { it.deletedAt == null && it.enabled }
     fun activeLedger(): List<RewardLedgerEntry> = ledger.filter { it.revokedAt == null }
 
-    fun availableBalance(): Int = activeLedger().sumOf { it.pointsDelta }.coerceAtLeast(0)
+    fun availableBalance(): Int = activeLedger().sumOf { it.pointsDelta.toLong() }.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
     fun todayEarned(dayKey: String): Int = activeLedger()
         .filter { it.dayKey == dayKey && it.pointsDelta > 0 }
@@ -130,7 +130,7 @@ data class RewardData(
         .sumOf { -it.pointsDelta }
 
     fun todayTriggerCount(ruleId: String, dayKey: String): Int = activeLedger()
-        .count { it.dayKey == dayKey && it.ruleId == ruleId && it.pointsDelta > 0 }
+        .count { it.dayKey == dayKey && it.ruleId == ruleId }
 }
 
 data class UsageMetricProgress(

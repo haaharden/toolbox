@@ -394,10 +394,8 @@ object ReminderCalculator {
         return buildReminder(chosen.toLocalDate(), chosen.hour, chosen.minute, tz, nowMs = nowMs)
     }
 
-    fun defaultNewReminderDateTime(tz: String): ZonedDateTime {
-        val raw = ZonedDateTime.now(safeZone(tz)).plusMinutes(30).truncatedTo(ChronoUnit.MINUTES)
-        val rem = raw.minute % 5
-        return if (rem == 0) raw else raw.plusMinutes((5 - rem).toLong())
+    fun defaultNewReminderDateTime(tz: String, nowMs: Long = System.currentTimeMillis()): ZonedDateTime {
+        return Instant.ofEpochMilli(nowMs).atZone(safeZone(tz)).plusMinutes(30).truncatedTo(ChronoUnit.MINUTES)
     }
 
     fun quickReminderAfterMinutes(minutes: Long, tz: String): Reminder {

@@ -105,7 +105,7 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
         override val title: String = "添加待办"
         override val description: String = "新建一条待办事项，可安排到今天/明天/指定日期或放入所有待办（不限日期），并可选关联到某个个人规划。"
         override val paramsSchemaJson: String =
-            """{"type":"object","properties":{"text":{"type":"string","description":"待办内容"},"scope":{"type":"string","enum":["day","backlog"],"description":"是否安排执行日期：day=安排日期（默认），backlog=不限日期仅放所有待办"},"day_offset":{"type":"integer","description":"当 scope 为 day 时的日期偏移：0=今天，1=明天，2=后天，默认 0"},"pinned":{"type":"boolean","description":"是否置顶，默认 false"},"plan_id":{"type":"string","description":"可选：关联的规划 ID"},"plan_title":{"type":"string","description":"可选：按名称模糊匹配关联的规划"}},"required":["text"]}"""
+            """{"type":"object","properties":{"text":{"type":"string","description":"待办内容"},"reward_points":{"type":"integer","description":"可选：完成积分，默认 0"},"scope":{"type":"string","enum":["day","backlog"],"description":"是否安排执行日期：day=安排日期（默认），backlog=不限日期仅放所有待办"},"day_offset":{"type":"integer","description":"当 scope 为 day 时的日期偏移：0=今天，1=明天，2=后天，默认 0"},"pinned":{"type":"boolean","description":"是否置顶，默认 false"},"plan_id":{"type":"string","description":"可选：关联的规划 ID"},"plan_title":{"type":"string","description":"可选：按名称模糊匹配关联的规划"}},"required":["text"]}"""
 
         override suspend fun execute(argsJson: String): PluginActionResult {
             val repo = plugin.requireTodoRepository()
@@ -152,6 +152,7 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
                 planScope = planScope,
                 planTarget = planTarget,
                 planId = matchedPlan?.id,
+                rewardPoints = args.optInt("reward_points", 0),
             ) ?: return PluginActionResult(ok = false, summary = "创建待办失败")
             val payload = JSONObject()
                 .put("id", created.id)
@@ -173,13 +174,12 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
     object : PluginAction {
         override val id: String = "todo_complete_task"
         override val title: String = "完成待办"
-        override val description: String = "根据待办 ID 或标题关键词将一条未完成待办标记为已完成，并自动按积分规则加分。"
+        override val description: String = "根据 ID 或标题完成待办，并结算该待办的自定义积分。"
         override val paramsSchemaJson: String =
             """{"type":"object","properties":{"todo_id":{"type":"string","description":"待办 ID（可选）"},"keyword":{"type":"string","description":"待办标题关键词（当未提供 todo_id 时用于匹配）"}}}"""
 
         override suspend fun execute(argsJson: String): PluginActionResult {
             val repo = plugin.requireTodoRepository()
-            val rewardRepo = plugin.requireRewardRepository()
             val args = runCatching { JSONObject(argsJson) }.getOrNull()
                 ?: return PluginActionResult(ok = false, summary = "参数 JSON 无效")
             val todoId = args.optString("todo_id", "").trim()
@@ -193,8 +193,8 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
 
             val result = repo.toggleTodoDone(target.id)
                 ?: return PluginActionResult(ok = false, summary = "未找到匹配的未完成待办")
-            val award = rewardRepo.applyTodoToggle(result, PlannerEngine.todayDayKey())
-            val ptsSuffix = if (award.awarded) "，获得 +${award.totalPoints} 积分" else ""
+            val award = result.award
+            val ptsSuffix = if (award.awarded) "，记入 ${award.totalPoints} 积分" else ""
             return PluginActionResult(
                 ok = true,
                 summary = "已完成待办「${target.text}」$ptsSuffix",
@@ -253,7 +253,7 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
         override val title: String = "新建个人规划"
         override val description: String = "创建一条独立的个人规划（目标/项目/方向），与日常待办解耦，可附带思路说明和目标周期。"
         override val paramsSchemaJson: String =
-            """{"type":"object","properties":{"title":{"type":"string","description":"规划标题"},"note":{"type":"string","description":"规划思路、达成标准或备注（可选）"},"status":{"type":"string","enum":["active","idea"],"description":"状态，默认 active"},"horizon":{"type":"string","enum":["open","month","quarter","year"],"description":"目标周期类型，默认 open（长期不限）"}},"required":["title"]}"""
+            """{"type":"object","properties":{"title":{"type":"string","description":"规划标题"},"reward_points":{"type":"integer","description":"可选：完成积分，默认 0"},"note":{"type":"string","description":"规划思路、达成标准或备注（可选）"},"status":{"type":"string","enum":["active","idea"],"description":"状态，默认 active"},"horizon":{"type":"string","enum":["open","month","quarter","year"],"description":"目标周期类型，默认 open（长期不限）"}},"required":["title"]}"""
 
         override suspend fun execute(argsJson: String): PluginActionResult {
             val repo = plugin.requireTodoRepository()
@@ -281,6 +281,7 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
                 title = title,
                 note = note,
                 status = status,
+                rewardPoints = args.optInt("reward_points", 0),
                 horizonType = horizon,
                 periodKey = periodKey,
             ) ?: return PluginActionResult(ok = false, summary = "创建规划失败")
@@ -362,7 +363,7 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
         override val title: String = "记录积分（快捷动作或临时加分）"
         override val description: String = "按名称匹配触发某条快捷加分动作（如“学习”“运动”“启动”），或直接记录一笔自定义临时加分。"
         override val paramsSchemaJson: String =
-            """{"type":"object","properties":{"rule_id":{"type":"string","description":"可选：快捷动作规则 ID"},"keyword":{"type":"string","description":"可选：快捷动作名称关键词"},"title":{"type":"string","description":"自定义临时加分标题（当不走已有规则时使用）"},"points":{"type":"integer","description":"自定义临时加分数值（>0）"},"detail":{"type":"string","description":"可选备注"}}}"""
+            """{"type":"object","properties":{"rule_id":{"type":"string","description":"可选：快捷动作规则 ID"},"keyword":{"type":"string","description":"可选：快捷动作名称关键词"},"title":{"type":"string","description":"自定义临时加分标题（当不走已有规则时使用）"},"points":{"type":"integer","description":"本次记分（非零，可为负数）"},"detail":{"type":"string","description":"可选备注"}}}"""
 
         override suspend fun execute(argsJson: String): PluginActionResult {
             val rewardRepo = plugin.requireRewardRepository()
@@ -380,7 +381,7 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
             val matchedRule = when {
                 ruleId.isNotBlank() -> manualRules.firstOrNull { it.id == ruleId }
                 keyword.isNotBlank() -> manualRules.firstOrNull { it.name.contains(keyword, ignoreCase = true) }
-                title.isNotBlank() && points <= 0 -> manualRules.firstOrNull { it.name.contains(title, ignoreCase = true) }
+                title.isNotBlank() && points == 0 -> manualRules.firstOrNull { it.name.contains(title, ignoreCase = true) }
                 else -> null
             }
 
@@ -396,7 +397,7 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
                     val newBal = rewardRepo.data.value.availableBalance()
                     PluginActionResult(
                         ok = true,
-                        summary = "已记录「${entry.title}」+${entry.pointsDelta} 积分（当前余额 $newBal）",
+                        summary = "已记录「${entry.title}」${entry.pointsDelta} 积分（当前余额 $newBal）",
                         payloadJson = JSONObject()
                             .put("entry_id", entry.id)
                             .put("points", entry.pointsDelta)
@@ -455,9 +456,9 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
     object : PluginAction {
         override val id: String = "reward_save_rule"
         override val title: String = "新增或更新动态积分规则"
-        override val description: String = "动态创建一条新的积分规则（支持快捷动作、待办联动、习惯打卡、规划完成、手机解锁/屏幕时长克制）。"
+        override val description: String = "创建手动记分或手机使用规则。待办、规划和习惯在各自的记录上设置完成积分。"
         override val paramsSchemaJson: String =
-            """{"type":"object","properties":{"name":{"type":"string","description":"规则名称"},"points":{"type":"integer","description":"加分数值 (>0)"},"trigger":{"type":"string","enum":["manual_action","todo_complete","habit_checkin","plan_complete","phone_usage"],"description":"规则类型"},"daily_limit":{"type":"integer","description":"可选：每日上限次数"},"keyword":{"type":"string","description":"可选：待办/规划标题关键词（逗号分隔）"},"todo_scope":{"type":"string","enum":["any","top_level","subtask","pinned"],"description":"待办范围"},"usage_metric":{"type":"string","enum":["unlocks_under","screen_minutes_under","both_under"],"description":"手机克制指标"},"max_unlocks":{"type":"integer","description":"解锁次数上限"},"max_screen_minutes":{"type":"integer","description":"屏幕时长上限（分钟）"}},"required":["name","points","trigger"]}"""
+            """{"type":"object","properties":{"name":{"type":"string","description":"规则名称"},"points":{"type":"integer","description":"记分数值（非零）"},"trigger":{"type":"string","enum":["manual_action","phone_usage"],"description":"规则类型"},"daily_limit":{"type":"integer","description":"可选：每日上限次数"},"keyword":{"type":"string","description":"可选：待办/规划标题关键词（逗号分隔）"},"todo_scope":{"type":"string","enum":["any","top_level","subtask","pinned"],"description":"待办范围"},"usage_metric":{"type":"string","enum":["unlocks_under","screen_minutes_under","both_under"],"description":"手机克制指标"},"max_unlocks":{"type":"integer","description":"解锁次数上限"},"max_screen_minutes":{"type":"integer","description":"屏幕时长上限（分钟）"}},"required":["name","points","trigger"]}"""
 
         override suspend fun execute(argsJson: String): PluginActionResult {
             val rewardRepo = plugin.requireRewardRepository()
@@ -465,13 +466,11 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
                 ?: return PluginActionResult(ok = false, summary = "参数 JSON 无效")
             val name = args.optString("name", "").trim()
             val points = args.optInt("points", 0)
-            if (name.isBlank() || points <= 0) {
-                return PluginActionResult(ok = false, summary = "规则名称不能为空且分值须大于 0")
+            if (name.isBlank() || points == 0) {
+                return PluginActionResult(ok = false, summary = "规则名称不能为空且分值须非零")
             }
             val trigger = when (args.optString("trigger", "manual_action").lowercase()) {
-                "todo_complete" -> RewardTriggerKind.TODO_COMPLETE
-                "habit_checkin" -> RewardTriggerKind.HABIT_CHECKIN
-                "plan_complete" -> RewardTriggerKind.PLAN_COMPLETE
+                "todo_complete", "habit_checkin", "plan_complete" -> return PluginActionResult(ok = false, summary = "请在待办、规划或习惯上设置完成积分")
                 "phone_usage" -> RewardTriggerKind.PHONE_USAGE
                 else -> RewardTriggerKind.MANUAL_ACTION
             }
@@ -667,14 +666,14 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
             val title = args.optString("title", "").trim()
             val content = args.optString("content", "")
             val mood = JournalEngine.parseMood(args.optString("mood", ""))
-            if (title.isBlank() && content.isBlank()) {
-                return PluginActionResult(ok = false, summary = "日记内容不能为空")
-            }
 
             val existing = entryId.takeIf { it.isNotBlank() }?.let { id ->
                 repo.data.value.activeEntries().firstOrNull { it.id == id }
             }
-            val saved = if (existing == null) {
+            val saved = (if (existing?.topicId != null) {
+                repo.saveReflection(existing.topicId, existing.dateKey, content, plugin.requireRewardRepository())
+                repo.data.value.activeEntries().firstOrNull { it.id == existing.id }
+            } else if (existing == null) {
                 repo.addEntry(
                     dateKey = dateKey,
                     title = title,
@@ -689,7 +688,7 @@ internal fun createTodoPluginActions(plugin: TodoPlugin): List<PluginAction> = l
                     content = content,
                     mood = if (args.has("mood")) mood else existing.mood,
                 )
-            } ?: return PluginActionResult(ok = false, summary = "保存日记失败")
+            }) ?: return PluginActionResult(ok = false, summary = "保存日记失败")
 
             return PluginActionResult(
                 ok = true,
