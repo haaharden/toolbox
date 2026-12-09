@@ -33,6 +33,7 @@ import java.util.UUID
 
 data class TodoToggleResult(
     val previous: Todo,
+    val award: RewardGrantResult = RewardGrantResult(0, emptyList()),
     /** Non-null when checking a recurring todo advanced it to the next cycle instead of permanently finishing it. */
     val advancedNextAt: Long? = null,
     /** Snapshot of a parent completed or advanced by checking the last subtask. */
@@ -43,9 +44,16 @@ data class TodoToggleResult(
     internal val changes: List<Pair<Todo, Todo>> = emptyList(),
 ) {
     val autoCompletedParentTitle: String? = completedParent?.text
+    internal fun pointEvents(day: String): List<PointEvent> = changes.mapNotNull { (before, after) ->
+        when {
+            previous.done && before.done && !after.done -> PointEvent.todo(before, day, false)
+            !previous.done && !before.done -> PointEvent.todo(before, day, true)
+            else -> null
+        }
+    }
 }
 
-internal data class TodoChangeResult(val previous: Todo, val changes: List<Pair<Todo, Todo>>)
+internal data class TodoChangeResult(val previous: Todo, val changes: List<Pair<Todo, Todo>>, val awardIds: Set<String> = emptySet())
 
 data class PlanToggleResult(
     val previous: Plan,
@@ -59,9 +67,9 @@ data class SendPlanToTodoResult(
     val reminderSummary: String? = null,
 )
 
-class TodoRepository internal constructor(private val dataDir: File) {
+class TodoRepository internal constructor(private val dataDir: File, private val rewards: RewardRepository? = null) {
 
-    constructor(context: Context) : this(File(context.filesDir, "phone-todo-data"))
+    constructor(context: Context, rewards: RewardRepository? = null) : this(File(context.filesDir, "phone-todo-data"), rewards)
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -71,6 +79,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
 
     private val lock = Any()
     private val dataFile = File(dataDir.apply { mkdirs() }, "data.json")
+    private val store = DurableJsonFile(dataFile, json, TodoData.serializer())
     private val backupDir = File(dataDir, "backups").apply { mkdirs() }
 
     private val _recoveryNotice = MutableStateFlow<String?>(null)
@@ -88,7 +97,12 @@ class TodoRepository internal constructor(private val dataDir: File) {
 
     private fun parseTodoDataFile(file: File): TodoData {
         val raw = file.readText(Charsets.UTF_8)
+        com.self.phonetodo.domain.validateJsonDocument(raw)
         val parsed = json.decodeFromString<TodoData>(raw)
+        return normalizeLegacy(parsed)
+    }
+
+    private fun normalizeLegacy(parsed: TodoData): TodoData {
         // Backfill legacy Todo timestamps without assigning wall-clock time to synchronized records.
         val todos = if (parsed.version <= 2) {
             parsed.todos.map { t -> if (t.updatedAt == 0L) t.copy(updatedAt = t.doneAt ?: t.createdAt) else t }
@@ -99,24 +113,14 @@ class TodoRepository internal constructor(private val dataDir: File) {
     }
 
     private fun loadInitial(): TodoData {
-        if (!dataFile.exists()) return TodoData(version = DATA_VERSION)
-
-        val primary = runCatching { parseTodoDataFile(dataFile) }
-        if (primary.isSuccess) {
+        val existed = dataFile.exists()
+        val primary = store.load { recovered ->
+            _recoveryNotice.value = "已从本地备份恢复 ${recovered.activeTodos().size} 条待办"
+        }
+        if (primary != null) {
             createRollingBackup()
-            return primary.getOrThrow()
+            return normalizeLegacy(primary)
         }
-
-        // Primary data.json is corrupted: preserve it and try recovering newest-to-oldest from rolling backups
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val corruptFile = File(dataDir, "data.json.corrupt_$stamp")
-        runCatching {
-            if (!dataFile.renameTo(corruptFile)) {
-                dataFile.copyTo(corruptFile, overwrite = true)
-                dataFile.delete()
-            }
-        }
-
         val backups = backupDir.listFiles()
             ?.filter { it.isFile && it.name.startsWith("data_") && it.name.endsWith(".json") }
             ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
@@ -124,14 +128,14 @@ class TodoRepository internal constructor(private val dataDir: File) {
 
         for (backup in backups) {
             val recovered = runCatching { parseTodoDataFile(backup) }.getOrNull() ?: continue
-            runCatching { writeAtomic(recovered) }
+            writeAtomic(recovered)
             val label = formatBackupLabel(backup)
             val count = recovered.activeTodos().size
             _recoveryNotice.value = "检测到本地数据损坏，已自动从备份（$label）恢复 $count 条待办"
             return recovered
         }
 
-        _recoveryNotice.value = "检测到本地数据损坏且无可用备份，坏文件已保留为 ${corruptFile.name}"
+        if (existed) _recoveryNotice.value = "检测到本地数据损坏且无可用备份，坏文件已保留"
         return TodoData(version = DATA_VERSION)
     }
 
@@ -153,7 +157,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         runCatching {
             if (!dataFile.exists()) return
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            dataFile.copyTo(File(backupDir, "data_$ts.json"), overwrite = true)
+            replaceDurably(File(backupDir, "data_$ts.json"), dataFile.readBytes())
             val files = backupDir.listFiles()
                 ?.filter { it.isFile && it.name.startsWith("data_") && it.name.endsWith(".json") }
                 ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
@@ -162,14 +166,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         }
     }
 
-    private fun writeAtomic(normalized: TodoData) {
-        val tmp = File(dataDir, "data.json.tmp")
-        tmp.writeText(json.encodeToString(TodoData.serializer(), normalized), Charsets.UTF_8)
-        if (!tmp.renameTo(dataFile)) {
-            dataFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-            tmp.delete()
-        }
-    }
+    private fun writeAtomic(normalized: TodoData) = store.write(normalized)
 
     /**
      * Atomically transforms & persists TodoData under [lock], then invokes [onDataMutated]
@@ -215,6 +212,10 @@ class TodoRepository internal constructor(private val dataDir: File) {
         return merged
     }
 
+    private fun leadingOrder(existing: List<Int>): Int? = existing.minOrNull()?.let {
+        (it.toLong() - 1).coerceAtLeast(Int.MIN_VALUE.toLong()).toInt()
+    }
+
     fun addTodo(
         text: String,
         categoryId: String? = null,
@@ -227,6 +228,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         planId: String? = null,
         priority: String = DEFAULT_TODO_PRIORITY,
         nextStep: String = "",
+        rewardPoints: Int = 0,
     ): Todo? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
@@ -257,6 +259,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 planScope = planScope,
                 planTarget = if (planScope == PlanScope.BACKLOG) null else planTarget,
                 planId = planId?.takeIf { it.isNotBlank() },
+                rewardPoints = rewardPoints,
+                sortOrder = leadingOrder(current.activeTodos().filter { !it.done && it.parentId == resolvedParentId }.mapNotNull { it.sortOrder }),
                 priority = priority,
                 nextStep = nextStep,
             )
@@ -381,11 +385,14 @@ class TodoRepository internal constructor(private val dataDir: File) {
     }
 
     /** Completes the current occurrence of a repeating todo or toggles its permanent done state. */
-    fun toggleTodoDone(todoId: String, now: Long = System.currentTimeMillis()): TodoToggleResult? {
+    fun toggleTodoDone(todoId: String, now: Long = System.currentTimeMillis()): TodoToggleResult? = toggleTodo(todoId, now, permanent = false)
+
+    private fun toggleTodo(todoId: String, now: Long, permanent: Boolean): TodoToggleResult? {
         val (mutated, result) = synchronized(lock) {
             val current = _data.value
             val target = current.activeTodos().firstOrNull { it.id == todoId } ?: return null
-            var advancedNext = if (target.done) null else target.reminder?.let {
+            if (permanent && target.done) return null
+            var advancedNext = if (target.done || permanent) null else target.reminder?.let {
                 ReminderCalculator.nextOccurrenceAfterComplete(it, now)
             }
             var advancedTodo: Todo? = null
@@ -395,7 +402,11 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 advancedTodo = target
                 updatedTodos = completeRepeatingOccurrence(updatedTodos, target, advancedNext, now)
             } else {
-                val toggled = withDone(target, !target.done, now)
+                val reminder = target.reminder
+                val finished = withDone(target, !target.done, now)
+                val toggled = if (permanent && reminder != null && reminder.repeat.kind != RepeatKind.NONE) {
+                    finished.copy(reminder = reminder.copy(nextAt = null, repeat = reminder.repeat.copy(kind = RepeatKind.NONE)))
+                } else finished
                 updatedTodos = updatedTodos.map { if (it.id == todoId) toggled else it }
                 if (toggled.parentId == null && toggled.done) {
                     updatedTodos = updatedTodos.map { child ->
@@ -437,9 +448,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 null
             }
             val nextData = current.copy(todos = updatedTodos)
-            writeAtomic(nextData)
-            _data.value = nextData
-            nextData to TodoToggleResult(
+            val toggle = TodoToggleResult(
                 previous = target,
                 advancedNextAt = advancedNext,
                 completedParent = completedParent,
@@ -447,9 +456,17 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 advancedTodo = advancedTodo,
                 changes = current.todos.zip(updatedTodos).filter { (before, after) -> before != after },
             )
+            val award = commitPoints(nextData, toggle.pointEvents(PlannerEngine.todayDayKey(now)), now)
+            nextData to toggle.copy(award = award)
         }
         onDataMutated?.invoke(mutated, true)
         return result
+    }
+
+    private fun commitPoints(next: TodoData, events: List<PointEvent>, now: Long): RewardGrantResult {
+        val award = rewards?.commitWith(store, next, events, now) ?: RewardGrantResult(0, emptyList()).also { store.write(next) }
+        _data.value = next
+        return award
     }
 
     private fun withDone(todo: Todo, done: Boolean, now: Long): Todo {
@@ -499,12 +516,12 @@ class TodoRepository internal constructor(private val dataDir: File) {
     }
 
     fun undoTodoToggle(result: TodoToggleResult, now: Long = System.currentTimeMillis()): Boolean =
-        undoTodoChanges(result.changes, now)
+        undoTodoChanges(result.changes, result.award.entries.map { it.id }.toSet(), now)
 
     internal fun undoTodoChange(result: TodoChangeResult, now: Long = System.currentTimeMillis()): Boolean =
-        undoTodoChanges(result.changes, now)
+        undoTodoChanges(result.changes, result.awardIds, now)
 
-    private fun undoTodoChanges(changed: List<Pair<Todo, Todo>>, now: Long): Boolean {
+    private fun undoTodoChanges(changed: List<Pair<Todo, Todo>>, awardIds: Set<String>, now: Long): Boolean {
         val changes = changed.associateBy { (before, _) -> before.id }
         val mutated = synchronized(lock) {
             val current = _data.value
@@ -513,7 +530,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
             current.copy(todos = current.todos.map { todo ->
                 changes[todo.id]?.first?.copy(updatedAt = monotonicTs(now, todo.effectiveTs())) ?: todo
             }).also {
-                writeAtomic(it)
+                if (rewards == null || awardIds.isEmpty()) store.write(it) else rewards.commitWith(store, it, emptyList(), now, awardIds)
                 _data.value = it
             }
         }
@@ -523,12 +540,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
 
     /** Permanently marks a todo (including recurring todos) as done, ending future repeats. */
     internal fun finishTodoPermanently(todoId: String, now: Long = System.currentTimeMillis()): TodoChangeResult? =
-        changeTodoWithUndo(todoId) { todo ->
-            if (todo.id != todoId || todo.done) return@changeTodoWithUndo todo
-            val finished = withDone(todo, true, now)
-            val reminder = finished.reminder
-            if (reminder == null || reminder.repeat.kind == RepeatKind.NONE) finished
-            else finished.copy(reminder = reminder.copy(repeat = reminder.repeat.copy(kind = RepeatKind.NONE), nextAt = null))
+        toggleTodo(todoId, now, permanent = true)?.let { result ->
+            TodoChangeResult(result.previous, result.changes, result.award.entries.map { it.id }.toSet())
         }
 
     internal fun deleteTodo(todoId: String, now: Long = System.currentTimeMillis()): TodoChangeResult? =
@@ -567,6 +580,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         weeklyTarget: Int = 3,
         reminderTime: String? = null,
         color: String = "pine",
+        rewardPoints: Int = 0,
     ): Habit? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
@@ -574,6 +588,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         val habit = Habit(
             id = "hb_${UUID.randomUUID()}",
             name = trimmed,
+            rewardPoints = rewardPoints,
             frequencyKind = frequencyKind,
             weekdays = if (frequencyKind == HabitFrequencyKind.WEEKDAYS) ReminderCalculator.normalizeWeekdays(weekdays) else emptyList(),
             weeklyTarget = weeklyTarget.coerceIn(1, 7),
@@ -620,26 +635,20 @@ class TodoRepository internal constructor(private val dataDir: File) {
     }
 
     fun toggleHabitCheck(habitId: String, dayKey: String, now: Long = System.currentTimeMillis()): Boolean {
-        var nowDone = false
-        updateData { current ->
-            current.copy(
-                habits = current.habits.map { h ->
-                    if (h.id != habitId || h.deletedAt != null) return@map h
-                    val nextDates = if (dayKey in h.completedDates) {
-                        nowDone = false
-                        h.completedDates.filterNot { it == dayKey }
-                    } else {
-                        nowDone = true
-                        (h.completedDates + dayKey).distinct().sorted()
-                    }
-                    h.copy(
-                        completedDates = nextDates,
-                        checkUpdatedAt = h.checkUpdatedAt + (dayKey to monotonicTs(now, h.checkUpdatedAt[dayKey] ?: 0L)),
-                    )
-                },
+        val (next, done) = synchronized(lock) {
+            val current = _data.value
+            val habit = current.activeHabits().firstOrNull { it.id == habitId } ?: return false
+            val done = dayKey !in habit.completedDates
+            val updated = habit.copy(
+                completedDates = if (done) (habit.completedDates + dayKey).distinct().sorted() else habit.completedDates - dayKey,
+                checkUpdatedAt = habit.checkUpdatedAt + (dayKey to monotonicTs(now, habit.checkUpdatedAt[dayKey] ?: 0L)),
             )
+            val next = current.copy(habits = current.habits.map { if (it.id == habitId) updated else it })
+            commitPoints(next, listOf(PointEvent.habit(habit, dayKey, done)), now)
+            next to done
         }
-        return nowDone
+        onDataMutated?.invoke(next, true)
+        return done
     }
 
     fun deleteHabit(habitId: String) {
@@ -987,6 +996,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         periodKey: String? = null,
         color: String = "pine",
         pinned: Boolean = false,
+        rewardPoints: Int = 0,
         milestones: List<PlanMilestone> = emptyList(),
         parentId: String? = null,
     ): Plan? {
@@ -1013,6 +1023,8 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 pinned = if (resolvedParentId != null) false else pinned,
                 manualProgress = null,
                 milestones = milestones,
+                rewardPoints = rewardPoints,
+                sortOrder = leadingOrder(current.activePlans().filter { it.status != PlanStatus.ARCHIVED && it.parentId == resolvedParentId }.mapNotNull { it.sortOrder }),
                 createdAt = now,
                 updatedAt = now,
                 deletedAt = null,
@@ -1104,8 +1116,10 @@ class TodoRepository internal constructor(private val dataDir: File) {
             }
 
             val nextData = current.copy(version = DATA_VERSION, plans = updatedPlans)
-            writeAtomic(nextData)
-            _data.value = nextData
+            val events = updatedPlans.zip(current.plans).mapNotNull { (after, before) ->
+                if (after.isCompleted() == before.isCompleted()) null else PointEvent.plan(before, PlannerEngine.todayDayKey(now), after.isCompleted())
+            }
+            commitPoints(nextData, events, now)
             result = PlanToggleResult(previous = target, autoCompletedParentTitle = autoCompletedParentTitle)
             nextData
         }
@@ -1166,7 +1180,7 @@ class TodoRepository internal constructor(private val dataDir: File) {
         nowMs: Long = System.currentTimeMillis(),
     ): SendPlanToTodoResult {
         val reminder = ReminderCalculator.planToTodoDefaultReminder(timeZone, nowMs)
-        val targetDay = PlannerEngine.localDayKeyOfMs(ReminderCalculator.displayEpochMs(reminder))
+        var reused = false
         val (mutated, created) = synchronized(lock) {
             val current = _data.value
             val plan = current.plans.firstOrNull { it.id == planId && it.deletedAt == null }
@@ -1175,21 +1189,23 @@ class TodoRepository internal constructor(private val dataDir: File) {
             if (title.isEmpty()) return SendPlanToTodoResult(todo = null)
             val existing = current.todos.firstOrNull { todo ->
                 todo.deletedAt == null && !todo.done && todo.text.trim().equals(title, ignoreCase = true) &&
-                    (PlannerEngine.matchesDayView(todo, todayKey, nowMs) ||
-                        PlannerEngine.matchesDayView(todo, targetDay, nowMs))
+                    PlannerEngine.scheduledDay(todo)?.let { it <= todayKey } == true
             }
-            if (existing != null) return SendPlanToTodoResult(todo = existing, alreadyExists = true)
-            val todo = Todo(
-                id = UUID.randomUUID().toString(), text = title, createdAt = nowMs,
-                reminder = reminder, planScope = PlanScope.DAY, planTarget = targetDay,
+            reused = existing != null
+            if (existing?.planId != null) return SendPlanToTodoResult(todo = existing, alreadyExists = true)
+            val firstOrder = leadingOrder(current.activeTodos().filter { !it.done && it.parentId == null }.mapNotNull { it.sortOrder })
+            val todo = existing?.copy(planId = plan.id, updatedAt = monotonicTs(nowMs, existing.effectiveTs())) ?: Todo(
+                id = UUID.randomUUID().toString(), text = title, createdAt = nowMs, planId = plan.id,
+                reminder = reminder, planScope = PlanScope.DAY, planTarget = todayKey,
+                sortOrder = firstOrder,
             )
-            val next = current.copy(todos = listOf(todo) + current.todos)
+            val next = current.copy(todos = if (existing == null) listOf(todo) + current.todos else current.todos.map { if (it.id == todo.id) todo else it })
             writeAtomic(next)
             _data.value = next
             next to todo
         }
         onDataMutated?.invoke(mutated, true)
-        return SendPlanToTodoResult(todo = created, reminderSummary = ReminderCalculator.summary(reminder))
+        return SendPlanToTodoResult(todo = created, alreadyExists = reused, reminderSummary = ReminderCalculator.summary(reminder))
     }
 
     fun updatePlan(plan: Plan) = updatePlan(plan.id) { current ->
@@ -1219,6 +1235,16 @@ class TodoRepository internal constructor(private val dataDir: File) {
                 },
             )
         }
+    }
+
+    internal fun movePlanUp(id: String, siblings: List<String>, now: Long = System.currentTimeMillis()) {
+        val index = siblings.indexOf(id)
+        if (index < 1) return
+        val order = siblings.toMutableList().apply { add(index - 1, removeAt(index)) }.withIndex().associate { it.value to it.index }
+        updateData { current -> current.copy(plans = current.plans.map { plan ->
+            val position = order[plan.id]
+            if (position == null || position == plan.sortOrder) plan else plan.copy(sortOrder = position, updatedAt = monotonicTs(now, plan.effectiveTs()))
+        }) }
     }
 
     fun setPlanStatus(planId: String, status: PlanStatus) {

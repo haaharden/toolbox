@@ -299,16 +299,16 @@ object NotificationHelper {
         }
     }
 
-    fun showMemoTidyNotification(context: Context, title: String, body: String) {
+    fun showMemoTidyNotification(context: Context, title: String, body: String, id: Int = NOTIFICATION_ID_MEMO_TIDY, tab: String = "memos") {
         val appCtx = context.applicationContext
         val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val openIntent = PendingIntent.getActivity(
             appCtx,
-            NOTIFICATION_ID_MEMO_TIDY,
+            id,
             Intent().apply {
                 setClassName(appCtx.packageName, PhoneTodoComponentNames.MAIN_ACTIVITY)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(PhoneTodoComponentNames.EXTRA_OPEN_TAB, "memos")
+                putExtra(PhoneTodoComponentNames.EXTRA_OPEN_TAB, tab)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -322,7 +322,7 @@ object NotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
-        runCatching { nm.notify(NOTIFICATION_ID_MEMO_TIDY, builder.build()) }
+        runCatching { nm.notify(id, builder.build()) }
     }
 
     fun sendTestNotification(context: Context, strong: Boolean) {
@@ -332,6 +332,12 @@ object NotificationHelper {
             strongAlert = strong,
         )
         showTodoReminder(context, sample, late = false, delayMs = 0L)
+    }
+
+    fun cancelOwnedNotifications(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channels = setOf(CHANNEL_REMINDER, CHANNEL_STRONG_ALERT, CHANNEL_UNLOCK_FALLBACK)
+        manager.activeNotifications.filter { it.notification.channelId in channels }.forEach { manager.cancel(it.tag, it.id) }
     }
 
     fun cancelReminderNotification(context: Context, notifId: Int) {

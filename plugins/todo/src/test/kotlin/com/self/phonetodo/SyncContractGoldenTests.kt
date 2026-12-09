@@ -81,6 +81,13 @@ class SyncContractGoldenTests {
         checkCloudMerge(fixture.document("journals"), now, JournalData.serializer(), JournalData(), JournalEngine::merge)
     }
 
+    @Test fun customPointsAndReflectionsMerge() {
+        val fixture = fixture("custom-points-reflections")
+        val now = fixture.timestamp("nowMs")
+        checkCloudMerge(fixture.document("todos"), now, TodoData.serializer(), TodoData(), SyncMerger::merge)
+        checkCloudMerge(fixture.document("journals"), now, JournalData.serializer(), JournalData(), JournalEngine::merge)
+    }
+
     @Test fun ergonomicFieldsParticipateInCanonicalTies() {
         val first = TodoData(
             todos = listOf(Todo("t", "Todo", createdAt = 1, priority = "p0")),
@@ -259,7 +266,7 @@ class SyncContractGoldenTests {
     @Test fun undoingDeduplicatedLocalAwardRevokesTheActiveRemoteAward() {
         for (batch in listOf(false, true)) {
             val rewards = RewardRepository(directory.newFolder())
-            val todo = Todo("todo", "Task")
+            val todo = Todo("todo", "Task", rewardPoints = 5)
             val at = 1000L
             val local = rewards.awardForTodoCompleted(todo, "2026-12-05", at).entries.single()
             val earlier = local.copy(id = "remote-award", createdAt = at - 100)
@@ -280,7 +287,7 @@ class SyncContractGoldenTests {
 
     @Test fun sameMillisecondRewardUndoPropagatesAndAllowsReaward() {
         val rewards = RewardRepository(directory.newFolder())
-        val todo = Todo("todo", "Task")
+        val todo = Todo("todo", "Task", rewardPoints = 5)
         val day = "2026-12-05"
         val at = 1000L
         val awarded = rewards.awardForTodoCompleted(todo, day, at).entries.single()
@@ -323,8 +330,8 @@ class SyncContractGoldenTests {
             val local = directory.newFolder()
             val todoRepo = TodoRepository(local)
             val rewards = RewardRepository(local)
-            val parent = Todo("parent", "Routine", createdAt = 10, reminder = reminder)
-            val child = Todo("child", "Step", createdAt = 20, parentId = parent.id)
+            val parent = Todo("parent", "Routine", createdAt = 10, reminder = reminder, rewardPoints = 5)
+            val child = Todo("child", "Step", createdAt = 20, parentId = parent.id, rewardPoints = 2)
             todoRepo.updateData { it.copy(todos = listOf(parent, child)) }
 
             val result = todoRepo.toggleTodoDone(child.id, now)!!
@@ -332,7 +339,7 @@ class SyncContractGoldenTests {
             assertEquals(parent, result.completedParent)
             assertEquals(reminder == null, result.advancedNextAt == null)
             assertEquals(7, award.totalPoints)
-            assertEquals(mapOf("todo:parent:$day:rule_todo_basic" to 5, "todo:child:$day:rule_todo_subtask" to 2),
+            assertEquals(mapOf("todo:parent:$day:custom" to 5, "todo:child:$day:custom" to 2),
                 award.entries.associate { it.sourceKey to it.pointsDelta })
             assertEquals(7, rewards.data.value.availableBalance())
 
@@ -353,7 +360,7 @@ class SyncContractGoldenTests {
 
         val finish = todoRepo.finishTodoPermanently(parent.id, now = 30)!!
         assertTrue(todoRepo.undoTodoChange(finish, now = 31))
-        assertEquals(listOf(parent.copy(updatedAt = 31), live, deleted), todoRepo.data.value.todos)
+        assertEquals(listOf(parent.copy(updatedAt = 31), live.copy(updatedAt = 31), deleted), todoRepo.data.value.todos)
 
         val deletion = todoRepo.deleteTodo(parent.id, now = 40)!!
         assertTrue(todoRepo.data.value.activeTodos().isEmpty())
@@ -667,8 +674,9 @@ two"}""",
 
         assertTrue(second.alreadyExists)
         assertEquals(created, second.todo)
-        assertNull(created.planId)
-        assertEquals("2026-12-06", created.planTarget)
+        assertEquals(plan.id, created.planId)
+        assertNull(created.parentId)
+        assertEquals("2026-12-05", created.planTarget)
         assertEquals("00:16", created.reminder?.time)
         assertEquals(listOf(created), todoRepo.data.value.todos)
     }

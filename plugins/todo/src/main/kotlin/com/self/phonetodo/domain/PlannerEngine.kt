@@ -92,6 +92,11 @@ object PlannerEngine {
     fun localDayKeyOfMs(epochMs: Long): String =
         formatDayKey(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate())
 
+    fun scheduledDay(todo: Todo): String? {
+        if (todo.planScope == PlanScope.DAY && todo.planTarget != null && runCatching { LocalDate.parse(todo.planTarget) }.isSuccess) return todo.planTarget
+        return todo.reminder?.let { localDayKeyOfMs(ReminderCalculator.displayEpochMs(it)) }
+    }
+
     fun parseDayKey(dayKey: String): LocalDate =
         runCatching { LocalDate.parse(dayKey) }.getOrElse { LocalDate.now() }
 

@@ -16,7 +16,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository internal constructor(private val dataDir: File) {
+    constructor(context: Context) : this(File(context.filesDir, "phone-todo-data"))
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -25,11 +26,10 @@ class SettingsRepository(private val context: Context) {
     }
 
     private val lock = Any()
-    private val dataDir = File(context.filesDir, "phone-todo-data").apply { mkdirs() }
-    private val settingsFile = File(dataDir, "settings.json")
+    private val store = DurableJsonFile(File(dataDir.apply { mkdirs() }, "settings.json"), json, AppSettings.serializer())
     private val githubTokenFile = File(dataDir, "github_token.enc")
 
-    private val _settings = MutableStateFlow(loadSettings())
+    private val _settings = MutableStateFlow(store.load() ?: AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     init {
@@ -37,24 +37,62 @@ class SettingsRepository(private val context: Context) {
         runCatching { File(dataDir, "oauth_tokens.enc").delete() }
     }
 
-    private fun loadSettings(): AppSettings {
-        if (!settingsFile.exists()) return AppSettings()
-        return runCatching {
-            json.decodeFromString<AppSettings>(settingsFile.readText(Charsets.UTF_8))
-        }.getOrElse { AppSettings() }
-    }
-
     fun update(transform: (AppSettings) -> AppSettings): AppSettings {
         synchronized(lock) {
-            val next = transform(_settings.value)
-            val tmp = File(dataDir, "settings.json.tmp")
-            tmp.writeText(json.encodeToString(AppSettings.serializer(), next), Charsets.UTF_8)
-            if (!tmp.renameTo(settingsFile)) {
-                settingsFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
-            }
+            val current = _settings.value
+            val next = transform(current)
+            if (next == _settings.value) return next
+            store.write(next)
             _settings.value = next
             return next
+        }
+    }
+
+    fun setReflectionReminder(
+        time: String?,
+        now: java.time.ZonedDateTime = java.time.ZonedDateTime.now(),
+    ) = update { current ->
+        val future = time?.let { java.time.LocalTime.parse(it) > now.toLocalTime() } ?: false
+        val rearm =
+            current.reflectionReminderTime != time &&
+                future &&
+                current.reflectionRemindedOn == now.toLocalDate().toString()
+        current.copy(
+            reflectionReminderTime = time,
+            reflectionRemindedOn = if (rearm) null else current.reflectionRemindedOn,
+        )
+    }
+
+    fun updateFocus(
+        rewards: RewardRepository,
+        now: Long = System.currentTimeMillis(),
+        edit: (com.self.phonetodo.model.FocusTracker) -> com.self.phonetodo.model.FocusTracker = {
+            it
+        },
+    ) {
+        update { settings ->
+            val tracker =
+                com.self.phonetodo.domain.FocusClock.rollover(
+                    settings.focusTracker,
+                    now,
+                    java.time.ZoneId.systemDefault(),
+                ) { day, points ->
+                    rewards.applyEvents(
+                        listOf(
+                            PointEvent(
+                                "",
+                                day,
+                                "每日专注兑换",
+                                points,
+                                true,
+                                source = "focus-daily:$day",
+                                onceIncludingRevoked = true,
+                            )
+                        ),
+                        now,
+                    )
+                }
+            settings.copy(focusTracker = edit(tracker))
         }
     }
 
@@ -85,14 +123,14 @@ class SettingsRepository(private val context: Context) {
                 githubTokenFile.delete()
                 return
             }
-            runCatching {
+            run {
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
                 val iv = cipher.iv
                 val enc = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
                 val payload = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
                     Base64.encodeToString(enc, Base64.NO_WRAP)
-                githubTokenFile.writeText(payload, Charsets.UTF_8)
+                replaceDurably(githubTokenFile, payload.toByteArray(Charsets.UTF_8))
             }
         }
     }

@@ -231,7 +231,7 @@ class PhoneTodoUnitTests {
         val folder = Files.createTempDirectory("todo-reward-uncheck").toFile()
         try {
             val repo = RewardRepository(folder)
-            val todo = Todo("todo", "Task")
+            val todo = Todo("todo", "Task", rewardPoints = 5)
             val earlier = repo.awardForTodoCompleted(todo, "2026-12-04", 100L).entries.single()
             val latest = repo.awardForTodoCompleted(todo, "2026-12-05", 200L).entries.single()
             val duplicate = latest.copy(id = "synced", createdAt = 190L)
@@ -453,9 +453,10 @@ class PhoneTodoUnitTests {
     }
 
     @Test
-    fun reminderCalculator_defaultTimeRoundsToFiveMinAndFormatsFutureYear() {
-        val dt = ReminderCalculator.defaultNewReminderDateTime("Asia/Shanghai")
-        assertEquals(0, dt.minute % 5)
+    fun reminderCalculator_defaultsToThirtyMinutesAndFormatsFutureYear() {
+        val now = ZonedDateTime.parse("2026-12-05T23:45:08+08:00")
+        val dt = ReminderCalculator.defaultNewReminderDateTime("Asia/Shanghai", now.toInstant().toEpochMilli())
+        assertEquals("2026-12-06T00:15", dt.toLocalDateTime().toString())
         assertEquals(0, dt.second)
 
         val futureYearMs = ZonedDateTime.parse("2030-06-15T09:30:00+08:00").toInstant().toEpochMilli()
@@ -1164,7 +1165,7 @@ class PhoneTodoUnitTests {
             assertEquals(PlanScope.DAY, sent.planScope)
             assertEquals("2026-11-30", sent.planTarget)
             assertEquals("19:00", sent.reminder?.time)
-            assertNull(sent.planId)
+            assertEquals(sub2.id, sent.planId)
 
             // Sending again on the same day prevents duplicate creation
             val dupRes = repo.sendPlanToTodayTodo(sub2.id, "2026-11-30", "Asia/Shanghai", nowMs = at1400)
@@ -1316,8 +1317,8 @@ class PhoneTodoUnitTests {
             assertTrue(repo.data.value.activeRewards().isNotEmpty())
             assertEquals(0, repo.data.value.availableBalance())
 
-            // 2. Completing a pinned study todo stacks top-level (+5) + pinned (+10) + study keyword (+10) = +25
-            val studyTodo = Todo(id = "t_study", text = "复习英语背单词", pinned = true)
+            // 2. A pinned study task only earns its explicitly configured points.
+            val studyTodo = Todo(id = "t_study", text = "复习英语背单词", pinned = true, rewardPoints = 25)
             val todoAward = repo.awardForTodoCompleted(studyTodo, today)
             assertEquals(25, todoAward.totalPoints)
             assertEquals(25, repo.data.value.availableBalance())
@@ -1330,11 +1331,11 @@ class PhoneTodoUnitTests {
             assertEquals(0, repo.data.value.availableBalance())
 
             // 3. Habit check-in (+10) & Plan completion (+80) + revoke
-            val habit = Habit(id = "hb_read", name = "每天阅读")
+            val habit = Habit(id = "hb_read", name = "每天阅读", rewardPoints = 10)
             assertEquals(10, repo.awardForHabitChecked(habit, today).totalPoints)
             assertEquals(10, repo.revokeForHabitUnchecked(habit.id, today))
 
-            val plan = Plan(id = "pl_1", title = "阶段目标", parentId = null)
+            val plan = Plan(id = "pl_1", title = "阶段目标", parentId = null, rewardPoints = 80)
             assertEquals(80, repo.awardForPlanCompleted(plan, today).totalPoints)
             assertEquals(80, repo.data.value.availableBalance())
             assertEquals(80, repo.revokeForPlanUncompleted(plan.id))

@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package com.self.phonetodo.model
 
 import kotlinx.serialization.SerialName
@@ -76,6 +78,9 @@ data class Plan(
     val deletedAt: Long? = null,
     val stage: String? = null,
     val weight: String? = null,
+    val rewardPoints: Int = 0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val sortOrder: Int? = null,
 ) {
     init {
         require(stage == null || stage == "now" || stage == "next" || stage == "later")
@@ -116,6 +121,9 @@ data class Habit(
     val completedDates: List<String> = emptyList(),
     /** Per-date last mutation timestamp for conflict-free cross-device check-in merge */
     val checkUpdatedAt: Map<String, Long> = emptyMap(),
+    val rewardPoints: Int = 0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val sortOrder: Int? = null,
     val archived: Boolean = false,
     /** Optional link to a personal Plan (v6; ignored safely by DeskTodo v5) */
     val planId: String? = null,
@@ -195,6 +203,9 @@ data class Todo(
     @Serializable(with = TodoFocusOrderSerializer::class)
     val focusOrder: Int? = null,
     val bucket: String? = null,
+    val rewardPoints: Int = 0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val sortOrder: Int? = null,
 ) {
     init {
         require(priority in TODO_PRIORITIES)
