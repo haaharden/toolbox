@@ -53,7 +53,7 @@ class SettingsRepository internal constructor(private val dataDir: File) {
         time: String?,
         now: java.time.ZonedDateTime = java.time.ZonedDateTime.now(),
     ) = update { current ->
-        val future = time?.let { java.time.LocalTime.parse(it) > now.toLocalTime() } ?: false
+        val future = time?.let { runCatching { java.time.LocalTime.parse(it) > now.toLocalTime() }.getOrDefault(false) } ?: false
         val rearm =
             current.reflectionReminderTime != time &&
                 future &&
@@ -62,6 +62,23 @@ class SettingsRepository internal constructor(private val dataDir: File) {
             reflectionReminderTime = time,
             reflectionRemindedOn = if (rearm) null else current.reflectionRemindedOn,
         )
+    }
+
+    /**
+     * Rearms device-local `reflectionRemindedOn` when `journals.reflectionReminderTime` changes
+     * (either locally or via GitHub sync) to a new, still-future time today.
+     */
+    fun rearmReflectionIfFuture(
+        previousTime: String?,
+        nextTime: String?,
+        now: java.time.ZonedDateTime = java.time.ZonedDateTime.now(),
+    ) = update { current ->
+        val today = now.toLocalDate().toString()
+        val future = nextTime?.let {
+            runCatching { java.time.LocalTime.parse(it) > now.toLocalTime() }.getOrDefault(false)
+        } ?: false
+        val rearm = previousTime != nextTime && future && current.reflectionRemindedOn == today
+        if (rearm) current.copy(reflectionRemindedOn = null) else current
     }
 
     fun setMealReminder(

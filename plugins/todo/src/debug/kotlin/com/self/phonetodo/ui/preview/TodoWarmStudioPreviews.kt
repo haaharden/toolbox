@@ -184,6 +184,8 @@ private fun sampleTodoData(): TodoData {
 }
 
 private fun sampleJournalData(): JournalData = JournalData(
+    reflectionReminderTime = "21:30",
+    reflectionReminderUpdatedAt = SAMPLE_NOW,
     reflectionTopics = listOf(
         ReflectionTopic(
             id = "rt_1",
@@ -225,7 +227,6 @@ private fun sampleJournalData(): JournalData = JournalData(
 )
 
 private fun sampleSettings(): AppSettings = AppSettings(
-    reflectionReminderTime = "21:30",
     focusTracker = FocusTracker(
         dayKey = SAMPLE_TODAY,
         todaySeconds = 45 * 60L,

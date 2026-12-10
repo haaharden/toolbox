@@ -63,6 +63,9 @@ data class JournalData(
     val version: Int = JOURNAL_DATA_VERSION,
     val entries: List<JournalEntry> = emptyList(),
     val reflectionTopics: List<ReflectionTopic> = emptyList(),
+    /** Daily reflection reminder clock "HH:mm" or null; synced via LWW across devices. */
+    val reflectionReminderTime: String? = null,
+    val reflectionReminderUpdatedAt: Long = 0L,
 ) {
     fun activeEntries(): List<JournalEntry> = entries.filter { it.deletedAt == null }
 }

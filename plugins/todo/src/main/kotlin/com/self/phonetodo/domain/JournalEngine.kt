@@ -126,6 +126,13 @@ object JournalEngine {
             .take(3)
             .joinToString("  ")
 
+    /** Joins non-empty lines of a reflection topic prompt horizontally with " · " for display. */
+    fun formatPromptInline(prompt: String): String =
+        prompt.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" · ")
+
     /**
      * Inserts a reflection template at [cursorIndex] and positions the cursor right under the
      * first prompt heading so the user can start writing immediately.
@@ -182,7 +189,39 @@ object JournalEngine {
                 maxOf(it.createdAt, it.updatedAt, it.deletedAt ?: 0L)
             },
         ).sortedWith(compareBy(ReflectionTopic::order, ReflectionTopic::createdAt, ReflectionTopic::id))
-        return JournalData(entries = sortEntries(merged), reflectionTopics = topics)
+        val (reminderTime, reminderUpdatedAt) = mergeReflectionReminder(local, remote)
+        return JournalData(
+            entries = sortEntries(merged),
+            reflectionTopics = topics,
+            reflectionReminderTime = reminderTime,
+            reflectionReminderUpdatedAt = reminderUpdatedAt,
+        )
+    }
+
+    /**
+     * LWW merge for `journals.reflectionReminderTime`:
+     * 1. Larger `reflectionReminderUpdatedAt` wins (a newer `null` clears an older time).
+     * 2. On equal timestamp, non-null beats `null`.
+     * 3. When both are non-null on equal timestamp, larger UTF-16 code unit order wins.
+     */
+    private fun mergeReflectionReminder(local: JournalData, remote: JournalData): Pair<String?, Long> {
+        if (local.reflectionReminderUpdatedAt != remote.reflectionReminderUpdatedAt) {
+            return if (local.reflectionReminderUpdatedAt > remote.reflectionReminderUpdatedAt) {
+                local.reflectionReminderTime to local.reflectionReminderUpdatedAt
+            } else {
+                remote.reflectionReminderTime to remote.reflectionReminderUpdatedAt
+            }
+        }
+        val lTime = local.reflectionReminderTime
+        val rTime = remote.reflectionReminderTime
+        if (lTime == rTime) return lTime to local.reflectionReminderUpdatedAt
+        if (lTime == null) return rTime to remote.reflectionReminderUpdatedAt
+        if (rTime == null) return lTime to local.reflectionReminderUpdatedAt
+        return if (lTime >= rTime) {
+            lTime to local.reflectionReminderUpdatedAt
+        } else {
+            rTime to remote.reflectionReminderUpdatedAt
+        }
     }
 
     private fun withClampedEnergy(entry: JournalEntry): JournalEntry {

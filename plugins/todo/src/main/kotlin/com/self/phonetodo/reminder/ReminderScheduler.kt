@@ -107,7 +107,8 @@ class ReminderScheduler(
         val bridge = HostComponentBridge.getOrNull() ?: return
         val alarm = PendingIntent.getBroadcast(context, DAILY_REQ_CODE, bridge.reminderReceiverIntent(context, ReminderIntentConstants.ACTION_DAILY),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val dailyEnabled = state.reflectionReminderTime != null ||
+        val reflectionTime = com.self.phonetodo.domain.effectiveReflectionReminderTime(journals.data.value, state)
+        val dailyEnabled = reflectionTime != null ||
             state.focusTracker.runningStartedAt != null ||
             state.focusTracker.todaySeconds > 0 ||
             state.hasAnyMealReminder() ||

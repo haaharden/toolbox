@@ -423,7 +423,7 @@ internal fun TodoScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             CompactTimePill(
-                                value = settings.reflectionReminderTime,
+                                value = journals.reflectionReminderTime,
                                 onChange = setReminder,
                                 emptyLabel = "晚间提醒",
                                 dialogTitle = "晚间反思提醒",

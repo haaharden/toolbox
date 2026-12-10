@@ -78,6 +78,16 @@ internal fun rearmHabits(
     else settings.copy(habitRemindedOn = retained)
 }
 
+internal fun effectiveReflectionReminderTime(
+    journals: JournalData,
+    settings: AppSettings,
+): String? =
+    if (journals.reflectionReminderUpdatedAt > 0L || journals.reflectionReminderTime != null) {
+        journals.reflectionReminderTime
+    } else {
+        settings.reflectionReminderTime
+    }
+
 internal fun dailyReminders(
     data: TodoData,
     journals: JournalData,
@@ -125,6 +135,6 @@ internal fun dailyReminders(
         activeTopics.any { it.id !in completed }
     }
     if (settings.reflectionRemindedOn != key && reflectionPending) {
-        reminder(null, "今晚反思", settings.reflectionReminderTime)
+        reminder(null, "今晚反思", effectiveReflectionReminderTime(journals, settings))
     }
 }

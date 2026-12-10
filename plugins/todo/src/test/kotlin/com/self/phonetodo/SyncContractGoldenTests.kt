@@ -86,6 +86,12 @@ class SyncContractGoldenTests {
         val now = fixture.timestamp("nowMs")
         checkCloudMerge(fixture.document("todos"), now, TodoData.serializer(), TodoData(), SyncMerger::merge)
         checkCloudMerge(fixture.document("journals"), now, JournalData.serializer(), JournalData(), JournalEngine::merge)
+        val reminderCases = fixture.getValue("reflectionReminderCases").jsonArray
+        assertTrue("Expected reflectionReminderCases in golden fixture", reminderCases.isNotEmpty())
+        for (caseEl in reminderCases) {
+            val caseObj = caseEl.jsonObject
+            checkCloudMerge(caseObj, now, JournalData.serializer(), JournalData(), JournalEngine::merge)
+        }
     }
 
     @Test fun ergonomicFieldsParticipateInCanonicalTies() {

@@ -60,6 +60,44 @@ class JournalRepository internal constructor(private val dataDir: File) {
         return next
     }
 
+    fun setReflectionReminder(
+        time: String?,
+        now: Long = System.currentTimeMillis(),
+        triggerSync: Boolean = true,
+    ): JournalData {
+        val cleaned = time?.trim()?.takeIf { it.isNotEmpty() }
+        val normalized = cleaned?.let {
+            runCatching { java.time.LocalTime.parse(it) }.getOrNull()?.let { it.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.ROOT)) }
+        }
+        return mutate(triggerSync = triggerSync) { cur ->
+            if (cur.reflectionReminderTime == normalized && cur.reflectionReminderUpdatedAt > 0L) cur
+            else cur.copy(
+                reflectionReminderTime = normalized,
+                reflectionReminderUpdatedAt = monotonicTs(now, cur.reflectionReminderUpdatedAt),
+            )
+        }
+    }
+
+    /**
+     * One-time migration from legacy device-local `AppSettings.reflectionReminderTime` into
+     * synced `JournalData.reflectionReminderTime` when `reflectionReminderUpdatedAt == 0L`.
+     */
+    fun migrateLegacyReflectionReminder(
+        legacyTime: String?,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val cleaned = legacyTime?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val valid = runCatching { java.time.LocalTime.parse(cleaned) }.getOrNull()
+            ?.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.ROOT))
+        synchronized(lock) {
+            if (_data.value.reflectionReminderUpdatedAt != 0L) return false
+        }
+        if (valid != null) {
+            setReflectionReminder(valid, now = now, triggerSync = false)
+        }
+        return true
+    }
+
     fun saveTopic(draft: ReflectionTopic, now: Long = System.currentTimeMillis()) {
         require(draft.name.isNotBlank())
         mutate { cur ->

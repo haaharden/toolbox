@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.data.JournalRepository
 import com.self.phonetodo.data.RewardRepository
+import com.self.phonetodo.domain.JournalEngine
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.editedField
 import com.self.phonetodo.model.AppSettings
@@ -198,9 +199,10 @@ internal fun ReflectionInput(
                 }
             }
 
-            if (topic.prompt.isNotBlank()) {
+            val inlinePrompt = remember(topic.prompt) { JournalEngine.formatPromptInline(topic.prompt) }
+            if (inlinePrompt.isNotEmpty()) {
                 Text(
-                    text = topic.prompt,
+                    text = inlinePrompt,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -362,7 +364,7 @@ internal fun ReflectionsScreenContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CompactTimePill(
-                    value = settings.reflectionReminderTime,
+                    value = data.reflectionReminderTime,
                     onChange = setTime,
                     emptyLabel = "晚间提醒",
                     dialogTitle = "晚间反思提醒",
@@ -506,13 +508,12 @@ internal fun ReflectionsScreenContent(
                                                 )
                                             }
                                         }
-                                        if (topic.prompt.isNotBlank()) {
+                                        val inlinePrompt = remember(topic.prompt) { JournalEngine.formatPromptInline(topic.prompt) }
+                                        if (inlinePrompt.isNotEmpty()) {
                                             Text(
-                                                text = topic.prompt,
+                                                text = inlinePrompt,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = colors.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }

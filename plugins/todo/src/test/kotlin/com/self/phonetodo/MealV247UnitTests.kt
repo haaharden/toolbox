@@ -1,8 +1,10 @@
 package com.self.phonetodo
 
+import com.self.phonetodo.data.JournalRepository
 import com.self.phonetodo.data.MealRepository
 import com.self.phonetodo.data.SettingsRepository
 import com.self.phonetodo.data.TodoRepository
+import com.self.phonetodo.domain.JournalEngine
 import com.self.phonetodo.domain.MealEngine
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.SyncMerger
@@ -551,5 +553,99 @@ class MealV247UnitTests {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun journalReflectionReminderMigratesSyncsAndRearmsLocalDelivery() {
+        val dirA = Files.createTempDirectory("journal_rem_a").toFile()
+        val dirB = Files.createTempDirectory("journal_rem_b").toFile()
+        try {
+            val todoA = TodoRepository(dirA)
+            val todoB = TodoRepository(dirB)
+            val journalA = JournalRepository(dirA)
+            val journalB = JournalRepository(dirB)
+            val settingsA = SettingsRepository(dirA)
+
+            // 1. Legacy AppSettings.reflectionReminderTime migrates into JournalData once
+            settingsA.update { it.copy(reflectionReminderTime = "21:15") }
+            assertTrue(journalA.migrateLegacyReflectionReminder(settingsA.settings.value.reflectionReminderTime, now = 100L))
+            settingsA.update { it.copy(reflectionReminderTime = null) }
+            assertEquals("21:15", journalA.data.value.reflectionReminderTime)
+            assertEquals(100L, journalA.data.value.reflectionReminderUpdatedAt)
+            // Subsequent migration is a no-op once reflectionReminderUpdatedAt > 0
+            assertFalse(journalA.migrateLegacyReflectionReminder("20:00", now = 150L))
+            assertEquals("21:15", journalA.data.value.reflectionReminderTime)
+
+            // 2. Local edit updates JournalData and triggers debounced sync
+            val syncSignals = mutableListOf<Boolean>()
+            journalA.onDataMutated = { _, triggerSync -> syncSignals += triggerSync }
+            journalA.setReflectionReminder("22:00", now = 200L)
+            assertEquals(listOf(true), syncSignals)
+            assertEquals("22:00", journalA.data.value.reflectionReminderTime)
+            assertEquals(200L, journalA.data.value.reflectionReminderUpdatedAt)
+
+            // 3. Sync to device B via GitHub transport
+            val cloud = mutableMapOf<String, String>()
+            val transport = object : GithubSyncManager.SyncTransport {
+                override fun verifyPrivateRepo(repo: String, token: String) = Unit
+                override fun fetchRemoteFile(repo: String, token: String, path: String): GithubSyncManager.RemoteFile? =
+                    cloud[path]?.let { GithubSyncManager.RemoteFile("sha_${it.hashCode()}", it) }
+
+                override fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?) {
+                    cloud[path] = content
+                }
+            }
+            GithubSyncManager.syncFiles("haaharden/todo-sync", "tok", todoA, transport, journalRepository = journalA)
+            GithubSyncManager.syncFiles("haaharden/todo-sync", "tok", todoB, transport, journalRepository = journalB)
+            assertEquals("22:00", journalB.data.value.reflectionReminderTime)
+            assertEquals(200L, journalB.data.value.reflectionReminderUpdatedAt)
+
+            // 4. Clearing on device B with newer timestamp propagates null back to device A
+            journalB.setReflectionReminder(null, now = 300L)
+            GithubSyncManager.syncFiles("haaharden/todo-sync", "tok", todoB, transport, journalRepository = journalB)
+            GithubSyncManager.syncFiles("haaharden/todo-sync", "tok", todoA, transport, journalRepository = journalA)
+            assertNull(journalA.data.value.reflectionReminderTime)
+            assertEquals(300L, journalA.data.value.reflectionReminderUpdatedAt)
+
+            // 5. DailyReminders honors JournalData.reflectionReminderTime as single source of truth
+            val day = LocalDate.of(2026, 12, 10)
+            val zone = ZoneId.of("UTC")
+            // Cleared in JournalData (updatedAt > 0) -> no reminder even if legacy settings had a value
+            assertTrue(
+                dailyReminders(
+                    data = TodoData(),
+                    journals = journalA.data.value,
+                    settings = AppSettings(reflectionReminderTime = "21:30"),
+                    day = day,
+                    zone = zone,
+                ).isEmpty(),
+            )
+            // Set in JournalData -> reminder scheduled & local reflectionRemindedOn rearms on future shift
+            journalA.setReflectionReminder("22:30", now = 400L)
+            val scheduled = dailyReminders(
+                data = TodoData(),
+                journals = journalA.data.value,
+                settings = AppSettings(reflectionReminderTime = null),
+                day = day,
+                zone = zone,
+            )
+            assertEquals(1, scheduled.size)
+            assertEquals("22:30", scheduled.first().time)
+
+            settingsA.update { it.copy(reflectionRemindedOn = day.toString()) }
+            settingsA.rearmReflectionIfFuture("21:00", "22:30", day.atTime(21, 30).atZone(zone))
+            assertNull(settingsA.settings.value.reflectionRemindedOn)
+        } finally {
+            dirA.deleteRecursively()
+            dirB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reflectionTopicPromptFormatsMultilineHorizontallyWithMiddleDot() {
+        assertEquals("饮食 · 运动 · 久坐", JournalEngine.formatPromptInline("饮食\n运动\n\n  久坐  "))
+        assertEquals("饮食 · 运动", JournalEngine.formatPromptInline("饮食\r\n  \r\n运动"))
+        assertEquals("单行提示词", JournalEngine.formatPromptInline("  单行提示词  "))
+        assertEquals("", JournalEngine.formatPromptInline("  \n \r\n "))
     }
 }

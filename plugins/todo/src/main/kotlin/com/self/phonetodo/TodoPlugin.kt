@@ -436,8 +436,14 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
                 scheduleDebouncedSync()
             }
         }
-        journalRepository.onDataMutated = changed@{ _, triggerSync ->
+        var lastKnownReflectionTime = journalRepository.data.value.reflectionReminderTime
+        journalRepository.onDataMutated = changed@{ updatedJournal, triggerSync ->
             if (!runtime.active) return@changed
+            val prevReflectionTime = lastKnownReflectionTime
+            lastKnownReflectionTime = updatedJournal.reflectionReminderTime
+            if (prevReflectionTime != updatedJournal.reflectionReminderTime) {
+                settingsRepository.rearmReflectionIfFuture(prevReflectionTime, updatedJournal.reflectionReminderTime)
+            }
             reminderScheduler.syncAll(fireMissed = false)
 
             if (triggerSync && settingsRepository.settings.value.githubSyncEnabled) {
@@ -461,6 +467,12 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         if (!settingsRepository.settings.value.customPointsMigrated) {
             rewardRepository.migrateCustomPoints()
             settingsRepository.update { it.copy(customPointsMigrated = true) }
+        }
+        val legacyReflectionTime = settingsRepository.settings.value.reflectionReminderTime
+        if (journalRepository.data.value.reflectionReminderUpdatedAt == 0L && legacyReflectionTime != null) {
+            journalRepository.migrateLegacyReflectionReminder(legacyReflectionTime)
+            lastKnownReflectionTime = journalRepository.data.value.reflectionReminderTime
+            settingsRepository.update { it.copy(reflectionReminderTime = null) }
         }
         settingsRepository.updateFocus(rewardRepository)
         syncIfStale(minIntervalMs = 0L)
@@ -916,7 +928,9 @@ private fun TodoPluginRoot(
     }
     fun handleToggleHabit(id: String, day: String) { plugin.todoRepository.toggleHabitCheck(id, day) }
     fun setReflectionTime(time: String?) {
-        plugin.settingsRepository.setReflectionReminder(time)
+        val previous = plugin.journalRepository.data.value.reflectionReminderTime
+        plugin.journalRepository.setReflectionReminder(time)
+        plugin.settingsRepository.rearmReflectionIfFuture(previous, plugin.journalRepository.data.value.reflectionReminderTime)
         plugin.reminderScheduler.syncAll(fireMissed = true)
     }
 
