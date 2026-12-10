@@ -263,7 +263,9 @@ class TodoRepository internal constructor(private val dataDir: File, private val
                 planTarget = if (planScope == PlanScope.BACKLOG) null else planTarget,
                 planId = planId?.takeIf { it.isNotBlank() },
                 rewardPoints = rewardPoints,
-                sortOrder = leadingOrder(current.activeTodos().filter { !it.done && it.parentId == resolvedParentId }.mapNotNull { it.sortOrder }),
+                sortOrder = if (resolvedReminder != null) null else leadingOrder(
+                    current.activeTodos().filter { !it.done && it.parentId == resolvedParentId }.mapNotNull { it.sortOrder },
+                ),
                 priority = priority,
                 nextStep = nextStep,
             )
@@ -380,7 +382,14 @@ class TodoRepository internal constructor(private val dataDir: File, private val
             val draft = edit(existing)
             if (draft.deletedAt != null) return@updateData current
             saved = true
-            val normalized = draft.copy(createdAt = existing.createdAt, updatedAt = existing.updatedAt)
+            val reminderChanged = draft.reminder?.date != existing.reminder?.date ||
+                draft.reminder?.time != existing.reminder?.time ||
+                (draft.reminder == null) != (existing.reminder == null)
+            val normalized = draft.copy(
+                createdAt = existing.createdAt,
+                updatedAt = existing.updatedAt,
+                sortOrder = if (reminderChanged) null else draft.sortOrder,
+            )
             if (normalized == existing) return@updateData current
             val todos = current.todos.toMutableList()
             todos[index] = normalized.copy(updatedAt = monotonicTs(nowMs, existing.effectiveTs()))
@@ -620,8 +629,10 @@ class TodoRepository internal constructor(private val dataDir: File, private val
                     if (existing.id == habit.id && existing.deletedAt == null) {
                         habit.copy(
                             name = habit.name.trim().ifEmpty { existing.name },
+                            reminderTime = habit.reminderTime?.trim()?.takeIf { it.isNotEmpty() },
                             completedDates = existing.completedDates,
                             checkUpdatedAt = existing.checkUpdatedAt,
+                            createdAt = existing.createdAt,
                             deletedAt = existing.deletedAt,
                             weekdays = if (habit.frequencyKind == HabitFrequencyKind.WEEKDAYS) {
                                 ReminderCalculator.normalizeWeekdays(habit.weekdays)
@@ -1207,11 +1218,10 @@ class TodoRepository internal constructor(private val dataDir: File, private val
             }
             reused = existing != null
             if (existing?.planId != null) return SendPlanToTodoResult(todo = existing, alreadyExists = true)
-            val firstOrder = leadingOrder(current.activeTodos().filter { !it.done && it.parentId == null }.mapNotNull { it.sortOrder })
             val todo = existing?.copy(planId = plan.id, updatedAt = monotonicTs(nowMs, existing.effectiveTs())) ?: Todo(
                 id = UUID.randomUUID().toString(), text = title, createdAt = nowMs, planId = plan.id,
                 reminder = reminder, planScope = PlanScope.DAY, planTarget = todayKey,
-                sortOrder = firstOrder,
+                sortOrder = null,
             )
             val next = current.copy(todos = if (existing == null) listOf(todo) + current.todos else current.todos.map { if (it.id == todo.id) todo else it })
             writeAtomic(next)

@@ -8,6 +8,7 @@ object PhoneTodoComponentNames {
     const val MAIN_ACTIVITY = "com.self.toolbox.ToolboxActivity"
     const val EXTRA_OPEN_TAB = "open_tab"
     const val EXTRA_TODO_ID = "todo_id"
+    const val EXTRA_MEAL_CAPTURE_TYPE = "meal_capture_type"
 }
 
 /**

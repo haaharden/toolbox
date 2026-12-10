@@ -1,21 +1,31 @@
 package com.self.phonetodo.ui.preview
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.self.phonetodo.AppleFloatingDock
+import com.self.phonetodo.MainTab
 import com.self.phonetodo.model.AppSettings
 import com.self.phonetodo.model.FocusTracker
 import com.self.phonetodo.model.Habit
 import com.self.phonetodo.model.HabitFrequencyKind
 import com.self.phonetodo.model.JournalData
 import com.self.phonetodo.model.JournalEntry
+import com.self.phonetodo.model.MealAnalysis
+import com.self.phonetodo.model.MealData
+import com.self.phonetodo.model.MealRecord
+import com.self.phonetodo.model.MealSyncStatus
 import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanMilestone
 import com.self.phonetodo.model.PlanScope
@@ -33,6 +43,7 @@ import com.self.phonetodo.model.Thought
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
 import com.self.phonetodo.ui.journal.ReflectionsScreenContent
+import com.self.phonetodo.ui.meals.MealsScreenContent
 import com.self.phonetodo.ui.plan.PlanScreenContent
 import com.self.phonetodo.ui.reward.RewardScreen
 import com.self.phonetodo.ui.theme.PhoneToDoTheme
@@ -293,8 +304,60 @@ private fun sampleRewardData(): RewardData = RewardData(
     ),
 )
 
+private fun sampleMealData(): MealData = MealData(
+    records = listOf(
+        MealRecord(
+            id = "m_bf01",
+            dateKey = SAMPLE_TODAY,
+            mealType = "breakfast",
+            capturedAt = Instant.parse("2026-12-09T00:12:00Z").toEpochMilli(),
+            fileStem = "breakfast-0812-m_bf01",
+            imagePath = "meals/$SAMPLE_TODAY/breakfast-0812-m_bf01.jpg",
+            metaPath = "meals/$SAMPLE_TODAY/breakfast-0812-m_bf01.json",
+            analysisPath = "meals/$SAMPLE_TODAY/breakfast-0812-m_bf01.analysis.json",
+            note = "少油，配了温水",
+            syncStatus = MealSyncStatus.UPLOADED,
+            imageUploaded = true,
+            metaUploaded = true,
+            webhookNotified = true,
+            analysis = MealAnalysis(
+                version = 1,
+                mealId = "m_bf01",
+                dateKey = SAMPLE_TODAY,
+                mealType = "breakfast",
+                analyzedAt = Instant.parse("2026-12-09T00:15:00Z").toEpochMilli(),
+                summary = "碳水与优质蛋白搭配均衡，低 FODMAP 友好，消化负担轻。",
+                foods = listOf("杂粮粥", "水煮蛋", "清炒菠菜", "蓝莓"),
+                riskLevel = "low",
+                siboNotes = "未见洋葱、大蒜、豆类等高硫/高 FODMAP 食材，适合 SIBO 恢复期。",
+                detailMarkdown = "建议午餐补充适量瘦肉蛋白与少量橄榄油，保持三餐间隔 4 小时以利于 MMC 肠道清空。",
+            ),
+        ),
+        MealRecord(
+            id = "m_ln02",
+            dateKey = SAMPLE_TODAY,
+            mealType = "lunch",
+            capturedAt = Instant.parse("2026-12-09T04:20:00Z").toEpochMilli(),
+            fileStem = "lunch-1220-m_ln02",
+            imagePath = "meals/$SAMPLE_TODAY/lunch-1220-m_ln02.jpg",
+            metaPath = "meals/$SAMPLE_TODAY/lunch-1220-m_ln02.json",
+            analysisPath = "meals/$SAMPLE_TODAY/lunch-1220-m_ln02.analysis.json",
+            note = "",
+            syncStatus = MealSyncStatus.UPLOADED,
+            imageUploaded = true,
+            metaUploaded = true,
+            webhookNotified = true,
+            analysis = null,
+        ),
+    ),
+)
+
 @Composable
-private fun PreviewFrame(mode: ThemeMode, content: @Composable () -> Unit) {
+private fun PreviewFrame(
+    mode: ThemeMode,
+    activeDockTab: MainTab? = null,
+    content: @Composable () -> Unit,
+) {
     PhoneToDoTheme(themeMode = mode) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -303,6 +366,21 @@ private fun PreviewFrame(mode: ThemeMode, content: @Composable () -> Unit) {
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 content()
+                if (activeDockTab != null) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .fillMaxWidth(),
+                    ) {
+                        AppleFloatingDock(
+                            currentTab = activeDockTab,
+                            onSelectTab = {},
+                            dockWidth = maxWidth.coerceIn(280.dp, 384.dp),
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                }
             }
         }
     }
@@ -310,7 +388,7 @@ private fun PreviewFrame(mode: ThemeMode, content: @Composable () -> Unit) {
 
 @Composable
 private fun RenderTodoPreview(mode: ThemeMode) {
-    PreviewFrame(mode) {
+    PreviewFrame(mode, activeDockTab = MainTab.TODOS) {
         TodoScreen(
             data = remember { sampleTodoData() },
             journals = remember { sampleJournalData() },
@@ -318,6 +396,7 @@ private fun RenderTodoPreview(mode: ThemeMode) {
             today = SAMPLE_TODAY,
             range = 0,
             onRangeChange = {},
+            bottomPadding = 92.dp,
             reflectionDrafts = remember { mutableStateMapOf() },
             edit = {},
             toggle = {},
@@ -333,18 +412,19 @@ private fun RenderTodoPreview(mode: ThemeMode) {
             saveReflection = { _, _ -> },
             manageReflections = {},
             selectDay = {},
+            onAddTodo = {},
         )
     }
 }
 
 @Composable
 private fun RenderPlanPreview(mode: ThemeMode) {
-    PreviewFrame(mode) {
+    PreviewFrame(mode, activeDockTab = MainTab.PLANS) {
         PlanScreenContent(
             plans = remember { sampleTodoData().activePlans() },
             expandSubplansByDefault = true,
             openCreateTrigger = 0,
-            bottomPadding = 24.dp,
+            bottomPadding = 92.dp,
             onToggleDone = {},
             onSendToToday = {},
             onMoveUp = { _, _ -> },
@@ -356,15 +436,41 @@ private fun RenderPlanPreview(mode: ThemeMode) {
 }
 
 @Composable
+private fun RenderMealsPreview(mode: ThemeMode) {
+    PreviewFrame(mode, activeDockTab = MainTab.MEALS) {
+        MealsScreenContent(
+            mealData = remember { sampleMealData() },
+            settings = remember { sampleSettings() },
+            todayKey = SAMPLE_TODAY,
+            selectedDateKey = SAMPLE_TODAY,
+            onSelectDateKey = {},
+            isSyncing = false,
+            hasGithubToken = true,
+            savedWebhookUrl = "https://orca.local/webhook/health-coach",
+            lastSyncStatus = "饮食记录已是最新",
+            bottomPadding = 92.dp,
+            resolveImageFile = { null },
+            onCaptureCamera = {},
+            onPickGallery = {},
+            onUpdateNote = { _, _ -> },
+            onDeleteMeal = {},
+            onSetMealReminder = { _, _ -> },
+            onSaveSyncConfig = { _, _ -> Result.success("已保存") },
+            onSyncNow = {},
+        )
+    }
+}
+
+@Composable
 private fun RenderReflectionsPreview(mode: ThemeMode) {
-    PreviewFrame(mode) {
+    PreviewFrame(mode, activeDockTab = MainTab.REFLECTIONS) {
         ReflectionsScreenContent(
             data = remember { sampleJournalData() },
             settings = remember { sampleSettings() },
             todayKey = SAMPLE_TODAY,
             openManageTick = 1,
             resetTodayTick = 0,
-            bottomPadding = 24.dp,
+            bottomPadding = 92.dp,
             drafts = remember { mutableStateMapOf() },
             setTime = {},
             onSaveReflection = { _, _, _ -> },
@@ -379,12 +485,12 @@ private fun RenderReflectionsPreview(mode: ThemeMode) {
 
 @Composable
 private fun RenderThoughtPreview(mode: ThemeMode) {
-    PreviewFrame(mode) {
+    PreviewFrame(mode, activeDockTab = MainTab.THOUGHTS) {
         ThoughtScreen(
             thoughts = remember { sampleThoughts() },
             nowMillis = SAMPLE_NOW,
             expandByDefault = true,
-            bottomPadding = 24.dp,
+            bottomPadding = 92.dp,
             onEditThought = {},
             onTogglePin = {},
             onCreateNew = {},
@@ -394,11 +500,11 @@ private fun RenderThoughtPreview(mode: ThemeMode) {
 
 @Composable
 private fun RenderRewardPreview(mode: ThemeMode) {
-    PreviewFrame(mode) {
+    PreviewFrame(mode, activeDockTab = MainTab.REWARDS) {
         RewardScreen(
             rewardData = remember { sampleRewardData() },
             todayKey = SAMPLE_TODAY,
-            bottomPadding = 24.dp,
+            bottomPadding = 92.dp,
             onRevoke = {},
             onAddCustomEntry = { _, _, _ -> },
             onTriggerManualRule = {},
@@ -430,6 +536,18 @@ fun PlanLightPreview() = RenderPlanPreview(ThemeMode.LIGHT)
 @Preview(name = "Plan Dark", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable
 fun PlanDarkPreview() = RenderPlanPreview(ThemeMode.DARK)
+
+@Preview(name = "Meals Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun MealsLightPreview() = RenderMealsPreview(ThemeMode.LIGHT)
+
+@Preview(name = "Meals Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun MealsDarkPreview() = RenderMealsPreview(ThemeMode.DARK)
+
+@Preview(name = "Meals AMOLED", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun MealsAmoledPreview() = RenderMealsPreview(ThemeMode.AMOLED)
 
 @Preview(name = "Reflections Light", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable

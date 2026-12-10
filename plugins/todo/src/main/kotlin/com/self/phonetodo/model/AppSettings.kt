@@ -56,7 +56,24 @@ data class AppSettings(
     val reflectionReminderTime: String? = null,
     val reflectionRemindedOn: String? = null,
     val habitRemindedOn: Map<String, String> = emptyMap(),
+    // Meal reminder & private GitHub meal sync settings (backward compatible with legacy settings.json)
+    val mealBreakfastTime: String? = "08:00",
+    val mealLunchTime: String? = "12:00",
+    val mealDinnerTime: String? = "18:30",
+    val mealRemindedOn: Map<String, String> = emptyMap(),
+    val mealSyncRepo: String = "haaharden/health-meals",
+    val mealWebhookUrl: String = "",
     val customPointsMigrated: Boolean = false,
     val lastSyncAt: Long? = null,
     val lastSyncStatus: String = "未配置同步",
-)
+) {
+    fun mealReminderTime(type: MealType): String? = when (type) {
+        MealType.BREAKFAST -> mealBreakfastTime
+        MealType.LUNCH -> mealLunchTime
+        MealType.DINNER -> mealDinnerTime
+        MealType.SNACK -> null
+    }
+
+    fun hasAnyMealReminder(): Boolean =
+        !mealBreakfastTime.isNullOrBlank() || !mealLunchTime.isNullOrBlank() || !mealDinnerTime.isNullOrBlank()
+}

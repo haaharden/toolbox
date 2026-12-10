@@ -28,6 +28,7 @@ class ReminderBroadcastDelegate : TodoReminderBroadcastHandler {
         if (!host.isTodoActive()) return
         when (intent.action) {
             ReminderIntentConstants.ACTION_DAILY -> {
+                StrongAlertAudioController.acquireCpuWakeLockBriefly(context)
                 host.onDailyAlarm()
                 return
             }

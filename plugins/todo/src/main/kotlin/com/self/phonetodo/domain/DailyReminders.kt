@@ -10,7 +10,51 @@ internal data class DailyReminder(
     val title: String,
     val time: String,
     val at: Long,
+    val mealType: MealType? = null,
 )
+
+/** Prunes stale day markers and rearms a meal reminder if shifted to a later still-future time today. */
+internal fun rearmMeals(
+    settings: AppSettings,
+    now: java.time.ZonedDateTime,
+): AppSettings {
+    if (settings.mealRemindedOn.isEmpty()) return settings
+    val today = now.toLocalDate().toString()
+    val retained = settings.mealRemindedOn.filter { (key, marker) ->
+        val mealType = MealType.fromKey(key) ?: return@filter false
+        if (marker.substringBefore('@') != today) return@filter false
+        val configuredTime = settings.mealReminderTime(mealType) ?: return@filter false
+        val stampedTime = marker.substringAfter('@', "")
+        val future = runCatching { LocalTime.parse(configuredTime) > now.toLocalTime() }.getOrDefault(false)
+        !(stampedTime.isNotEmpty() && future && stampedTime != configuredTime)
+    }
+    return if (retained == settings.mealRemindedOn) settings
+    else settings.copy(mealRemindedOn = retained)
+}
+
+internal fun mealDailyReminders(
+    meals: MealData,
+    settings: AppSettings,
+    day: LocalDate,
+    zone: ZoneId,
+): List<DailyReminder> = buildList {
+    val key = day.toString()
+    for (mealType in MealType.MAIN_MEALS) {
+        val rawTime = settings.mealReminderTime(mealType)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        val clock = runCatching { LocalTime.parse(rawTime) }.getOrNull() ?: continue
+        if (MealEngine.hasRecordedMeal(meals, key, mealType)) continue
+        if (settings.mealRemindedOn[mealType.key]?.substringBefore('@') == key) continue
+        add(
+            DailyReminder(
+                habitId = null,
+                title = "${mealType.label}拍照提醒",
+                time = rawTime,
+                at = day.atTime(clock).atZone(zone).toInstant().toEpochMilli(),
+                mealType = mealType,
+            ),
+        )
+    }
+}
 
 /** A delivery suppresses the rest of its day until a new, still-future time is selected. */
 internal fun rearmHabits(
@@ -72,18 +116,15 @@ internal fun dailyReminders(
             }
         if (due) reminder(habit.id, habit.name, habit.reminderTime)
     }
-    val completed =
-        journals
-            .activeEntries()
-            .filter { it.dateKey == key && it.content.isNotBlank() }
-            .mapNotNull { it.topicId }
-            .toSet()
-    if (
-        settings.reflectionRemindedOn != key &&
-            journals.reflectionTopics.any {
-                !it.archived && it.deletedAt == null && it.id !in completed
-            }
-    ) {
+    val activeTopics = journals.reflectionTopics.filter { !it.archived && it.deletedAt == null }
+    val todayEntries = journals.activeEntries().filter { it.dateKey == key && it.content.isNotBlank() }
+    val reflectionPending = if (activeTopics.isEmpty()) {
+        todayEntries.isEmpty()
+    } else {
+        val completed = todayEntries.mapNotNull { it.topicId }.toSet()
+        activeTopics.any { it.id !in completed }
+    }
+    if (settings.reflectionRemindedOn != key && reflectionPending) {
         reminder(null, "今晚反思", settings.reflectionReminderTime)
     }
 }

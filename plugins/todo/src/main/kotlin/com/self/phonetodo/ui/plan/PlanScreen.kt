@@ -429,6 +429,37 @@ internal fun PlanScreenContent(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (totalCount > 0 && doneCount == totalCount) studio.success else colors.onSurfaceVariant,
                                 )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = colors.primary,
+                                    contentColor = colors.onPrimary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            TodoHaptics.confirm(view)
+                                            editingDraft = Plan(id = "", title = "", parentId = activeCategory.id)
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            tint = colors.onPrimary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "规划",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onPrimary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

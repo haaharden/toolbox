@@ -9,13 +9,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -23,8 +23,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -52,10 +50,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Sync
@@ -92,15 +88,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.data.JournalRepository
+import com.self.phonetodo.data.MealImageProcessor
+import com.self.phonetodo.data.MealRepository
 import com.self.phonetodo.data.RewardRepository
 import com.self.phonetodo.data.SettingsRepository
 import com.self.phonetodo.data.ThoughtRepository
 import com.self.phonetodo.data.TodoRepository
 import com.self.phonetodo.data.UsageRepository
+import com.self.phonetodo.domain.MealEngine
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.editedField
 import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.JournalEntry
+import com.self.phonetodo.model.MealType
 import com.self.phonetodo.model.PhoneTodoComponentNames
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
 import com.self.phonetodo.model.Plan
@@ -122,12 +122,13 @@ import com.self.phonetodo.reminder.StrongAlertActivityDelegate
 import com.self.phonetodo.service.TodoBackgroundServiceController
 import com.self.phonetodo.service.TodoBootBroadcastDelegate
 import com.self.phonetodo.sync.GithubSyncManager
+import com.self.phonetodo.sync.MealSyncManager
 import com.self.phonetodo.ui.components.EditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
-import com.self.phonetodo.ui.components.applePress
 import com.self.phonetodo.ui.importer.ImportScreen
+import com.self.phonetodo.ui.meals.MealsScreenContent
 import com.self.phonetodo.ui.plan.PlanScreen
 import com.self.phonetodo.ui.reward.RewardItemEditorSheet
 import com.self.phonetodo.ui.reward.RewardLedgerScreen
@@ -169,11 +170,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 
-private enum class MainTab { TODOS, PLANS, REFLECTIONS, THOUGHTS, REWARDS }
+internal enum class MainTab { TODOS, PLANS, MEALS, REFLECTIONS, THOUGHTS, REWARDS }
 private enum class OverlayPage { NONE, STATS, IMPORT, SETTINGS, HABITS, REWARD_RULES, REWARD_LEDGER }
 
 private data class ActionBannerState(
@@ -195,7 +198,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     override val id: String = PLUGIN_ID
     override val displayName: String = "待办与规划"
     override val shortLabel: String = "待办"
-    override val subtitle: String = "待办、规划、反思、思考与积分"
+    override val subtitle: String = "待办、规划、饮食、反思、思考与积分"
     override val icon = Icons.Rounded.CheckCircleOutline
     override val accentColor: Color = Color(0xFF227854)
     override val versionName: String = BuildConfig.PLUGIN_VERSION
@@ -218,6 +221,15 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             extras = mapOf(
                 "toolbox_plugin" to PLUGIN_ID,
                 PhoneTodoComponentNames.EXTRA_OPEN_TAB to "plans",
+            ),
+        ),
+        PluginShortcut(
+            id = "open_todo_meals",
+            shortLabel = "饮食记录",
+            longLabel = "拍照记录三餐与查看分析",
+            extras = mapOf(
+                "toolbox_plugin" to PLUGIN_ID,
+                PhoneTodoComponentNames.EXTRA_OPEN_TAB to "meals",
             ),
         ),
         PluginShortcut(
@@ -273,6 +285,8 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         private set
     lateinit var journalRepository: JournalRepository
         private set
+    lateinit var mealRepository: MealRepository
+        private set
     lateinit var usageRepository: UsageRepository
         private set
     lateinit var reminderScheduler: ReminderScheduler
@@ -281,15 +295,21 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         private set
     lateinit var githubSyncManager: GithubSyncManager
         private set
+    lateinit var mealSyncManager: MealSyncManager
+        private set
 
     private val debounceLock = Any()
     private var syncDebounceJob: Job? = null
     private var reminderSyncJob: Job? = null
+    private var mealSyncJob: Job? = null
+    @Volatile
+    private var lastMealResumeSyncAt: Long = 0L
 
     private var hasOverlayPermState by mutableStateOf(false)
     private var requestedTabState by mutableStateOf<MainTab?>(null)
     private var requestedOpenStatsState by mutableStateOf(false)
     private var requestedTodoIdState by mutableStateOf<String?>(null)
+    private var requestedMealCaptureState by mutableStateOf<MealType?>(null)
     private var resumeTickState by mutableIntStateOf(0)
 
     internal fun requireTodoRepository(): TodoRepository {
@@ -373,8 +393,9 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         todoRepository = TodoRepository(app, rewardRepository)
         thoughtRepository = ThoughtRepository(app)
         journalRepository = JournalRepository(app)
+        mealRepository = MealRepository(app)
         usageRepository = UsageRepository(app)
-        reminderScheduler = ReminderScheduler(app, todoRepository, journalRepository, settingsRepository) { runtime.active }
+        reminderScheduler = ReminderScheduler(app, todoRepository, journalRepository, settingsRepository, mealRepository) { runtime.active }
         unlockBannerController = UnlockBannerController(
             context = app,
             usageRepository = usageRepository,
@@ -386,6 +407,11 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             rewardRepository = rewardRepository,
             thoughtRepository = thoughtRepository,
             journalRepository = journalRepository, runtime = runtime,
+        )
+        mealSyncManager = MealSyncManager(
+            mealRepository = mealRepository,
+            settingsRepository = settingsRepository,
+            runtime = runtime,
         )
 
         todoRepository.onDataMutated = changed@{ _, triggerSync ->
@@ -418,6 +444,16 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
                 scheduleDebouncedSync()
             }
         }
+        mealRepository.onDataMutated = changed@{ record, triggerSync ->
+            if (!runtime.active) return@changed
+            if (record != null) {
+                NotificationHelper.cancelMealReminderNotification(app, record.resolvedMealType())
+            }
+            reminderScheduler.syncAll(fireMissed = false)
+            if (triggerSync && record != null && settingsRepository.hasGithubToken()) {
+                triggerMealSyncAsync(record.dateKey)
+            }
+        }
 
 
         usageRepository.refresh()
@@ -443,14 +479,18 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             }
         } else {
             runtime.disable(cancelNetwork = {
-                synchronized(debounceLock) { syncDebounceJob?.cancel(); syncDebounceJob = null }
+                synchronized(debounceLock) {
+                    syncDebounceJob?.cancel(); syncDebounceJob = null
+                    mealSyncJob?.cancel(); mealSyncJob = null
+                }
                 reminderSyncJob?.cancel()
                 reminderSyncJob = null
                 if (::githubSyncManager.isInitialized) githubSyncManager.cancelNetwork()
+                if (::mealSyncManager.isInitialized) mealSyncManager.cancelNetwork()
             }, cancelReminders = {
                 try {
                     val scheduler = if (::reminderScheduler.isInitialized) reminderScheduler else
-                        ReminderScheduler(app, TodoRepository(app), JournalRepository(app), SettingsRepository(app)) { false }
+                        ReminderScheduler(app, TodoRepository(app), JournalRepository(app), SettingsRepository(app), MealRepository(app)) { false }
                     scheduler.cancelAll()
                     NotificationHelper.cancelOwnedNotifications(app)
                     com.self.phonetodo.reminder.StrongAlertAudioController.stop()
@@ -469,8 +509,32 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         resumeTickState++
         usageRepository.refresh()
         syncIfStale(minIntervalMs = 10_000L)
+        syncMealsOnResumeIfNeeded()
         settleYesterdayPhoneRewards(force = false)
         ensureMonitorServiceRunning(activity)
+    }
+
+    fun triggerMealSyncAsync(dateKey: String = PlannerEngine.todayDayKey()) {
+        synchronized(debounceLock) {
+            if (!runtime.active) return
+            mealSyncJob?.cancel()
+            mealSyncJob = pluginScope.launch {
+                mealSyncManager.syncPendingAndRefresh(dateKey)
+            }
+        }
+    }
+
+    private fun syncMealsOnResumeIfNeeded() {
+        if (!runtime.active || !::mealRepository.isInitialized || !settingsRepository.hasGithubToken()) return
+        val now = System.currentTimeMillis()
+        if (now - lastMealResumeSyncAt < 10_000L) return
+        val today = PlannerEngine.todayDayKey(now)
+        val hasPending = mealRepository.hasPendingUploads()
+        val hasUnanalyzedToday = mealRepository.data.value.recordsForDate(today).any { it.analysis == null }
+        if (hasPending || hasUnanalyzedToday) {
+            lastMealResumeSyncAt = now
+            triggerMealSyncAsync(today)
+        }
     }
 
     private fun ensureMonitorServiceRunning(activity: ComponentActivity) {
@@ -493,6 +557,10 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
                 requestedTabState = MainTab.PLANS
                 matched = true
             }
+            "meals", "diet" -> {
+                requestedTabState = MainTab.MEALS
+                matched = true
+            }
             "thoughts" -> {
                 requestedTabState = MainTab.THOUGHTS
                 matched = true
@@ -509,6 +577,14 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
                 requestedTabState = MainTab.TODOS
                 matched = true
             }
+        }
+        val mealCaptureType = MealType.fromKey(
+            intent.getStringExtra(PhoneTodoComponentNames.EXTRA_MEAL_CAPTURE_TYPE),
+        )
+        if (mealCaptureType != null) {
+            requestedTabState = MainTab.MEALS
+            requestedMealCaptureState = mealCaptureType
+            matched = true
         }
         val todoId = intent.getStringExtra(PhoneTodoComponentNames.EXTRA_TODO_ID)
             ?: intent.getStringExtra(LEGACY_EXTRA_TODO_ID)
@@ -576,7 +652,12 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     override fun onDailyAlarm() {
         if (!runtime.active) return
         settingsRepository.updateFocus(rewardRepository)
-        syncIfStale(minIntervalMs = 0L)
+        // Fire due local daily reminders (reflection, habits, 3 meals) immediately & synchronously
+        // while inside the alarm broadcast — never block on network I/O when screen is off!
+        reminderScheduler.syncAll(fireMissed = true)
+        if (settingsRepository.settings.value.githubSyncEnabled) {
+            syncIfStale(minIntervalMs = 10_000L)
+        }
     }
 
     override fun onPeriodicTick() {
@@ -723,6 +804,8 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
                 onRequestedOpenStatsConsumed = { requestedOpenStatsState = false },
                 requestedTodoId = requestedTodoIdState,
                 onRequestedTodoIdConsumed = { requestedTodoIdState = null },
+                requestedMealCapture = requestedMealCaptureState,
+                onRequestedMealCaptureConsumed = { requestedMealCaptureState = null },
             )
         }
     }
@@ -747,15 +830,20 @@ private fun TodoPluginRoot(
     onRequestedOpenStatsConsumed: () -> Unit,
     requestedTodoId: String?,
     onRequestedTodoIdConsumed: () -> Unit,
+    requestedMealCapture: MealType?,
+    onRequestedMealCaptureConsumed: () -> Unit,
 ) {
     val todoData by plugin.todoRepository.data.collectAsState()
     val rewardData by plugin.rewardRepository.data.collectAsState()
     val thoughtData by plugin.thoughtRepository.data.collectAsState()
     val journalData by plugin.journalRepository.data.collectAsState()
+    val mealData by plugin.mealRepository.data.collectAsState()
     val recoveryNotice by plugin.todoRepository.recoveryNotice.collectAsState()
     val usageOverview by plugin.usageRepository.overview.collectAsState()
     val settings by plugin.settingsRepository.settings.collectAsState()
     val isSyncing by plugin.githubSyncManager.syncing.collectAsState()
+    val isMealSyncing by plugin.mealSyncManager.syncing.collectAsState()
+    val lastMealSyncStatus by plugin.mealSyncManager.lastStatus.collectAsState()
     val isMonitorRunning = HostComponentBridge.getOrNull()?.todoServiceRunning?.collectAsState()?.value ?: false
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -764,10 +852,14 @@ private fun TodoPluginRoot(
     val editorFlushRegistry = remember { EditorDraftFlushRegistry() }
     var currentTab by remember { mutableStateOf(MainTab.TODOS) }
     var todoRange by rememberSaveable { mutableIntStateOf(0) }
-    var planCreateTrigger by remember { mutableIntStateOf(0) }
+    var selectedMealDate by rememberSaveable { mutableStateOf(PlannerEngine.todayDayKey()) }
+    var pendingCaptureMealKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCaptureFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCaptureDateKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var mealWebhookCache by remember { mutableStateOf(plugin.settingsRepository.loadMealWebhookUrl()) }
     var reflectionOpenManageTick by remember { mutableIntStateOf(0) }
     var reflectionResetTodayTick by remember { mutableIntStateOf(0) }
-    var measuredDockHeightDp by remember { mutableStateOf(88.dp) }
+    var measuredDockHeightDp by remember { mutableStateOf(80.dp) }
     val reflectionDrafts = remember { mutableStateMapOf<String, String>() }
     var overlayPage by remember { mutableStateOf(OverlayPage.NONE) }
     var lastOverlayPage by remember { mutableStateOf(OverlayPage.SETTINGS) }
@@ -828,6 +920,135 @@ private fun TodoPluginRoot(
         plugin.reminderScheduler.syncAll(fireMissed = true)
     }
 
+    fun setMealReminderTime(mealType: MealType, time: String?) {
+        plugin.settingsRepository.setMealReminder(mealType, time)
+        plugin.reminderScheduler.syncAll(fireMissed = false)
+    }
+
+    fun resolveMealCapturedAt(targetDateKey: String): Long {
+        val now = System.currentTimeMillis()
+        val today = PlannerEngine.todayDayKey(now)
+        if (targetDateKey == today) return now
+        val parsed = runCatching { java.time.LocalDate.parse(targetDateKey) }.getOrNull() ?: return now
+        val zone = ZoneId.systemDefault()
+        val nowTime = Instant.ofEpochMilli(now).atZone(zone).toLocalTime()
+        return parsed.atTime(nowTime).atZone(zone).toInstant().toEpochMilli()
+    }
+
+    val mealCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val path = pendingCaptureFilePath
+        val type = MealType.fromKey(pendingCaptureMealKey) ?: MealType.SNACK
+        val targetDate = pendingCaptureDateKey ?: todayKey
+        pendingCaptureFilePath = null
+        pendingCaptureMealKey = null
+        pendingCaptureDateKey = null
+        val file = path?.let { File(it) }
+        if (success && file != null && file.isFile) {
+            scope.launch {
+                val compressed = withContext(Dispatchers.IO) {
+                    val res = MealImageProcessor.compressFile(file)
+                    runCatching { file.delete() }
+                    res
+                }
+                compressed.onSuccess { bytes ->
+                    val capturedAt = resolveMealCapturedAt(targetDate)
+                    plugin.mealRepository.addCapturedMeal(
+                        mealType = type,
+                        jpegBytes = bytes,
+                        capturedAt = capturedAt,
+                    )
+                    val msg = if (plugin.settingsRepository.hasGithubToken()) {
+                        "已保存${type.label}记录，正在后台上传"
+                    } else {
+                        "已本地保存${type.label}记录"
+                    }
+                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(activity, err.message ?: "处理照片失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            file?.let { runCatching { it.delete() } }
+        }
+    }
+
+    val mealGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        val type = MealType.fromKey(pendingCaptureMealKey) ?: MealType.SNACK
+        val targetDate = pendingCaptureDateKey ?: todayKey
+        pendingCaptureMealKey = null
+        pendingCaptureDateKey = null
+        if (uri != null) {
+            scope.launch {
+                val compressed = withContext(Dispatchers.IO) {
+                    MealImageProcessor.compressUri(activity, uri)
+                }
+                compressed.onSuccess { bytes ->
+                    val capturedAt = resolveMealCapturedAt(targetDate)
+                    plugin.mealRepository.addCapturedMeal(
+                        mealType = type,
+                        jpegBytes = bytes,
+                        capturedAt = capturedAt,
+                    )
+                    val msg = if (plugin.settingsRepository.hasGithubToken()) {
+                        "已保存${type.label}记录，正在后台上传"
+                    } else {
+                        "已本地保存${type.label}记录"
+                    }
+                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(activity, err.message ?: "读取相册照片失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun launchMealCamera(mealType: MealType, targetDateKey: String = selectedMealDate) {
+        val dir = File(activity.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "meal_${mealType.key}_${System.currentTimeMillis()}.jpg")
+        val uriResult = runCatching {
+            FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+        }
+        val uri = uriResult.getOrNull()
+        if (uri == null) {
+            Toast.makeText(activity, "无法初始化相机缓存路径，请改用相册选择", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingCaptureMealKey = mealType.key
+        pendingCaptureFilePath = file.absolutePath
+        pendingCaptureDateKey = targetDateKey
+        runCatching {
+            mealCameraLauncher.launch(uri)
+        }.onFailure {
+            pendingCaptureMealKey = null
+            pendingCaptureFilePath = null
+            pendingCaptureDateKey = null
+            runCatching { file.delete() }
+            Toast.makeText(activity, "无法打开系统相机，请改用相册选择", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun launchMealGallery(mealType: MealType, targetDateKey: String = selectedMealDate) {
+        pendingCaptureMealKey = mealType.key
+        pendingCaptureDateKey = targetDateKey
+        runCatching {
+            mealGalleryLauncher.launch("image/*")
+        }.onFailure {
+            pendingCaptureMealKey = null
+            pendingCaptureDateKey = null
+            Toast.makeText(activity, "无法打开系统相册", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(currentTab, selectedMealDate) {
+        if (currentTab == MainTab.MEALS && plugin.settingsRepository.hasGithubToken()) {
+            plugin.triggerMealSyncAsync(selectedMealDate)
+        }
+    }
+
     LaunchedEffect(resumeTick) {
         nowMillis = System.currentTimeMillis()
     }
@@ -873,6 +1094,18 @@ private fun TodoPluginRoot(
                 reflectionResetTodayTick++
             }
             onRequestedTabConsumed()
+        }
+    }
+
+    LaunchedEffect(requestedMealCapture) {
+        if (requestedMealCapture != null) {
+            flushAndDismissEditors()
+            currentTab = MainTab.MEALS
+            overlayPage = OverlayPage.NONE
+            selectedMealDate = todayKey
+            val targetType = requestedMealCapture
+            onRequestedMealCaptureConsumed()
+            launchMealCamera(targetType, todayKey)
         }
     }
 
@@ -984,9 +1217,13 @@ private fun TodoPluginRoot(
                         .weight(1f)
                         .padding(start = 4.dp),
                 ) {
+                    val todayMealsCount = remember(mealData, todayKey) {
+                        MealType.MAIN_MEALS.count { MealEngine.hasRecordedMeal(mealData, todayKey, it) }
+                    }
                     val (topTitle, topSub, warnSub) = when (currentTab) {
                         MainTab.TODOS -> Triple("待办", todayFormatted, false)
                         MainTab.PLANS -> Triple("规划", "$activePlanCount 项进行中", false)
+                        MainTab.MEALS -> Triple("饮食", "今日三餐已记 $todayMealsCount/3", false)
                         MainTab.REFLECTIONS -> Triple("反思", todayFormatted, false)
                         MainTab.THOUGHTS -> Triple("思考", "${activeThoughts.size} 篇记录", false)
                         MainTab.REWARDS -> Triple("积分", "自律激励 · 积分兑换", false)
@@ -1143,14 +1380,66 @@ private fun TodoPluginRoot(
                                 currentTab = MainTab.REFLECTIONS
                             },
                             selectDay = { activeViewedDay = it },
+                            onAddTodo = {
+                                returnToParentTodoId = null
+                                editingTodo = null
+                                todoEditorDefaultPlanId = null
+                                showTodoEditor = true
+                            },
                         )
 
                         MainTab.PLANS -> PlanScreen(
                             repository = plugin.todoRepository,
                             expandSubplansByDefault = settings.plansExpandSubplansByDefault,
-                            openCreateTrigger = planCreateTrigger,
+                            openCreateTrigger = 0,
                             bottomPadding = pageBottomPadding,
                             send = ::handleSendPlanToToday,
+                        )
+
+                        MainTab.MEALS -> MealsScreenContent(
+                            mealData = mealData,
+                            settings = settings,
+                            todayKey = todayKey,
+                            selectedDateKey = selectedMealDate,
+                            onSelectDateKey = { selectedMealDate = it },
+                            isSyncing = isMealSyncing,
+                            hasGithubToken = plugin.settingsRepository.hasGithubToken(),
+                            savedWebhookUrl = mealWebhookCache,
+                            lastSyncStatus = lastMealSyncStatus,
+                            bottomPadding = pageBottomPadding,
+                            resolveImageFile = { plugin.mealRepository.imageFileFor(it) },
+                            onCaptureCamera = { mealType -> launchMealCamera(mealType, selectedMealDate) },
+                            onPickGallery = { mealType -> launchMealGallery(mealType, selectedMealDate) },
+                            onUpdateNote = { mealId, note ->
+                                plugin.mealRepository.updateNote(mealId, note)
+                            },
+                            onDeleteMeal = { mealId ->
+                                plugin.mealRepository.deleteMeal(mealId)
+                            },
+                            onSetMealReminder = ::setMealReminderTime,
+                            onSaveSyncConfig = { rawRepo, rawWebhook ->
+                                val normalizedRepo = GithubSyncManager.normalizeRepo(rawRepo)
+                                    ?: return@MealsScreenContent Result.failure(
+                                        IllegalArgumentException("仓库格式应为 用户名/仓库名（例如 haaharden/health-meals）"),
+                                    )
+                                val validWebhook = MealEngine.validateWebhookUrl(rawWebhook)
+                                    .getOrElse { return@MealsScreenContent Result.failure(it) }
+                                plugin.settingsRepository.update { it.copy(mealSyncRepo = normalizedRepo) }
+                                plugin.settingsRepository.saveMealWebhookUrl(validWebhook)
+                                mealWebhookCache = validWebhook
+                                Toast.makeText(activity, "已保存饮食同步配置", Toast.LENGTH_SHORT).show()
+                                if (plugin.settingsRepository.hasGithubToken()) {
+                                    plugin.triggerMealSyncAsync(selectedMealDate)
+                                }
+                                Result.success("已保存")
+                            },
+                            onSyncNow = { dateKey ->
+                                scope.launch {
+                                    val res = plugin.mealSyncManager.syncPendingAndRefresh(dateKey)
+                                    val msg = res.getOrElse { it.message ?: "同步失败" }
+                                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         )
 
                         MainTab.REFLECTIONS -> com.self.phonetodo.ui.journal.ReflectionsScreen(
@@ -1246,8 +1535,7 @@ private fun TodoPluginRoot(
             }
         }
 
-        // Tab navigation and quick entry (FAB on TODOS, PLANS, THOUGHTS; centered expanded Dock on REFLECTIONS, REWARDS)
-        val showFab = currentTab == MainTab.TODOS || currentTab == MainTab.PLANS || currentTab == MainTab.THOUGHTS
+        // 6-tab centered floating navigation dock (no floating '+' FAB blocking content)
         BoxWithConstraints(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1257,19 +1545,10 @@ private fun TodoPluginRoot(
                         measuredDockHeightDp = with(density) { size.height.toDp() }
                     }
                 }
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
                 .fillMaxWidth(),
         ) {
-            val targetDockWidth = if (showFab) {
-                (maxWidth - 62.dp).coerceIn(220.dp, 340.dp)
-            } else {
-                maxWidth.coerceIn(240.dp, 380.dp)
-            }
-            val animatedDockWidth by animateDpAsState(
-                targetValue = targetDockWidth,
-                animationSpec = TodoMotion.SpringDpSnappy,
-                label = "floatingDockWidth",
-            )
+            val targetDockWidth = maxWidth.coerceIn(280.dp, 384.dp)
 
             AppleFloatingDock(
                 currentTab = currentTab,
@@ -1279,59 +1558,9 @@ private fun TodoPluginRoot(
                         currentTab = next
                     }
                 },
-                dockWidth = animatedDockWidth,
-                modifier = Modifier.align(if (showFab) Alignment.CenterStart else Alignment.Center),
+                dockWidth = targetDockWidth,
+                modifier = Modifier.align(Alignment.Center),
             )
-
-            AnimatedVisibility(
-                visible = showFab,
-                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.82f, animationSpec = TodoMotion.SpringSnappy),
-                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.82f, animationSpec = TodoMotion.SpringSnappy),
-                modifier = Modifier.align(Alignment.CenterEnd),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shadowElevation = if (MaterialTheme.studioColors.isDark) 0.dp else 8.dp,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .applePress(
-                            scaleDown = 0.90f,
-                            hapticTick = false,
-                            onClick = {
-                                TodoHaptics.confirm(view)
-                                when (currentTab) {
-                                    MainTab.PLANS -> {
-                                        planCreateTrigger++
-                                    }
-                                    MainTab.THOUGHTS -> {
-                                        editingThought = null
-                                        showThoughtEditor = true
-                                    }
-                                    else -> {
-                                        returnToParentTodoId = null
-                                        editingTodo = null
-                                        todoEditorDefaultPlanId = null
-                                        showTodoEditor = true
-                                    }
-                                }
-                            },
-                        ),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.Add,
-                            contentDescription = when (currentTab) {
-                                MainTab.PLANS -> "新建规划"
-                                MainTab.THOUGHTS -> "新建思考"
-                                else -> "新建待办"
-                            },
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-            }
         }
 
         if (scrimAlpha > 0.005f) {
@@ -1784,10 +2013,10 @@ private fun TodoPluginRoot(
 }
 
 @Composable
-private fun AppleFloatingDock(
+internal fun AppleFloatingDock(
     currentTab: MainTab,
     onSelectTab: (MainTab) -> Unit,
-    dockWidth: Dp = 256.dp,
+    dockWidth: Dp = 360.dp,
     modifier: Modifier = Modifier,
 ) {
     val studio = MaterialTheme.studioColors
@@ -1796,6 +2025,7 @@ private fun AppleFloatingDock(
         listOf(
             MainTab.TODOS to "待办",
             MainTab.PLANS to "规划",
+            MainTab.MEALS to "饮食",
             MainTab.REFLECTIONS to "反思",
             MainTab.THOUGHTS to "思考",
             MainTab.REWARDS to "积分",
@@ -1813,7 +2043,7 @@ private fun AppleFloatingDock(
         BoxWithConstraints(
             modifier = Modifier
                 .padding(4.dp)
-                .width((dockWidth - 8.dp).coerceAtLeast(208.dp))
+                .width((dockWidth - 8.dp).coerceAtLeast(264.dp))
                 .height(44.dp),
         ) {
             val segmentWidth = maxWidth / tabs.size

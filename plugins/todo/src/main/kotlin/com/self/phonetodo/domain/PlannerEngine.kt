@@ -137,6 +137,32 @@ object PlannerEngine {
     fun isTodayPendingTodo(task: Todo, todayKey: String, byId: Map<String, Todo>): Boolean =
         task.deletedAt == null && !task.done && todoRangeIndex(task, todayKey, byId) == 0
 
+    /**
+     * Chronological sort key for a todo's reminder within a day (`Long.MAX_VALUE` if untimed so
+     * timed reminders always precede untimed tasks, and `08:30` always precedes `08:40`).
+     */
+    fun reminderSortEpoch(task: Todo): Long {
+        val rem = task.reminder ?: return Long.MAX_VALUE
+        return ReminderCalculator.displayEpochMsOrNull(rem) ?: Long.MAX_VALUE
+    }
+
+    /**
+     * Strictly transitive ordering for pending todos across Today / Week / Future views:
+     * 1. Effective date ascending (overdue -> today -> tomorrow -> later -> unscheduled)
+     * 2. Explicit manual `sortOrder` ascending when present (untouched items default to time order)
+     * 3. Reminder time ascending (`08:30` before `08:40`, timed before untimed)
+     * 4. Creation time descending, then ID ascending
+     */
+    fun sortPendingTodosForView(tasks: List<Todo>, byId: Map<String, Todo>): List<Todo> =
+        tasks.sortedWith(
+            compareBy<Todo> { effectiveTodoDay(it, byId) ?: "9999-99-99" }
+                .thenBy { if (it.sortOrder != null) 0 else 1 }
+                .thenBy { it.sortOrder ?: Int.MAX_VALUE }
+                .thenBy { reminderSortEpoch(it) }
+                .thenByDescending { it.createdAt }
+                .thenBy { it.id },
+        )
+
     fun parseDayKey(dayKey: String): LocalDate =
         parseDayKeyOrNull(dayKey) ?: LocalDate.now()
 

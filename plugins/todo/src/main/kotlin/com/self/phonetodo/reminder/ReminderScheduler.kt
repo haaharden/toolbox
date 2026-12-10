@@ -24,6 +24,7 @@ class ReminderScheduler(
     private val todoRepository: TodoRepository,
     private val journals: com.self.phonetodo.data.JournalRepository,
     private val settings: com.self.phonetodo.data.SettingsRepository,
+    private val meals: com.self.phonetodo.data.MealRepository? = null,
     private val isActive: () -> Boolean,
 ) {
     private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -85,20 +86,44 @@ class ReminderScheduler(
     fun hasDueDaily(now: Long): Boolean {
         val zone = java.time.ZoneId.systemDefault()
         val date = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        return com.self.phonetodo.domain.dailyReminders(todoRepository.data.value, journals.data.value, settings.settings.value, date, zone).any { it.at <= now }
+        val state = settings.settings.value
+        val habitAndReflection = com.self.phonetodo.domain.dailyReminders(todoRepository.data.value, journals.data.value, state, date, zone)
+        val mealItems = com.self.phonetodo.domain.mealDailyReminders(meals?.data?.value ?: com.self.phonetodo.model.MealData(), state, date, zone)
+        return (habitAndReflection + mealItems).any { it.at <= now }
     }
 
     private fun scheduleDaily(now: Long, fireMissed: Boolean) {
         val zone = java.time.ZoneId.systemDefault()
-        val day = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        val state = settings.update { com.self.phonetodo.domain.rearmHabits(todoRepository.data.value, it, java.time.Instant.ofEpochMilli(now).atZone(zone)) }
-        val due = com.self.phonetodo.domain.dailyReminders(todoRepository.data.value, journals.data.value, state, day, zone)
+        val zdt = java.time.Instant.ofEpochMilli(now).atZone(zone)
+        val day = zdt.toLocalDate()
+        val state = settings.update { current ->
+            val afterHabits = com.self.phonetodo.domain.rearmHabits(todoRepository.data.value, current, zdt)
+            com.self.phonetodo.domain.rearmMeals(afterHabits, zdt)
+        }
+        val mealData = meals?.data?.value ?: com.self.phonetodo.model.MealData()
+        val habitAndReflectionDue = com.self.phonetodo.domain.dailyReminders(todoRepository.data.value, journals.data.value, state, day, zone)
+        val mealDue = com.self.phonetodo.domain.mealDailyReminders(mealData, state, day, zone)
+        val due = habitAndReflectionDue + mealDue
         val bridge = HostComponentBridge.getOrNull() ?: return
         val alarm = PendingIntent.getBroadcast(context, DAILY_REQ_CODE, bridge.reminderReceiverIntent(context, ReminderIntentConstants.ACTION_DAILY),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val dailyEnabled = state.reflectionReminderTime != null || state.focusTracker.runningStartedAt != null || state.focusTracker.todaySeconds > 0 || todoRepository.data.value.activeHabits().any { !it.archived && it.reminderTime != null }
+        val dailyEnabled = state.reflectionReminderTime != null ||
+            state.focusTracker.runningStartedAt != null ||
+            state.focusTracker.todaySeconds > 0 ||
+            state.hasAnyMealReminder() ||
+            todoRepository.data.value.activeHabits().any { !it.archived && it.reminderTime != null }
         if (!dailyEnabled) { alarmManager.cancel(alarm); return }
         if (fireMissed) for (item in due.filter { it.at <= now }) {
+            val mealType = item.mealType
+            if (mealType != null) {
+                val posted = NotificationHelper.showMealReminderNotification(context, mealType)
+                if (posted) {
+                    settings.update { current ->
+                        current.copy(mealRemindedOn = current.mealRemindedOn + (mealType.key to day.toString()))
+                    }
+                }
+                continue
+            }
             val habit = item.habitId
             val posted = NotificationHelper.showMemoTidyNotification(
                 context,

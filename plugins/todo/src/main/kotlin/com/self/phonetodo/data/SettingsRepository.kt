@@ -28,6 +28,7 @@ class SettingsRepository internal constructor(private val dataDir: File) {
     private val lock = Any()
     private val store = DurableJsonFile(File(dataDir.apply { mkdirs() }, "settings.json"), json, AppSettings.serializer())
     private val githubTokenFile = File(dataDir, "github_token.enc")
+    private val mealWebhookFile = File(dataDir, "meal_webhook_url.enc")
 
     private val _settings = MutableStateFlow(store.load() ?: AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -61,6 +62,40 @@ class SettingsRepository internal constructor(private val dataDir: File) {
             reflectionReminderTime = time,
             reflectionRemindedOn = if (rearm) null else current.reflectionRemindedOn,
         )
+    }
+
+    fun setMealReminder(
+        mealType: com.self.phonetodo.model.MealType,
+        time: String?,
+        now: java.time.ZonedDateTime = java.time.ZonedDateTime.now(),
+    ): AppSettings {
+        if (mealType == com.self.phonetodo.model.MealType.SNACK) return _settings.value
+        val normalized = time?.trim()?.takeIf { it.isNotEmpty() }
+        return update { current ->
+            val previousTime = current.mealReminderTime(mealType)
+            val future = normalized?.let {
+                runCatching { java.time.LocalTime.parse(it) > now.toLocalTime() }.getOrDefault(false)
+            } ?: false
+            val today = now.toLocalDate().toString()
+            val remindedToday = current.mealRemindedOn[mealType.key]?.substringBefore('@') == today
+            val rearm = previousTime != normalized && future && remindedToday
+            val nextRemindedOn = if (rearm) current.mealRemindedOn - mealType.key else current.mealRemindedOn
+            when (mealType) {
+                com.self.phonetodo.model.MealType.BREAKFAST -> current.copy(
+                    mealBreakfastTime = normalized,
+                    mealRemindedOn = nextRemindedOn,
+                )
+                com.self.phonetodo.model.MealType.LUNCH -> current.copy(
+                    mealLunchTime = normalized,
+                    mealRemindedOn = nextRemindedOn,
+                )
+                com.self.phonetodo.model.MealType.DINNER -> current.copy(
+                    mealDinnerTime = normalized,
+                    mealRemindedOn = nextRemindedOn,
+                )
+                com.self.phonetodo.model.MealType.SNACK -> current
+            }
+        }
     }
 
     fun updateFocus(
@@ -116,38 +151,42 @@ class SettingsRepository internal constructor(private val dataDir: File) {
         return gen.generateKey()
     }
 
+    private fun encryptSecretToFile(target: File, rawValue: String) {
+        val trimmed = rawValue.trim()
+        if (trimmed.isEmpty()) {
+            target.delete()
+            return
+        }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+        val enc = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
+        val payload = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(enc, Base64.NO_WRAP)
+        replaceDurably(target, payload.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun decryptSecretFromFile(target: File): String {
+        if (!target.exists()) return ""
+        return runCatching {
+            val parts = target.readText(Charsets.UTF_8).split(":")
+            if (parts.size != 2) return ""
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val enc = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(enc), Charsets.UTF_8).trim()
+        }.getOrElse { "" }
+    }
+
     fun saveGithubToken(token: String) {
         synchronized(lock) {
-            val trimmed = token.trim()
-            if (trimmed.isEmpty()) {
-                githubTokenFile.delete()
-                return
-            }
-            run {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-                val iv = cipher.iv
-                val enc = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
-                val payload = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
-                    Base64.encodeToString(enc, Base64.NO_WRAP)
-                replaceDurably(githubTokenFile, payload.toByteArray(Charsets.UTF_8))
-            }
+            encryptSecretToFile(githubTokenFile, token)
         }
     }
 
-    fun loadGithubToken(): String {
-        synchronized(lock) {
-            if (!githubTokenFile.exists()) return ""
-            return runCatching {
-                val parts = githubTokenFile.readText(Charsets.UTF_8).split(":")
-                if (parts.size != 2) return ""
-                val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-                val enc = Base64.decode(parts[1], Base64.NO_WRAP)
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-                String(cipher.doFinal(enc), Charsets.UTF_8).trim()
-            }.getOrElse { "" }
-        }
+    fun loadGithubToken(): String = synchronized(lock) {
+        decryptSecretFromFile(githubTokenFile)
     }
 
     fun hasGithubToken(): Boolean = loadGithubToken().isNotBlank()
@@ -157,4 +196,25 @@ class SettingsRepository internal constructor(private val dataDir: File) {
             githubTokenFile.delete()
         }
     }
+
+    fun saveMealWebhookUrl(url: String) {
+        synchronized(lock) {
+            val trimmed = url.trim()
+            encryptSecretToFile(mealWebhookFile, trimmed)
+            // Keep plaintext settings.json clean of secret webhook tokens.
+            if (_settings.value.mealWebhookUrl.isNotEmpty()) {
+                val cleaned = _settings.value.copy(mealWebhookUrl = "")
+                store.write(cleaned)
+                _settings.value = cleaned
+            }
+        }
+    }
+
+    fun loadMealWebhookUrl(): String = synchronized(lock) {
+        decryptSecretFromFile(mealWebhookFile).ifBlank {
+            _settings.value.mealWebhookUrl.trim()
+        }
+    }
+
+    fun hasMealWebhookUrl(): Boolean = loadMealWebhookUrl().isNotBlank()
 }

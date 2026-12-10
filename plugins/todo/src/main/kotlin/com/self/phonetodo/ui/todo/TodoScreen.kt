@@ -31,9 +31,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -56,8 +60,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -85,6 +91,7 @@ import com.self.phonetodo.ui.components.StudioSlidingSegmentedBar
 import com.self.phonetodo.ui.components.SubtaskCheckbox
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
+import com.self.phonetodo.ui.components.applePress
 import com.self.phonetodo.ui.components.firstLineOpticalOffsets
 import com.self.phonetodo.ui.components.parsePointsInput
 import com.self.phonetodo.ui.journal.ReflectionInput
@@ -93,6 +100,8 @@ import com.self.phonetodo.ui.theme.contrastForegroundOn
 import com.self.phonetodo.ui.theme.habitAccentColor
 import com.self.phonetodo.ui.theme.studioColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -126,14 +135,40 @@ internal fun TodoScreen(
     saveReflection: (String, String) -> Unit,
     manageReflections: () -> Unit,
     selectDay: (String) -> Unit,
+    onAddTodo: () -> Unit = {},
 ) {
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val studio = MaterialTheme.studioColors
     var doneExpanded by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(range, today) {
-        selectDay(PlannerEngine.shiftDayKey(today, listOf(0L, 1L, 15L)[range.coerceIn(0, 2)]))
+    val clampedRange = range.coerceIn(0, 2)
+    val pagerState = rememberPagerState(initialPage = clampedRange, pageCount = { 3 })
+    val todayListState = rememberLazyListState()
+    val weekListState = rememberLazyListState()
+    val futureListState = rememberLazyListState()
+
+    // Sync user swipe -> external range state
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                if (page != clampedRange) {
+                    onRangeChange(page)
+                }
+            }
+    }
+
+    // Sync external range updates (e.g., deep link to Today, or tapping "本周 N") -> pager
+    LaunchedEffect(clampedRange) {
+        if (pagerState.currentPage != clampedRange && !pagerState.isScrollInProgress) {
+            pagerState.animateScrollToPage(clampedRange)
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage, today) {
+        selectDay(PlannerEngine.shiftDayKey(today, listOf(0L, 1L, 15L)[pagerState.currentPage.coerceIn(0, 2)]))
     }
 
     val activeTodos = remember(data) { data.activeTodos() }
@@ -150,12 +185,7 @@ internal fun TodoScreen(
             }
         }
         buckets.map { list ->
-            list.sortedWith(
-                compareBy<Todo> { it.sortOrder ?: Int.MAX_VALUE }
-                    .thenBy { PlannerEngine.effectiveTodoDay(it, byId) ?: "9999-99-99" }
-                    .thenByDescending { it.createdAt }
-                    .thenBy { it.id },
-            )
+            PlannerEngine.sortPendingTodosForView(list, byId)
         }
     }
 
@@ -176,38 +206,37 @@ internal fun TodoScreen(
             .sortedByDescending { it.doneAt ?: it.updatedAt }
     }
 
-    val rangeSections = remember(range, weekPending, futurePending, today, todayDate, byId) {
-        if (range == 0) emptyList()
-        else {
-            val source = if (range == 1) weekPending else futurePending
-            val map = LinkedHashMap<String, MutableList<Todo>>()
-            val sorted = source.sortedWith(
-                compareBy<Todo> { PlannerEngine.effectiveTodoDay(it, byId) ?: "9999-99-99" }
-                    .thenBy { it.sortOrder ?: Int.MAX_VALUE }
-                    .thenByDescending { it.createdAt },
-            )
-            val tomorrowKey = PlannerEngine.shiftDayKey(today, 1)
-            val thisMonthPrefix = today.take(7)
-            for (task in sorted) {
-                val dateStr = PlannerEngine.effectiveTodoDay(task, byId)
-                val parsed = PlannerEngine.parseDayKeyOrNull(dateStr)
-                val label = when {
-                    parsed == null || dateStr == null -> "未定日期"
-                    range == 1 -> if (dateStr == tomorrowKey) {
-                        "明天 · ${parsed.monthValue}月${parsed.dayOfMonth}日"
-                    } else {
-                        "周${WEEKDAY_CN[ReminderCalculator.toDeskWeekday(parsed.dayOfWeek)]} · ${parsed.monthValue}月${parsed.dayOfMonth}日"
-                    }
-                    else -> if (dateStr.startsWith(thisMonthPrefix)) {
-                        "本月"
-                    } else {
-                        "更远 · ${dateStr.take(7)}"
-                    }
+    fun buildSectionsForRange(targetRange: Int, source: List<Todo>): List<Pair<String, List<Todo>>> {
+        val map = LinkedHashMap<String, MutableList<Todo>>()
+        val sorted = PlannerEngine.sortPendingTodosForView(source, byId)
+        val tomorrowKey = PlannerEngine.shiftDayKey(today, 1)
+        val thisMonthPrefix = today.take(7)
+        for (task in sorted) {
+            val dateStr = PlannerEngine.effectiveTodoDay(task, byId)
+            val parsed = PlannerEngine.parseDayKeyOrNull(dateStr)
+            val label = when {
+                parsed == null || dateStr == null -> "未定日期"
+                targetRange == 1 -> if (dateStr == tomorrowKey) {
+                    "明天 · ${parsed.monthValue}月${parsed.dayOfMonth}日"
+                } else {
+                    "周${WEEKDAY_CN[ReminderCalculator.toDeskWeekday(parsed.dayOfWeek)]} · ${parsed.monthValue}月${parsed.dayOfMonth}日"
                 }
-                map.getOrPut(label) { mutableListOf() }.add(task)
+                else -> if (dateStr.startsWith(thisMonthPrefix)) {
+                    "本月"
+                } else {
+                    "更远 · ${dateStr.take(7)}"
+                }
             }
-            map.entries.map { it.key to it.value.toList() }
+            map.getOrPut(label) { mutableListOf() }.add(task)
         }
+        return map.entries.map { it.key to it.value.toList() }
+    }
+
+    val weekSections = remember(weekPending, today, todayDate, byId) {
+        buildSectionsForRange(1, weekPending)
+    }
+    val futureSections = remember(futurePending, today, todayDate, byId) {
+        buildSectionsForRange(2, futurePending)
     }
 
     val scheduledHabits = remember(data, today) {
@@ -225,272 +254,316 @@ internal fun TodoScreen(
             .sortedWith(compareBy({ it.order }, { it.createdAt }, { it.id }))
     }
 
-    val segmentProgress by animateFloatAsState(
-        targetValue = range.coerceIn(0, 2).toFloat(),
-        animationSpec = TodoMotion.SpringSnappy,
-        label = "todoRangeSegment",
-    )
+    val liveSegmentProgress = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
     ) {
-        StudioSlidingSegmentedBar(
-            progress = segmentProgress,
-            tabs = listOf(
-                "今日" to todayPending.size,
-                "本周" to weekPending.size,
-                "未来" to futurePending.size,
-            ),
-            onSelectTab = { idx ->
-                if (idx != range) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StudioSlidingSegmentedBar(
+                progress = liveSegmentProgress,
+                tabs = listOf(
+                    "今日" to todayPending.size,
+                    "本周" to weekPending.size,
+                    "未来" to futurePending.size,
+                ),
+                onSelectTab = { idx ->
                     TodoHaptics.tick(view)
                     onRangeChange(idx)
-                }
-            },
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
-        )
+                    scope.launch { pagerState.animateScrollToPage(idx) }
+                },
+                modifier = Modifier.weight(1f),
+            )
 
-        LazyColumn(
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.primary,
+                contentColor = colors.onPrimary,
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .size(42.dp)
+                    .applePress(
+                        scaleDown = 0.92f,
+                        hapticTick = false,
+                        onClick = {
+                            TodoHaptics.confirm(view)
+                            onAddTodo()
+                        },
+                    ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "新建待办",
+                        tint = colors.onPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (range == 0) {
-                item(key = "focus_card") {
-                    FocusControlCard(
-                        tracker = settings.focusTracker,
-                        onToggle = toggleFocus,
-                        onSetRate = setRate,
-                    )
-                }
-
-                if (overdueTodos.isNotEmpty()) {
-                    item(key = "overdue_banner") {
-                        OverdueBanner(
-                            count = overdueTodos.size,
-                            onPostponeAll = {
-                                TodoHaptics.confirm(view)
-                                postponeIds(overdueTodos.map { it.id }.toSet())
-                            },
+        ) { page ->
+            val pageListState = when (page) {
+                0 -> todayListState
+                1 -> weekListState
+                else -> futureListState
+            }
+            LazyColumn(
+                state = pageListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = bottomPadding),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (page == 0) {
+                    item(key = "focus_card") {
+                        FocusControlCard(
+                            tracker = settings.focusTracker,
+                            onToggle = toggleFocus,
+                            onSetRate = setRate,
                         )
                     }
-                }
 
-                item(key = "today_todos_card") {
-                    if (todayPending.isEmpty()) {
-                        EmptyTodoCard(
-                            doneCount = todayCompleted.size,
-                            weekCount = weekPending.size,
-                            onGoWeek = { onRangeChange(1) },
-                        )
-                    } else {
-                        TodoGroupPaperCard(
-                            tasks = todayPending,
-                            byId = byId,
-                            planTitles = planTitles,
-                            todayKey = today,
-                            todayDate = todayDate,
-                            range = 0,
-                            onEdit = edit,
-                            onToggle = toggle,
-                            onReschedule = reschedule,
-                            onMoveToToday = null,
-                            onDelete = null,
-                        )
-                    }
-                }
-
-                if (todayCompleted.isNotEmpty()) {
-                    item(key = "today_completed") {
-                        CollapsibleCompletedCard(
-                            completed = todayCompleted,
-                            expanded = doneExpanded,
-                            onToggleExpand = {
-                                TodoHaptics.tick(view)
-                                doneExpanded = !doneExpanded
-                            },
-                            byId = byId,
-                            planTitles = planTitles,
-                            todayKey = today,
-                            todayDate = todayDate,
-                            onEdit = edit,
-                            onToggle = toggle,
-                            onReschedule = reschedule,
-                        )
-                    }
-                }
-
-                // Daily Habits section
-                item(key = "habits_section") {
-                    DailyHabitsCard(
-                        habits = scheduledHabits,
-                        completedCount = habitSummary.completedCount,
-                        totalCount = habitSummary.totalCount,
-                        todayKey = today,
-                        onManageHabits = manageHabits,
-                        onToggleHabit = checkHabit,
-                        onUpdateHabitReminder = updateHabitReminder,
-                    )
-                }
-
-                // Tonight's Reflections section
-                item(key = "reflections_header") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp, start = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "今晚反思",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.onBackground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        CompactTimePill(
-                            value = settings.reflectionReminderTime,
-                            onChange = setReminder,
-                            emptyLabel = "晚间提醒",
-                            dialogTitle = "晚间反思提醒",
-                            defaultHour = 21,
-                            defaultMinute = 30,
-                        )
-                        TextButton(
-                            onClick = {
-                                TodoHaptics.tap(view)
-                                manageReflections()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = "管理主题",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.onSurfaceVariant,
+                    if (overdueTodos.isNotEmpty()) {
+                        item(key = "overdue_banner") {
+                            OverdueBanner(
+                                count = overdueTodos.size,
+                                onPostponeAll = {
+                                    TodoHaptics.confirm(view)
+                                    postponeIds(overdueTodos.map { it.id }.toSet())
+                                },
                             )
                         }
                     }
-                }
 
-                if (topics.isEmpty()) {
-                    item(key = "reflections_empty") {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = colors.surface,
-                            contentColor = colors.onSurface,
-                            border = BorderStroke(0.5.dp, colors.outlineVariant),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "还没有反思主题，点「管理主题」创建每日复盘问题。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                    item(key = "today_todos_card") {
+                        if (todayPending.isEmpty()) {
+                            EmptyTodoCard(
+                                doneCount = todayCompleted.size,
+                                weekCount = weekPending.size,
+                                onGoWeek = {
+                                    onRangeChange(1)
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                },
+                            )
+                        } else {
+                            TodoGroupPaperCard(
+                                tasks = todayPending,
+                                byId = byId,
+                                planTitles = planTitles,
+                                todayKey = today,
+                                todayDate = todayDate,
+                                range = 0,
+                                onEdit = edit,
+                                onToggle = toggle,
+                                onReschedule = reschedule,
+                                onMoveToToday = null,
+                                onDelete = null,
+                            )
                         }
                     }
-                } else {
-                    items(topics, key = { "topic:" + it.id }) { topic ->
-                        val entry = journals
-                            .activeEntries()
-                            .filter { it.topicId == topic.id && it.dateKey == today }
-                            .maxByOrNull { it.updatedAt }
-                        ReflectionInput(
-                            topic = topic,
-                            day = today,
-                            entry = entry,
-                            drafts = reflectionDrafts,
-                            save = { content -> saveReflection(topic.id, content) },
+
+                    if (todayCompleted.isNotEmpty()) {
+                        item(key = "today_completed") {
+                            CollapsibleCompletedCard(
+                                completed = todayCompleted,
+                                expanded = doneExpanded,
+                                onToggleExpand = {
+                                    TodoHaptics.tick(view)
+                                    doneExpanded = !doneExpanded
+                                },
+                                byId = byId,
+                                planTitles = planTitles,
+                                todayKey = today,
+                                todayDate = todayDate,
+                                onEdit = edit,
+                                onToggle = toggle,
+                                onReschedule = reschedule,
+                            )
+                        }
+                    }
+
+                    // Daily Habits section
+                    item(key = "habits_section") {
+                        DailyHabitsCard(
+                            habits = scheduledHabits,
+                            completedCount = habitSummary.completedCount,
+                            totalCount = habitSummary.totalCount,
+                            todayKey = today,
+                            onManageHabits = manageHabits,
+                            onToggleHabit = checkHabit,
+                            onUpdateHabitReminder = updateHabitReminder,
                         )
                     }
-                }
-            } else {
-                // Range 1 (本周) or Range 2 (未来)
-                if (rangeSections.isEmpty()) {
-                    item(key = "range_empty_$range") {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = colors.surface,
-                            contentColor = colors.onSurface,
-                            border = BorderStroke(0.5.dp, colors.outlineVariant),
-                            modifier = Modifier.fillMaxWidth(),
+
+                    // Tonight's Reflections section
+                    item(key = "reflections_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, start = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 24.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            Text(
+                                text = "今晚反思",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onBackground,
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactTimePill(
+                                value = settings.reflectionReminderTime,
+                                onChange = setReminder,
+                                emptyLabel = "晚间提醒",
+                                dialogTitle = "晚间反思提醒",
+                                defaultHour = 21,
+                                defaultMinute = 30,
+                            )
+                            TextButton(
+                                onClick = {
+                                    TodoHaptics.tap(view)
+                                    manageReflections()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             ) {
                                 Text(
-                                    text = if (range == 1) "本周暂无待办安排" else "未来暂无待办安排",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.onSurface,
-                                )
-                                Text(
-                                    text = "点击右下角「+」即可快速安排新任务。",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "管理主题",
+                                    style = MaterialTheme.typography.labelLarge,
                                     color = colors.onSurfaceVariant,
                                 )
                             }
                         }
                     }
-                } else {
-                    rangeSections.forEach { (sectionLabel, sectionTasks) ->
-                        item(key = "sec_${range}_$sectionLabel") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                    if (topics.isEmpty()) {
+                        item(key = "reflections_empty") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.surface,
+                                contentColor = colors.onSurface,
+                                border = BorderStroke(0.5.dp, colors.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 4.dp),
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = sectionLabel,
+                                        text = "还没有反思主题，点「管理主题」创建每日复盘问题。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(topics, key = { "topic:" + it.id }) { topic ->
+                            val entry = journals
+                                .activeEntries()
+                                .filter { it.topicId == topic.id && it.dateKey == today }
+                                .maxByOrNull { it.updatedAt }
+                            ReflectionInput(
+                                topic = topic,
+                                day = today,
+                                entry = entry,
+                                drafts = reflectionDrafts,
+                                save = { content -> saveReflection(topic.id, content) },
+                            )
+                        }
+                    }
+                } else {
+                    val pageSections = if (page == 1) weekSections else futureSections
+                    if (pageSections.isEmpty()) {
+                        item(key = "range_empty_$page") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.surface,
+                                contentColor = colors.onSurface,
+                                border = BorderStroke(0.5.dp, colors.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 24.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = if (page == 1) "本周暂无待办安排" else "未来暂无待办安排",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = colors.onBackground,
+                                        color = colors.onSurface,
                                     )
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = studio.surfaceSubtle,
-                                        contentColor = colors.onSurfaceVariant,
+                                    Text(
+                                        text = "点击上方「+」即可快速安排新任务。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        pageSections.forEach { (sectionLabel, sectionTasks) ->
+                            item(key = "sec_${page}_$sectionLabel") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
-                                            text = "${sectionTasks.size}",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = sectionLabel,
+                                            style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = colors.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            color = colors.onBackground,
                                         )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = studio.surfaceSubtle,
+                                            contentColor = colors.onSurfaceVariant,
+                                        ) {
+                                            Text(
+                                                text = "${sectionTasks.size}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     }
+                                    TodoGroupPaperCard(
+                                        tasks = sectionTasks,
+                                        byId = byId,
+                                        planTitles = planTitles,
+                                        todayKey = today,
+                                        todayDate = todayDate,
+                                        range = page,
+                                        onEdit = edit,
+                                        onToggle = toggle,
+                                        onReschedule = reschedule,
+                                        onMoveToToday = { task, childIds ->
+                                            TodoHaptics.confirm(view)
+                                            postponeIds(setOf(task.id) + childIds)
+                                        },
+                                        onDelete = deleteTodo,
+                                    )
                                 }
-                                TodoGroupPaperCard(
-                                    tasks = sectionTasks,
-                                    byId = byId,
-                                    planTitles = planTitles,
-                                    todayKey = today,
-                                    todayDate = todayDate,
-                                    range = range,
-                                    onEdit = edit,
-                                    onToggle = toggle,
-                                    onReschedule = reschedule,
-                                    onMoveToToday = { task, childIds ->
-                                        TodoHaptics.confirm(view)
-                                        postponeIds(setOf(task.id) + childIds)
-                                    },
-                                    onDelete = deleteTodo,
-                                )
                             }
                         }
                     }
@@ -600,9 +673,9 @@ private fun EmptyTodoCard(
                 )
                 Text(
                     text = if (doneCount > 0) {
-                        "已完成 $doneCount 项，点右下角 + 随时补充"
+                        "已完成 $doneCount 项，点上方 + 随时补充"
                     } else {
-                        "点右下角 + 记一件，或从本周安排里挑几项"
+                        "点上方 + 记一件，或右滑从本周安排里挑几项"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,

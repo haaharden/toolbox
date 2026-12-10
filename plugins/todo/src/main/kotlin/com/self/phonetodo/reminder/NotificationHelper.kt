@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.self.phonetodo.data.UsageRepository
+import com.self.phonetodo.model.MealType
 import com.self.phonetodo.model.PhoneTodoComponentNames
 import com.self.phonetodo.model.RepeatKind
 import com.self.phonetodo.model.Todo
@@ -32,6 +33,7 @@ object NotificationHelper {
     private const val LEGACY_NOTIFICATION_ID_FOREGROUND = 1001
     const val NOTIFICATION_ID_UNLOCK_FALLBACK = 1002
     const val NOTIFICATION_ID_MEMO_TIDY = 1004
+    private const val NOTIFICATION_ID_MEAL_BASE = 1100
     private const val BRAND_COLOR = 0xFF0F6B5B.toInt()
     internal const val STRONG_ALERT_MAX_DELAY_MS = 30 * 60_000L
 
@@ -321,12 +323,61 @@ object NotificationHelper {
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setLocalOnly(false)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
         return runCatching { nm.notify(id, builder.build()) }.isSuccess
     }
+
+    fun showMealReminderNotification(
+        context: Context,
+        mealType: MealType,
+    ): Boolean {
+        val appCtx = context.applicationContext
+        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.areNotificationsEnabled()) return false
+        val channel = nm.getNotificationChannel(CHANNEL_REMINDER)
+        if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+
+        val notifId = notificationIdForMeal(mealType)
+        val openIntent = PendingIntent.getActivity(
+            appCtx,
+            notifId,
+            Intent().apply {
+                setClassName(appCtx.packageName, PhoneTodoComponentNames.MAIN_ACTIVITY)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("toolbox_plugin", "todo")
+                putExtra(PhoneTodoComponentNames.EXTRA_OPEN_TAB, "meals")
+                putExtra(PhoneTodoComponentNames.EXTRA_MEAL_CAPTURE_TYPE, mealType.key)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val title = "${mealType.label}拍照提醒 · 点击直接拍照记录"
+        val body = "拍一张${mealType.label}照片，自动压缩并同步至饮食记录"
+        val builder = NotificationCompat.Builder(appCtx, CHANNEL_REMINDER)
+            .setSmallIcon(smallIconRes())
+            .setColor(BRAND_COLOR)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setLocalOnly(false)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+        return runCatching { nm.notify(notifId, builder.build()) }.isSuccess
+    }
+
+    fun cancelMealReminderNotification(context: Context, mealType: MealType) {
+        val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { nm.cancel(notificationIdForMeal(mealType)) }
+    }
+
+    fun notificationIdForMeal(mealType: MealType): Int = NOTIFICATION_ID_MEAL_BASE + mealType.ordinal + 1
 
     fun sendTestNotification(context: Context, strong: Boolean) {
         val sample = Todo(
