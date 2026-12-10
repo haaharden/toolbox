@@ -24,13 +24,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -84,6 +85,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,6 +104,7 @@ import com.self.phonetodo.model.MealType
 import com.self.phonetodo.ui.components.CompactTimePill
 import com.self.phonetodo.ui.components.DaySelector
 import com.self.phonetodo.ui.components.EditorSheetContainer
+import com.self.phonetodo.ui.components.EditorSheetController
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
 import com.self.phonetodo.ui.theme.studioColors
@@ -124,7 +127,6 @@ internal fun MealsScreenContent(
     onSelectDateKey: (String) -> Unit,
     isSyncing: Boolean,
     hasGithubToken: Boolean,
-    savedWebhookUrl: String,
     lastSyncStatus: String,
     bottomPadding: Dp = 104.dp,
     resolveImageFile: (MealRecord) -> File? = { null },
@@ -133,7 +135,7 @@ internal fun MealsScreenContent(
     onUpdateNote: (mealId: String, note: String) -> Unit,
     onDeleteMeal: (mealId: String) -> Unit,
     onSetMealReminder: (MealType, String?) -> Unit,
-    onSaveSyncConfig: (repo: String, webhookUrl: String) -> Result<String>,
+    onOpenSettings: () -> Unit,
     onSyncNow: (dateKey: String) -> Unit,
 ) {
     val view = LocalView.current
@@ -159,7 +161,6 @@ internal fun MealsScreenContent(
         }
     }
 
-    var showSettingsSheet by remember { mutableStateOf(false) }
     var editingNoteRecord by remember { mutableStateOf<MealRecord?>(null) }
     var pendingDeleteRecord by remember { mutableStateOf<MealRecord?>(null) }
     var viewerFile by remember { mutableStateOf<File?>(null) }
@@ -319,7 +320,7 @@ internal fun MealsScreenContent(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 TodoHaptics.tap(view)
-                                showSettingsSheet = true
+                                onOpenSettings()
                             },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -373,17 +374,6 @@ internal fun MealsScreenContent(
                     )
                 }
             }
-        }
-
-        if (showSettingsSheet) {
-            MealSettingsSheet(
-                settings = settings,
-                hasGithubToken = hasGithubToken,
-                savedWebhookUrl = savedWebhookUrl,
-                onSetMealReminder = onSetMealReminder,
-                onSaveSyncConfig = onSaveSyncConfig,
-                onDismiss = { showSettingsSheet = false },
-            )
         }
     }
 
@@ -1070,7 +1060,7 @@ private fun CompactActionChip(
 }
 
 @Composable
-private fun MealSettingsSheet(
+internal fun MealSettingsSheet(
     settings: AppSettings,
     hasGithubToken: Boolean,
     savedWebhookUrl: String,
@@ -1087,9 +1077,21 @@ private fun MealSettingsSheet(
     var webhookVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    fun submitSyncConfig(ctrl: EditorSheetController) {
+        if (ctrl.isClosing) return
+        TodoHaptics.confirm(view)
+        val res = onSaveSyncConfig(repoInput, webhookInput)
+        res.onSuccess {
+            ctrl.closeWithAnimation(onDismiss)
+        }.onFailure { err ->
+            errorMessage = err.message ?: "配置无效"
+        }
+    }
+
     EditorSheetContainer(
-        topInsetPadding = 64.dp,
+        topInsetPadding = 48.dp,
         initialHeightDp = 520.dp,
+        surfaceModifier = Modifier.imePadding(),
         onAutoSaveAndClose = { ctrl -> ctrl.closeWithAnimation(onDismiss) },
         headerContent = { ctrl ->
             Row(
@@ -1097,12 +1099,15 @@ private fun MealSettingsSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = "饮食提醒与同步设置",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 IconButton(
                     onClick = { ctrl.closeWithAnimation(onDismiss) },
@@ -1122,8 +1127,6 @@ private fun MealSettingsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .imePadding()
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -1203,6 +1206,7 @@ private fun MealSettingsSheet(
                     label = { Text("饮食同步私有库 (owner/repo)") },
                     placeholder = { Text(MealEngine.DEFAULT_MEAL_SYNC_REPO) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     shape = RoundedCornerShape(14.dp),
                     colors = warmStudioTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
@@ -1218,6 +1222,8 @@ private fun MealSettingsSheet(
                     placeholder = { Text("https://...（加密保存，传完照片自动唤醒分析）") },
                     singleLine = true,
                     visualTransformation = if (webhookVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitSyncConfig(ctrl) }),
                     trailingIcon = {
                         IconButton(onClick = { webhookVisible = !webhookVisible }) {
                             Icon(
@@ -1230,30 +1236,26 @@ private fun MealSettingsSheet(
                     colors = warmStudioTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-
-                if (!errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = errorMessage!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = studio.danger,
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        TodoHaptics.confirm(view)
-                        val res = onSaveSyncConfig(repoInput, webhookInput)
-                        res.onSuccess {
-                            ctrl.closeWithAnimation(onDismiss)
-                        }.onFailure { err ->
-                            errorMessage = err.message ?: "配置无效"
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("保存同步配置", fontWeight = FontWeight.SemiBold)
-                }
+            }
+        },
+        footerContent = { ctrl ->
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = studio.danger,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+            Button(
+                enabled = !ctrl.isClosing,
+                onClick = { submitSyncConfig(ctrl) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text("保存同步配置", fontWeight = FontWeight.SemiBold)
             }
         },
     )

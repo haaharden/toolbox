@@ -772,7 +772,7 @@ fun RewardItemEditorSheet(
     }
 
     EditorSheetContainer(
-        topInsetPadding = 96.dp,
+        topInsetPadding = 64.dp,
         initialHeightDp = 500.dp,
         surfaceModifier = Modifier.imePadding(),
         onAutoSaveAndClose = { controller -> autoSaveAndClose(controller) },
@@ -816,15 +816,14 @@ fun RewardItemEditorSheet(
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
         },
-        bodyContent = { controller ->
+        bodyContent = { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 4.dp, bottom = 20.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedTextField(
@@ -931,24 +930,25 @@ fun RewardItemEditorSheet(
                         }
                     }
                 }
-
-                val parsedCost = costText.toIntOrNull() ?: 0
-                Button(
-                    enabled = name.isNotBlank() && parsedCost > 0 && !controller.isClosing,
-                    onClick = {
-                        val item = buildItemOrNull() ?: return@Button
-                        draftResolved = true
-                        TodoHaptics.confirm(view)
-                        if (initial == null || hasChanges()) onSave(initial, item, false)
-                        controller.closeWithAnimation(onDismiss)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                ) {
-                    Text(if (editing == null) "添加奖励" else "保存", fontWeight = FontWeight.SemiBold)
-                }
+            }
+        },
+        footerContent = { controller ->
+            val parsedCost = costText.toIntOrNull() ?: 0
+            Button(
+                enabled = name.isNotBlank() && parsedCost > 0 && !controller.isClosing,
+                onClick = {
+                    val item = buildItemOrNull() ?: return@Button
+                    draftResolved = true
+                    TodoHaptics.confirm(view)
+                    if (initial == null || hasChanges()) onSave(initial, item, false)
+                    controller.closeWithAnimation(onDismiss)
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text(if (editing == null) "添加奖励" else "保存", fontWeight = FontWeight.SemiBold)
             }
         },
     )

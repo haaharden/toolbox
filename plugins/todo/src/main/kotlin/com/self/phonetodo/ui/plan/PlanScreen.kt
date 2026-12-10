@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,12 +51,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,12 +71,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.self.phonetodo.data.TodoRepository
-import com.self.phonetodo.domain.editedField
 import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanMilestone
 import com.self.phonetodo.model.PlanStatus
 import com.self.phonetodo.ui.components.AnimatedTodoCheckbox
 import com.self.phonetodo.ui.components.EditorSheetContainer
+import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.PointsField
 import com.self.phonetodo.ui.components.SubtaskCheckbox
 import com.self.phonetodo.ui.components.TodoHaptics
@@ -97,6 +97,10 @@ internal fun PlanScreen(
     expandSubplansByDefault: Boolean = false,
     openCreateTrigger: Int = 0,
     bottomPadding: Dp = 108.dp,
+    selectedCategoryId: String?,
+    onSelectCategory: (String?) -> Unit,
+    onOpenPlanEditor: (Plan) -> Unit,
+    onRequestDeletePlan: (Plan) -> Unit,
     send: (Plan) -> Unit,
 ) {
     val data by repository.data.collectAsState()
@@ -115,29 +119,13 @@ internal fun PlanScreen(
         expandSubplansByDefault = expandSubplansByDefault,
         openCreateTrigger = openCreateTrigger,
         bottomPadding = bottomPadding,
+        selectedCategoryId = selectedCategoryId,
+        onSelectCategory = onSelectCategory,
         onToggleDone = { repository.togglePlanDone(it) },
         onSendToToday = send,
         onMoveUp = { id, siblings -> repository.movePlanUp(id, siblings) },
-        onCreatePlan = { title, note, parentId, points, milestones ->
-            repository.addPlan(
-                title = title,
-                note = note,
-                parentId = parentId,
-                rewardPoints = points,
-                milestones = milestones,
-            )
-        },
-        onUpdatePlan = { initial, title, note, points, milestones ->
-            repository.updatePlan(initial.id) { current ->
-                current.copy(
-                    title = editedField(initial.title, title.trim(), current.title),
-                    note = editedField(initial.note, note.trim(), current.note),
-                    rewardPoints = editedField(initial.rewardPoints, points, current.rewardPoints),
-                    milestones = editedField(initial.milestones, milestones, current.milestones),
-                )
-            }
-        },
-        onDeletePlan = { repository.deletePlan(it) },
+        onOpenPlanEditor = onOpenPlanEditor,
+        onRequestDeletePlan = onRequestDeletePlan,
     )
 }
 
@@ -147,12 +135,13 @@ internal fun PlanScreenContent(
     expandSubplansByDefault: Boolean,
     openCreateTrigger: Int,
     bottomPadding: Dp,
+    selectedCategoryId: String? = null,
+    onSelectCategory: (String?) -> Unit = {},
     onToggleDone: (String) -> Unit,
     onSendToToday: (Plan) -> Unit,
     onMoveUp: (String, List<String>) -> Unit,
-    onCreatePlan: (title: String, note: String, parentId: String?, points: Int, milestones: List<PlanMilestone>) -> Plan?,
-    onUpdatePlan: (initial: Plan, title: String, note: String, points: Int, milestones: List<PlanMilestone>) -> Unit,
-    onDeletePlan: (String) -> Unit,
+    onOpenPlanEditor: (Plan) -> Unit,
+    onRequestDeletePlan: (Plan) -> Unit,
 ) {
     val view = LocalView.current
     val colors = MaterialTheme.colorScheme
@@ -162,11 +151,8 @@ internal fun PlanScreenContent(
     val categories = remember(plans) { plans.filter { it.parentId == null } }
     val childrenByParent = remember(plans) { plans.filter { it.parentId != null }.groupBy { it.parentId!! } }
 
-    var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
     val activeCategory = categories.firstOrNull { it.id == selectedCategoryId } ?: categories.firstOrNull()
     var toggledSubplanIds by remember(expandSubplansByDefault) { mutableStateOf(setOf<String>()) }
-    var editingDraft by remember { mutableStateOf<Plan?>(null) }
-    var pendingDeletePlan by remember { mutableStateOf<Plan?>(null) }
     var handledCreateTrigger by remember { mutableStateOf(openCreateTrigger) }
 
     fun isSubplansExpanded(planId: String): Boolean = (planId in toggledSubplanIds) xor expandSubplansByDefault
@@ -179,7 +165,7 @@ internal fun PlanScreenContent(
     LaunchedEffect(openCreateTrigger) {
         if (openCreateTrigger > handledCreateTrigger) {
             handledCreateTrigger = openCreateTrigger
-            editingDraft = Plan(id = "", title = "", parentId = activeCategory?.id)
+            onOpenPlanEditor(Plan(id = "", title = "", parentId = activeCategory?.id))
         }
     }
 
@@ -209,7 +195,7 @@ internal fun PlanScreenContent(
                             selected = selected,
                             onClick = {
                                 TodoHaptics.tick(view)
-                                selectedCategoryId = cat.id
+                                onSelectCategory(cat.id)
                             },
                             label = {
                                 Text(
@@ -232,7 +218,7 @@ internal fun PlanScreenContent(
                             .clip(RoundedCornerShape(999.dp))
                             .clickable {
                                 TodoHaptics.tick(view)
-                                editingDraft = Plan(id = "", title = "", parentId = null)
+                                onOpenPlanEditor(Plan(id = "", title = "", parentId = null))
                             },
                     ) {
                         Row(
@@ -301,7 +287,7 @@ internal fun PlanScreenContent(
                             Button(
                                 onClick = {
                                     TodoHaptics.confirm(view)
-                                    editingDraft = Plan(id = "", title = "", parentId = null)
+                                    onOpenPlanEditor(Plan(id = "", title = "", parentId = null))
                                 },
                                 shape = RoundedCornerShape(12.dp),
                             ) {
@@ -375,7 +361,7 @@ internal fun PlanScreenContent(
                                 IconButton(
                                     onClick = {
                                         TodoHaptics.tap(view)
-                                        editingDraft = activeCategory
+                                        onOpenPlanEditor(activeCategory)
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
@@ -389,7 +375,7 @@ internal fun PlanScreenContent(
                                 IconButton(
                                     onClick = {
                                         TodoHaptics.tick(view)
-                                        pendingDeletePlan = activeCategory
+                                        onRequestDeletePlan(activeCategory)
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
@@ -437,7 +423,7 @@ internal fun PlanScreenContent(
                                         .clip(RoundedCornerShape(999.dp))
                                         .clickable {
                                             TodoHaptics.confirm(view)
-                                            editingDraft = Plan(id = "", title = "", parentId = activeCategory.id)
+                                            onOpenPlanEditor(Plan(id = "", title = "", parentId = activeCategory.id))
                                         },
                                 ) {
                                     Row(
@@ -480,7 +466,7 @@ internal fun PlanScreenContent(
                                     .fillMaxWidth()
                                     .clickable {
                                         TodoHaptics.tap(view)
-                                        editingDraft = Plan(id = "", title = "", parentId = activeCategory.id)
+                                        onOpenPlanEditor(Plan(id = "", title = "", parentId = activeCategory.id))
                                     }
                                     .padding(horizontal = 16.dp, vertical = 18.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -512,7 +498,7 @@ internal fun PlanScreenContent(
                             onToggleExpand = { toggleSubplansExpanded(plan.id) },
                             onEditPlan = { target ->
                                 TodoHaptics.tap(view)
-                                editingDraft = target
+                                onOpenPlanEditor(target)
                             },
                             onToggleDone = onToggleDone,
                             onSendToToday = onSendToToday,
@@ -520,76 +506,56 @@ internal fun PlanScreenContent(
                             onMoveSubUp = { subId -> onMoveUp(subId, subs.map { it.id }) },
                             onAddSubPlan = {
                                 TodoHaptics.tap(view)
-                                editingDraft = Plan(id = "", title = "", parentId = plan.id)
+                                onOpenPlanEditor(Plan(id = "", title = "", parentId = plan.id))
                             },
                         )
                     }
                 }
             }
         }
-
-        // Warm Studio Bottom Sheet Editor (replaces AlertDialog)
-        editingDraft?.let { draft ->
-            PlanEditorSheet(
-                draft = draft,
-                isCategory = draft.parentId == null,
-                onDismiss = { editingDraft = null },
-                onSave = { title, note, points, milestones ->
-                    if (draft.id.isEmpty()) {
-                        val created = onCreatePlan(title, note, draft.parentId, points, milestones)
-                        if (draft.parentId == null && created != null) {
-                            selectedCategoryId = created.id
-                        }
-                    } else {
-                        onUpdatePlan(draft, title, note, points, milestones)
-                    }
-                    editingDraft = null
-                },
-                onRequestDelete = if (draft.id.isNotEmpty()) {
-                    {
-                        editingDraft = null
-                        pendingDeletePlan = draft
-                    }
-                } else {
-                    null
-                },
-            )
-        }
     }
+}
 
-    // Delete confirmation dialog explicitly listing affected child count
-    pendingDeletePlan?.let { target ->
-        val directChildren = childrenByParent[target.id].orEmpty()
-        val grandChildrenCount = directChildren.sumOf { childrenByParent[it.id].orEmpty().size }
-        val totalDescendants = directChildren.size + grandChildrenCount
-        val titleText = if (target.parentId == null) "删除分类" else "删除规划"
-        val bodyText = if (totalDescendants > 0) {
-            "「${target.title}」下还有 $totalDescendants 项子内容，删除后将一并移除，确定继续吗？"
-        } else {
-            "确定删除「${target.title}」吗？"
-        }
-        WarmStudioAlertDialog(
-            onDismissRequest = { pendingDeletePlan = null },
-            title = { Text(titleText) },
-            text = { Text(bodyText) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        TodoHaptics.confirm(view)
-                        onDeletePlan(target.id)
-                        pendingDeletePlan = null
-                    },
-                ) {
-                    Text("删除", color = colors.error, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeletePlan = null }) {
-                    Text("取消", color = colors.onSurfaceVariant)
-                }
-            },
-        )
+@Composable
+internal fun PlanDeleteConfirmDialog(
+    target: Plan,
+    plans: List<Plan>,
+    onConfirmDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val view = LocalView.current
+    val colors = MaterialTheme.colorScheme
+    val childrenByParent = remember(plans) { plans.filter { it.parentId != null }.groupBy { it.parentId!! } }
+    val directChildren = childrenByParent[target.id].orEmpty()
+    val grandChildrenCount = directChildren.sumOf { childrenByParent[it.id].orEmpty().size }
+    val totalDescendants = directChildren.size + grandChildrenCount
+    val titleText = if (target.parentId == null) "删除分类" else "删除规划"
+    val bodyText = if (totalDescendants > 0) {
+        "「${target.title}」下还有 $totalDescendants 项子内容，删除后将一并移除，确定继续吗？"
+    } else {
+        "确定删除「${target.title}」吗？"
     }
+    WarmStudioAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(titleText) },
+        text = { Text(bodyText) },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    TodoHaptics.confirm(view)
+                    onConfirmDelete(target.id)
+                    onDismiss()
+                },
+            ) {
+                Text("删除", color = colors.error, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.onSurfaceVariant)
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -930,7 +896,7 @@ private fun SubPlanRow(
 }
 
 @Composable
-private fun PlanEditorSheet(
+internal fun PlanEditorSheet(
     draft: Plan,
     isCategory: Boolean,
     onDismiss: () -> Unit,
@@ -950,28 +916,56 @@ private fun PlanEditorSheet(
     val parsedPoints = parsePointsInput(points)
     val canSave = title.isNotBlank() && parsedPoints != null
 
-    fun addMilestoneIfAny() {
+    fun collectMilestonesWithDraft(): List<PlanMilestone> {
         val clean = newMilestoneTitle.trim()
-        if (clean.isNotEmpty()) {
-            milestones = milestones + PlanMilestone(id = "ms_${UUID.randomUUID()}", title = clean, done = false)
+        return if (clean.isNotEmpty()) {
+            val updated = milestones + PlanMilestone(id = "ms_${UUID.randomUUID()}", title = clean, done = false)
+            milestones = updated
             newMilestoneTitle = ""
+            updated
+        } else {
+            milestones
         }
     }
 
+    fun hasChanges(): Boolean {
+        if (draft.id.isEmpty()) {
+            return title.trim().isNotEmpty() || note.trim().isNotEmpty() || milestones.isNotEmpty() || newMilestoneTitle.trim().isNotEmpty()
+        }
+        return title.trim() != draft.title.trim() ||
+            note.trim() != draft.note.trim() ||
+            parsePointsInput(points) != draft.rewardPoints ||
+            milestones != draft.milestones ||
+            newMilestoneTitle.trim().isNotEmpty()
+    }
+
+    fun flushPendingDraft() {
+        if (savedOrCancelled) return
+        savedOrCancelled = true
+        val finalMilestones = collectMilestonesWithDraft()
+        val pts = parsePointsInput(points)
+        if (title.isNotBlank() && pts != null && (draft.id.isEmpty() || hasChanges())) {
+            onSave(title.trim(), note.trim(), pts, finalMilestones)
+        }
+    }
+
+    val flushRegistry = LocalEditorDraftFlushRegistry.current
+    val flushKey = remember(draft.id, draft.parentId) { Any() }
+    val latestFlush by rememberUpdatedState(::flushPendingDraft)
+    DisposableEffect(flushRegistry, flushKey) {
+        flushRegistry?.register(flushKey) { latestFlush() }
+        onDispose { flushRegistry?.unregister(flushKey) }
+    }
+
     EditorSheetContainer(
-        topInsetPadding = 92.dp,
+        topInsetPadding = 64.dp,
         initialHeightDp = 560.dp,
         surfaceModifier = Modifier.imePadding(),
         onAutoSaveAndClose = { controller ->
-            if (!savedOrCancelled) {
-                savedOrCancelled = true
-                addMilestoneIfAny()
-                val pts = parsePointsInput(points)
-                if (title.isNotBlank() && pts != null) {
-                    onSave(title.trim(), note.trim(), pts, milestones)
-                }
+            if (!controller.isClosing) {
+                flushPendingDraft()
+                controller.closeWithAnimation(onDismiss)
             }
-            controller.closeWithAnimation(onDismiss)
         },
         headerContent = { controller ->
             Row(
@@ -1010,15 +1004,14 @@ private fun PlanEditorSheet(
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
         },
-        bodyContent = { controller ->
+        bodyContent = { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 4.dp, bottom = 20.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedTextField(
@@ -1129,14 +1122,14 @@ private fun PlanEditorSheet(
                                     colors = warmStudioTextFieldColors(),
                                     shape = RoundedCornerShape(10.dp),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                    keyboardActions = KeyboardActions(onDone = { addMilestoneIfAny() }),
+                                    keyboardActions = KeyboardActions(onDone = { collectMilestonesWithDraft() }),
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(
                                     enabled = newMilestoneTitle.isNotBlank(),
                                     onClick = {
                                         TodoHaptics.tick(view)
-                                        addMilestoneIfAny()
+                                        collectMilestonesWithDraft()
                                     },
                                 ) {
                                     Text("添加")
@@ -1145,24 +1138,25 @@ private fun PlanEditorSheet(
                         }
                     }
                 }
-
-                Button(
-                    enabled = canSave && !controller.isClosing,
-                    onClick = {
-                        addMilestoneIfAny()
-                        val pts = parsePointsInput(points) ?: return@Button
-                        savedOrCancelled = true
-                        TodoHaptics.confirm(view)
-                        onSave(title.trim(), note.trim(), pts, milestones)
-                        controller.closeWithAnimation(onDismiss)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                ) {
-                    Text(if (draft.id.isEmpty()) "添加" else "保存", fontWeight = FontWeight.SemiBold)
-                }
+            }
+        },
+        footerContent = { controller ->
+            Button(
+                enabled = canSave && !controller.isClosing,
+                onClick = {
+                    val finalMilestones = collectMilestonesWithDraft()
+                    val pts = parsePointsInput(points) ?: return@Button
+                    savedOrCancelled = true
+                    TodoHaptics.confirm(view)
+                    onSave(title.trim(), note.trim(), pts, finalMilestones)
+                    controller.closeWithAnimation(onDismiss)
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text(if (draft.id.isEmpty()) "添加" else "保存", fontWeight = FontWeight.SemiBold)
             }
         },
     )

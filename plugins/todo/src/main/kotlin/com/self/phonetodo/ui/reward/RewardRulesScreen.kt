@@ -420,7 +420,7 @@ private fun RewardRuleEditorSheet(
     }
 
     EditorSheetContainer(
-        topInsetPadding = 72.dp,
+        topInsetPadding = 56.dp,
         initialHeightDp = 620.dp,
         surfaceModifier = Modifier.imePadding(),
         onAutoSaveAndClose = { controller -> autoSaveAndClose(controller) },
@@ -463,15 +463,14 @@ private fun RewardRuleEditorSheet(
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
         },
-        bodyContent = { controller ->
+        bodyContent = { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 4.dp, bottom = 20.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Trigger kind picker
@@ -813,26 +812,26 @@ private fun RewardRuleEditorSheet(
                         }
                     }
                 }
-
-                Spacer(Modifier.height(4.dp))
-                val parsedPoints = parsePointsInput(pointsText, allowNegative = kind != RewardTriggerKind.PHONE_USAGE) ?: 0
-                val pointsValid = if (kind == RewardTriggerKind.PHONE_USAGE) parsedPoints > 0 else parsedPoints != 0
-                Button(
-                    enabled = name.isNotBlank() && pointsValid && !controller.isClosing,
-                    onClick = {
-                        val built = buildRuleOrNull() ?: return@Button
-                        draftResolved = true
-                        TodoHaptics.confirm(view)
-                        if (initial == null || hasChanges()) onSave(initial, built)
-                        controller.closeWithAnimation(onDismiss)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                ) {
-                    Text("保存规则", fontWeight = FontWeight.SemiBold)
-                }
+            }
+        },
+        footerContent = { controller ->
+            val parsedPoints = parsePointsInput(pointsText, allowNegative = kind != RewardTriggerKind.PHONE_USAGE) ?: 0
+            val pointsValid = if (kind == RewardTriggerKind.PHONE_USAGE) parsedPoints > 0 else parsedPoints != 0
+            Button(
+                enabled = name.isNotBlank() && pointsValid && !controller.isClosing,
+                onClick = {
+                    val built = buildRuleOrNull() ?: return@Button
+                    draftResolved = true
+                    TodoHaptics.confirm(view)
+                    if (initial == null || hasChanges()) onSave(initial, built)
+                    controller.closeWithAnimation(onDismiss)
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text("保存规则", fontWeight = FontWeight.SemiBold)
             }
         },
     )

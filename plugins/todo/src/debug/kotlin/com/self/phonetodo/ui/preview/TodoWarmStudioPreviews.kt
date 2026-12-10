@@ -43,8 +43,11 @@ import com.self.phonetodo.model.Thought
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
 import com.self.phonetodo.ui.journal.ReflectionsScreenContent
+import com.self.phonetodo.ui.meals.MealSettingsSheet
 import com.self.phonetodo.ui.meals.MealsScreenContent
+import com.self.phonetodo.ui.plan.PlanEditorSheet
 import com.self.phonetodo.ui.plan.PlanScreenContent
+import com.self.phonetodo.ui.reward.RewardItemEditorSheet
 import com.self.phonetodo.ui.reward.RewardScreen
 import com.self.phonetodo.ui.theme.PhoneToDoTheme
 import com.self.phonetodo.ui.thought.ThoughtScreen
@@ -357,6 +360,7 @@ private fun sampleMealData(): MealData = MealData(
 private fun PreviewFrame(
     mode: ThemeMode,
     activeDockTab: MainTab? = null,
+    overlay: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     PhoneToDoTheme(themeMode = mode) {
@@ -382,6 +386,7 @@ private fun PreviewFrame(
                         )
                     }
                 }
+                overlay()
             }
         }
     }
@@ -429,9 +434,8 @@ private fun RenderPlanPreview(mode: ThemeMode) {
             onToggleDone = {},
             onSendToToday = {},
             onMoveUp = { _, _ -> },
-            onCreatePlan = { _, _, _, _, _ -> null },
-            onUpdatePlan = { _, _, _, _, _ -> },
-            onDeletePlan = {},
+            onOpenPlanEditor = {},
+            onRequestDeletePlan = {},
         )
     }
 }
@@ -447,7 +451,6 @@ private fun RenderMealsPreview(mode: ThemeMode) {
             onSelectDateKey = {},
             isSyncing = false,
             hasGithubToken = true,
-            savedWebhookUrl = "https://orca.local/webhook/health-coach",
             lastSyncStatus = "饮食记录已是最新",
             bottomPadding = 92.dp,
             resolveImageFile = { null },
@@ -456,8 +459,110 @@ private fun RenderMealsPreview(mode: ThemeMode) {
             onUpdateNote = { _, _ -> },
             onDeleteMeal = {},
             onSetMealReminder = { _, _ -> },
-            onSaveSyncConfig = { _, _ -> Result.success("已保存") },
+            onOpenSettings = {},
             onSyncNow = {},
+        )
+    }
+}
+
+@Composable
+private fun RenderMealSettingsSheetPreview(mode: ThemeMode) {
+    val settings = remember { sampleSettings() }
+    PreviewFrame(
+        mode = mode,
+        activeDockTab = MainTab.MEALS,
+        overlay = {
+            MealSettingsSheet(
+                settings = settings,
+                hasGithubToken = true,
+                savedWebhookUrl = "https://orca.local/webhook/health-coach",
+                onSetMealReminder = { _, _ -> },
+                onSaveSyncConfig = { _, _ -> Result.success("已保存") },
+                onDismiss = {},
+            )
+        },
+    ) {
+        MealsScreenContent(
+            mealData = remember { sampleMealData() },
+            settings = settings,
+            todayKey = SAMPLE_TODAY,
+            selectedDateKey = SAMPLE_TODAY,
+            onSelectDateKey = {},
+            isSyncing = false,
+            hasGithubToken = true,
+            lastSyncStatus = "饮食记录已是最新",
+            bottomPadding = 92.dp,
+            resolveImageFile = { null },
+            onCaptureCamera = {},
+            onPickGallery = {},
+            onUpdateNote = { _, _ -> },
+            onDeleteMeal = {},
+            onSetMealReminder = { _, _ -> },
+            onOpenSettings = {},
+            onSyncNow = {},
+        )
+    }
+}
+
+@Composable
+private fun RenderPlanEditorSheetPreview(mode: ThemeMode) {
+    val plans = remember { sampleTodoData().activePlans() }
+    val samplePlan = remember(plans) { plans.first { it.id == "pl_1" } }
+    PreviewFrame(
+        mode = mode,
+        activeDockTab = MainTab.PLANS,
+        overlay = {
+            PlanEditorSheet(
+                draft = samplePlan,
+                isCategory = false,
+                onDismiss = {},
+                onSave = { _, _, _, _ -> },
+                onRequestDelete = {},
+            )
+        },
+    ) {
+        PlanScreenContent(
+            plans = plans,
+            expandSubplansByDefault = true,
+            openCreateTrigger = 0,
+            bottomPadding = 92.dp,
+            onToggleDone = {},
+            onSendToToday = {},
+            onMoveUp = { _, _ -> },
+            onOpenPlanEditor = {},
+            onRequestDeletePlan = {},
+        )
+    }
+}
+
+@Composable
+private fun RenderRewardEditorSheetPreview(mode: ThemeMode) {
+    val rewards = remember { sampleRewardData() }
+    val sampleItem = remember(rewards) { rewards.rewards.first() }
+    PreviewFrame(
+        mode = mode,
+        activeDockTab = MainTab.REWARDS,
+        overlay = {
+            RewardItemEditorSheet(
+                editing = sampleItem,
+                onDismiss = {},
+                onSave = { _, _, _ -> },
+                onDelete = {},
+            )
+        },
+    ) {
+        RewardScreen(
+            rewardData = rewards,
+            todayKey = SAMPLE_TODAY,
+            bottomPadding = 92.dp,
+            onRevoke = {},
+            onAddCustomEntry = { _, _, _ -> },
+            onTriggerManualRule = {},
+            onRedeemReward = {},
+            onOpenRewardEditor = {},
+            onOpenRules = {},
+            onOpenAddManualRule = {},
+            onOpenLedger = {},
         )
     }
 }
@@ -577,3 +682,27 @@ fun RewardDarkPreview() = RenderRewardPreview(ThemeMode.DARK)
 @Preview(name = "Reward AMOLED", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable
 fun RewardAmoledPreview() = RenderRewardPreview(ThemeMode.AMOLED)
+
+@Preview(name = "Meal Settings Sheet Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun MealSettingsSheetLightPreview() = RenderMealSettingsSheetPreview(ThemeMode.LIGHT)
+
+@Preview(name = "Meal Settings Sheet Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun MealSettingsSheetDarkPreview() = RenderMealSettingsSheetPreview(ThemeMode.DARK)
+
+@Preview(name = "Plan Editor Sheet Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun PlanEditorSheetLightPreview() = RenderPlanEditorSheetPreview(ThemeMode.LIGHT)
+
+@Preview(name = "Plan Editor Sheet Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun PlanEditorSheetDarkPreview() = RenderPlanEditorSheetPreview(ThemeMode.DARK)
+
+@Preview(name = "Reward Editor Sheet Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun RewardEditorSheetLightPreview() = RenderRewardEditorSheetPreview(ThemeMode.LIGHT)
+
+@Preview(name = "Reward Editor Sheet Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun RewardEditorSheetDarkPreview() = RenderRewardEditorSheetPreview(ThemeMode.DARK)

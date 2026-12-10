@@ -18,14 +18,20 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -46,6 +52,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
@@ -129,12 +136,14 @@ fun EditorSheetContainer(
     onAutoSaveAndClose: (EditorSheetController) -> Unit,
     headerContent: @Composable ColumnScope.(EditorSheetController) -> Unit,
     bodyContent: @Composable ColumnScope.(EditorSheetController) -> Unit,
+    footerContent: (@Composable ColumnScope.(EditorSheetController) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val rootView = LocalView.current
+    val isPreview = LocalInspectionMode.current
     val studio = MaterialTheme.studioColors
 
     fun hideKeyboard() {
@@ -144,17 +153,19 @@ fun EditorSheetContainer(
         imm?.hideSoftInputFromWindow(rootView.windowToken, 0)
     }
 
-    val enterProgress = remember { Animatable(0f) }
+    val enterProgress = remember { Animatable(if (isPreview) 1f else 0f) }
     var currentDragPx by remember { mutableFloatStateOf(0f) }
     var bounceJob by remember { mutableStateOf<Job?>(null) }
     var sheetHeightPx by remember { mutableFloatStateOf(with(density) { initialHeightDp.toPx() }) }
     var isClosing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        enterProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        )
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            )
+        }
     }
 
     fun closeWithAnimation(afterClose: () -> Unit) {
@@ -294,7 +305,31 @@ fun EditorSheetContainer(
                     headerContent(controller)
                 }
 
-                bodyContent(controller)
+                if (footerContent != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                    ) {
+                        bodyContent(controller)
+                    }
+
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    ) {
+                        footerContent(controller)
+                    }
+                } else {
+                    bodyContent(controller)
+                }
             }
         }
     }

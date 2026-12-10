@@ -128,7 +128,10 @@ import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
 import com.self.phonetodo.ui.importer.ImportScreen
+import com.self.phonetodo.ui.meals.MealSettingsSheet
 import com.self.phonetodo.ui.meals.MealsScreenContent
+import com.self.phonetodo.ui.plan.PlanDeleteConfirmDialog
+import com.self.phonetodo.ui.plan.PlanEditorSheet
 import com.self.phonetodo.ui.plan.PlanScreen
 import com.self.phonetodo.ui.reward.RewardItemEditorSheet
 import com.self.phonetodo.ui.reward.RewardLedgerScreen
@@ -894,6 +897,12 @@ private fun TodoPluginRoot(
     var showRewardEditor by remember { mutableStateOf(false) }
     var editingRewardItem by remember { mutableStateOf<RewardItem?>(null) }
 
+    var selectedPlanCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingPlanDraft by remember { mutableStateOf<Plan?>(null) }
+    var pendingDeletePlan by remember { mutableStateOf<Plan?>(null) }
+
+    var showMealSettingsSheet by remember { mutableStateOf(false) }
+
     var activeViewedDay by remember { mutableStateOf(PlannerEngine.todayDayKey()) }
 
     val todayKey = remember(nowMillis) { PlannerEngine.todayDayKey(nowMillis) }
@@ -1089,6 +1098,9 @@ private fun TodoPluginRoot(
         editingThought = null
         showRewardEditor = false
         editingRewardItem = null
+        editingPlanDraft = null
+        pendingDeletePlan = null
+        showMealSettingsSheet = false
         reschedulingTodo = null
         if (!keepActiveTodo) {
             showTodoEditor = false
@@ -1157,7 +1169,7 @@ private fun TodoPluginRoot(
         }
     }
 
-    val anyEditorOpen = showTodoEditor || showThoughtEditor || showRewardEditor
+    val anyEditorOpen = showTodoEditor || showThoughtEditor || showRewardEditor || showMealSettingsSheet || editingPlanDraft != null
     BackHandler(enabled = overlayPage == OverlayPage.NONE && !anyEditorOpen && currentTab != MainTab.TODOS) {
         currentTab = MainTab.TODOS
     }
@@ -1407,6 +1419,10 @@ private fun TodoPluginRoot(
                             expandSubplansByDefault = settings.plansExpandSubplansByDefault,
                             openCreateTrigger = 0,
                             bottomPadding = pageBottomPadding,
+                            selectedCategoryId = selectedPlanCategoryId,
+                            onSelectCategory = { selectedPlanCategoryId = it },
+                            onOpenPlanEditor = { editingPlanDraft = it },
+                            onRequestDeletePlan = { pendingDeletePlan = it },
                             send = ::handleSendPlanToToday,
                         )
 
@@ -1418,7 +1434,6 @@ private fun TodoPluginRoot(
                             onSelectDateKey = { selectedMealDate = it },
                             isSyncing = isMealSyncing,
                             hasGithubToken = plugin.settingsRepository.hasGithubToken(),
-                            savedWebhookUrl = mealWebhookCache,
                             lastSyncStatus = lastMealSyncStatus,
                             bottomPadding = pageBottomPadding,
                             resolveImageFile = { plugin.mealRepository.imageFileFor(it) },
@@ -1431,22 +1446,7 @@ private fun TodoPluginRoot(
                                 plugin.mealRepository.deleteMeal(mealId)
                             },
                             onSetMealReminder = ::setMealReminderTime,
-                            onSaveSyncConfig = { rawRepo, rawWebhook ->
-                                val normalizedRepo = GithubSyncManager.normalizeRepo(rawRepo)
-                                    ?: return@MealsScreenContent Result.failure(
-                                        IllegalArgumentException("仓库格式应为 用户名/仓库名（例如 haaharden/health-meals）"),
-                                    )
-                                val validWebhook = MealEngine.validateWebhookUrl(rawWebhook)
-                                    .getOrElse { return@MealsScreenContent Result.failure(it) }
-                                plugin.settingsRepository.update { it.copy(mealSyncRepo = normalizedRepo) }
-                                plugin.settingsRepository.saveMealWebhookUrl(validWebhook)
-                                mealWebhookCache = validWebhook
-                                Toast.makeText(activity, "已保存饮食同步配置", Toast.LENGTH_SHORT).show()
-                                if (plugin.settingsRepository.hasGithubToken()) {
-                                    plugin.triggerMealSyncAsync(selectedMealDate)
-                                }
-                                Result.success("已保存")
-                            },
+                            onOpenSettings = { showMealSettingsSheet = true },
                             onSyncNow = { dateKey ->
                                 scope.launch {
                                     val res = plugin.mealSyncManager.syncPendingAndRefresh(dateKey)
@@ -2007,6 +2007,87 @@ private fun TodoPluginRoot(
                         Toast.makeText(activity, "已删除奖励项", Toast.LENGTH_SHORT).show()
                     }
                 },
+            )
+        }
+
+        val activePlanDraft = editingPlanDraft
+        if (activePlanDraft != null) {
+            val liveDraft = if (activePlanDraft.id.isNotEmpty()) {
+                activePlans.firstOrNull { it.id == activePlanDraft.id } ?: activePlanDraft
+            } else {
+                activePlanDraft
+            }
+            PlanEditorSheet(
+                draft = liveDraft,
+                isCategory = liveDraft.parentId == null,
+                onDismiss = { editingPlanDraft = null },
+                onSave = { title, note, points, milestones ->
+                    if (liveDraft.id.isEmpty()) {
+                        val created = plugin.todoRepository.addPlan(
+                            title = title,
+                            note = note,
+                            parentId = liveDraft.parentId,
+                            rewardPoints = points,
+                            milestones = milestones,
+                        )
+                        if (liveDraft.parentId == null && created != null) {
+                            selectedPlanCategoryId = created.id
+                        }
+                    } else {
+                        plugin.todoRepository.updatePlan(liveDraft.id) { current ->
+                            current.copy(
+                                title = editedField(liveDraft.title, title.trim(), current.title),
+                                note = editedField(liveDraft.note, note.trim(), current.note),
+                                rewardPoints = editedField(liveDraft.rewardPoints, points, current.rewardPoints),
+                                milestones = editedField(liveDraft.milestones, milestones, current.milestones),
+                            )
+                        }
+                    }
+                },
+                onRequestDelete = if (liveDraft.id.isNotEmpty()) {
+                    {
+                        editingPlanDraft = null
+                        pendingDeletePlan = liveDraft
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+
+        if (showMealSettingsSheet) {
+            MealSettingsSheet(
+                settings = settings,
+                hasGithubToken = plugin.settingsRepository.hasGithubToken(),
+                savedWebhookUrl = mealWebhookCache,
+                onSetMealReminder = ::setMealReminderTime,
+                onSaveSyncConfig = { rawRepo, rawWebhook ->
+                    val normalizedRepo = GithubSyncManager.normalizeRepo(rawRepo)
+                        ?: return@MealSettingsSheet Result.failure(
+                            IllegalArgumentException("仓库格式应为 用户名/仓库名（例如 haaharden/health-meals）"),
+                        )
+                    val validWebhook = MealEngine.validateWebhookUrl(rawWebhook)
+                        .getOrElse { return@MealSettingsSheet Result.failure(it) }
+                    plugin.settingsRepository.update { it.copy(mealSyncRepo = normalizedRepo) }
+                    plugin.settingsRepository.saveMealWebhookUrl(validWebhook)
+                    mealWebhookCache = validWebhook
+                    Toast.makeText(activity, "已保存饮食同步配置", Toast.LENGTH_SHORT).show()
+                    if (plugin.settingsRepository.hasGithubToken()) {
+                        plugin.triggerMealSyncAsync(selectedMealDate)
+                    }
+                    Result.success("已保存")
+                },
+                onDismiss = { showMealSettingsSheet = false },
+            )
+        }
+
+        val deletePlanTarget = pendingDeletePlan
+        if (deletePlanTarget != null) {
+            PlanDeleteConfirmDialog(
+                target = deletePlanTarget,
+                plans = activePlans,
+                onConfirmDelete = { plugin.todoRepository.deletePlan(it) },
+                onDismiss = { pendingDeletePlan = null },
             )
         }
 
