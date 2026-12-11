@@ -1,0 +1,5 @@
+# 阅读插件
+
+本模块通过 ServiceLoader 加载，使用 Android 文件选择器、插件沙箱、Android Keystore 和 Google Play services AuthorizationClient。WebView 从本地 HTTPS 拦截器加载离线资源，网页和书籍以安全内容块呈现。
+
+`src/main/assets/reader/reader.js` 和 `reader.css` 来自 desktop 仓的 `plugins/reader/src`。跨端改动一起更新两仓契约，按 desktop 插件 README 的 bundle-android 命令生成资源。Android 构建仅需 Gradle，无需访问在线阅读器或 npm。

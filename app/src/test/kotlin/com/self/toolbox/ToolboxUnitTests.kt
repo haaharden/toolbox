@@ -130,13 +130,13 @@ class ToolboxUnitTests {
     }
 
     @Test
-    fun `ServiceLoader auto-discovers Zai, Todo, and Gkd plugins in deterministic order`() {
+    fun `ServiceLoader discovers all built-in plugins in deterministic order`() {
         val discovered = discoverBuiltInPlugins(javaClass.classLoader!!)
         val ids = discovered.map { it.id }
-        assertEquals(listOf("zai", "todo", "gkd"), ids)
-        assertEquals(listOf("Zai", "待办", "去广告"), discovered.map { it.shortLabel })
+        assertEquals(listOf("zai", "todo", "gkd", "reader"), ids)
+        assertEquals(listOf("Zai", "待办", "去广告", "阅读"), discovered.map { it.shortLabel })
         assertTrue(discovered.all { !it.isActivated })
-        assertEquals(listOf("1.0.2", "1.3.2", "1.0.1"), discovered.map { it.versionName })
+        assertEquals(listOf("1.0.2", "1.3.2", "1.0.1", "1.0.0"), discovered.map { it.versionName })
     }
 
     @Test
