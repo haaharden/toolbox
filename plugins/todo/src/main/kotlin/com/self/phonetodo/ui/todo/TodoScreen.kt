@@ -95,10 +95,8 @@ import com.self.phonetodo.ui.components.applePress
 import com.self.phonetodo.ui.components.firstLineOpticalOffsets
 import com.self.phonetodo.ui.components.parsePointsInput
 import com.self.phonetodo.ui.components.TodoPageLayout
-import com.self.phonetodo.ui.reward.HomeRewardCard
-import com.self.phonetodo.ui.reward.HomeRewardPanel
 import com.self.phonetodo.ui.reward.ManualRewardDialog
-import androidx.compose.ui.window.Dialog
+import com.self.phonetodo.ui.reward.QuickScoreSection
 import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
 import com.self.phonetodo.ui.theme.contrastForegroundOn
 import com.self.phonetodo.ui.theme.habitAccentColor
@@ -136,13 +134,13 @@ internal fun TodoScreen(
     setRate: (Int) -> Unit,
     onAddCustomEntry: (String, Int, String) -> Unit,
     onTriggerManualRule: (RewardRule) -> Unit,
+    onOpenRewards: () -> Unit,
     selectDay: (String) -> Unit,
     onAddTodo: () -> Unit = {},
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
-    var showRewardPanel by rememberSaveable { mutableStateOf(false) }
     var showManualEntry by rememberSaveable { mutableStateOf(false) }
     var doneExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -325,9 +323,6 @@ internal fun TodoScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (page == 0) {
-                    item(key = "reward_card") {
-                        HomeRewardCard(rewardData, today, onOpen = { showRewardPanel = true })
-                    }
                     item(key = "focus_card") {
                         FocusControlCard(
                             tracker = settings.focusTracker,
@@ -407,7 +402,15 @@ internal fun TodoScreen(
                             onUpdateHabitReminder = updateHabitReminder,
                         )
                     }
-
+                    item(key = "quick_score") {
+                        QuickScoreSection(
+                            data = rewardData,
+                            today = today,
+                            onManual = { showManualEntry = true },
+                            onTrigger = onTriggerManualRule,
+                            onOpenRewards = onOpenRewards,
+                        )
+                    }
                 } else {
                     val pageSections = if (page == 1) weekSections else futureSections
                     if (pageSections.isEmpty()) {
@@ -464,23 +467,6 @@ internal fun TodoScreen(
                     }
                 }
             }
-        }
-    }
-    if (showRewardPanel) {
-        Dialog(onDismissRequest = { showRewardPanel = false }) {
-            HomeRewardPanel(
-                data = rewardData,
-                today = today,
-                onTrigger = { rule ->
-                    showRewardPanel = false
-                    onTriggerManualRule(rule)
-                },
-                onManual = {
-                    showRewardPanel = false
-                    showManualEntry = true
-                },
-                onDismiss = { showRewardPanel = false },
-            )
         }
     }
     if (showManualEntry) {

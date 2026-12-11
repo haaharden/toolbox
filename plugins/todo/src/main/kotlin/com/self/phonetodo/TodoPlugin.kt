@@ -1424,6 +1424,7 @@ private fun TodoPluginRoot(
                             },
                             onAddCustomEntry = ::addCustomEntry,
                             onTriggerManualRule = ::triggerManualRule,
+                            onOpenRewards = { currentTab = MainTab.REWARDS },
                             selectDay = { activeViewedDay = it },
                             onAddTodo = {
                                 returnToParentTodoId = null

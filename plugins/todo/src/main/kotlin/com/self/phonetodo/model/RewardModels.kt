@@ -116,10 +116,13 @@ data class RewardData(
 ) {
     fun activeRules(): List<RewardRule> = rules.filter { it.deletedAt == null }
     fun enabledRules(): List<RewardRule> = rules.filter { it.deletedAt == null && it.enabled }
+    fun enabledManualRules(): List<RewardRule> = enabledRules().filter { it.triggerKind == RewardTriggerKind.MANUAL_ACTION }
     fun activeRewards(): List<RewardItem> = rewards.filter { it.deletedAt == null && it.enabled }
     fun activeLedger(): List<RewardLedgerEntry> = ledger.filter { it.revokedAt == null }
 
     fun availableBalance(): Int = activeLedger().sumOf { it.pointsDelta.toLong() }.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
+    fun netPointsOn(dayKey: String): Int = activeLedger().filter { it.dayKey == dayKey }.sumOf { it.pointsDelta }
 
     fun todayEarned(dayKey: String): Int = activeLedger()
         .filter { it.dayKey == dayKey && it.pointsDelta > 0 }

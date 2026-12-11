@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,7 +78,6 @@ import androidx.compose.ui.unit.dp
 import com.self.phonetodo.model.RewardData
 import com.self.phonetodo.model.RewardItem
 import com.self.phonetodo.model.RewardRule
-import com.self.phonetodo.model.RewardTriggerKind
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
 import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
@@ -88,6 +88,8 @@ import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.parsePointsInput
 import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
 import com.self.phonetodo.ui.theme.studioColors
+import com.self.phonetodo.ui.theme.warmStudioFilterChipBorder
+import com.self.phonetodo.ui.theme.warmStudioFilterChipColors
 import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
 
 @Composable
@@ -111,9 +113,7 @@ fun RewardScreen(
     val todayNet = remember(rewardData, todayKey) {
         rewardData.netPointsOn(todayKey)
     }
-    val manualRules = remember(rewardData) {
-        rewardData.enabledRules().filter { it.triggerKind == RewardTriggerKind.MANUAL_ACTION }
-    }
+    val manualRules = remember(rewardData.rules) { rewardData.enabledManualRules() }
     val earnRules = remember(manualRules) { manualRules.filter { it.points > 0 } }
     val penaltyRules = remember(manualRules) { manualRules.filter { it.points < 0 } }
     val rewards = remember(rewardData) { rewardData.activeRewards() }
@@ -528,6 +528,7 @@ fun RewardScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ManualRewardDialog(
     onAddCustomEntry: (String, Int, String) -> Unit,
@@ -543,20 +544,32 @@ internal fun ManualRewardDialog(
         title = { Text("手动记一笔", style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PointsField(
+                    value = entryPoints,
+                    onChange = { entryPoints = it },
+                    label = "积分变动",
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (points in listOf(-10, -5, 5, 10)) {
+                        val selected = parsed == points
+                        FilterChip(
+                            selected = selected,
+                            onClick = { entryPoints = points.toString() },
+                            label = { Text(if (points > 0) "+$points" else points.toString()) },
+                            colors = warmStudioFilterChipColors(),
+                            border = warmStudioFilterChipBorder(selected),
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = entryTitle,
                     onValueChange = { entryTitle = it },
-                    label = { Text("事由") },
+                    label = { Text("事由（可选）") },
                     placeholder = { Text("例如：专注阅读 1 小时 / 熬夜扣分") },
                     singleLine = true,
                     colors = warmStudioTextFieldColors(),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
-                )
-                PointsField(
-                    value = entryPoints,
-                    onChange = { entryPoints = it },
-                    label = "积分变动（正数加分，负数扣分）",
                 )
                 OutlinedTextField(
                     value = entryDetail,
@@ -571,16 +584,15 @@ internal fun ManualRewardDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = entryTitle.isNotBlank() && parsed != null && parsed != 0,
+                enabled = parsed != null && parsed != 0,
                 onClick = {
-                    val pts = parsePointsInput(entryPoints) ?: return@TextButton
-                    if (pts != 0) {
-                        onAddCustomEntry(entryTitle.trim(), pts, entryDetail.trim())
-                        onDismiss()
-                    }
+                    val pts = parsed ?: return@TextButton
+                    val title = entryTitle.trim().ifEmpty { if (pts > 0) "自定义加分" else "自定义扣分" }
+                    onAddCustomEntry(title, pts, entryDetail.trim())
+                    onDismiss()
                 },
             ) {
-                Text("保存", fontWeight = FontWeight.SemiBold)
+                Text("确认入账", fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {

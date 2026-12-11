@@ -1,6 +1,5 @@
 package com.self.phonetodo.ui.preview
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,11 +47,10 @@ import com.self.phonetodo.ui.meals.MealSettingsSheet
 import com.self.phonetodo.ui.meals.MealsScreenContent
 import com.self.phonetodo.ui.plan.PlanEditorSheet
 import com.self.phonetodo.ui.plan.PlanScreenContent
-import com.self.phonetodo.ui.reward.HomeRewardPanel
+import com.self.phonetodo.ui.reward.QuickScoreSection
 import com.self.phonetodo.ui.reward.RewardItemEditorSheet
 import com.self.phonetodo.ui.reward.RewardScreen
 import com.self.phonetodo.ui.theme.PhoneToDoTheme
-import com.self.phonetodo.ui.theme.studioColors
 import com.self.phonetodo.ui.thought.ThoughtScreen
 import com.self.phonetodo.ui.todo.TodoScreen
 import java.time.Instant
@@ -273,6 +271,13 @@ private fun sampleThoughts(): List<Thought> = listOf(
 private fun sampleRewardData(): RewardData = RewardData(
     rules = listOf(
         RewardRule(
+            id = "r_read",
+            name = "读一章书",
+            points = 10,
+            triggerKind = RewardTriggerKind.MANUAL_ACTION,
+            createdAt = 0L,
+        ),
+        RewardRule(
             id = "r_study",
             name = "专注学习 25 分钟",
             points = 20,
@@ -407,7 +412,13 @@ private fun PreviewFrame(
 private fun RenderTodoPreview(mode: ThemeMode, range: Int = 0) {
     PreviewFrame(mode, activeDockTab = MainTab.TODOS) {
         TodoScreen(
-            data = remember { sampleTodoData() },
+            data = remember(range) {
+                val sample = sampleTodoData()
+                if (range == 0) sample.copy(
+                    todos = sample.todos.filter { it.id in setOf("t_1", "t_done", "t_week") },
+                    habits = sample.habits.take(1),
+                ) else sample
+            },
             rewardData = remember { sampleRewardData() },
             settings = remember { sampleSettings() },
             today = SAMPLE_TODAY,
@@ -426,6 +437,7 @@ private fun RenderTodoPreview(mode: ThemeMode, range: Int = 0) {
             setRate = {},
             onAddCustomEntry = { _, _, _ -> },
             onTriggerManualRule = {},
+            onOpenRewards = {},
             selectDay = {},
             onAddTodo = {},
         )
@@ -632,21 +644,17 @@ private fun RenderRewardPreview(mode: ThemeMode) {
 }
 
 @Composable
-private fun RenderHomeRewardPanelPreview(mode: ThemeMode) {
+private fun RenderQuickScorePreview(mode: ThemeMode) {
     PreviewFrame(mode) {
-        RenderTodoPreview(mode)
-        Box(
-            Modifier.fillMaxSize().background(MaterialTheme.studioColors.scrimBase.copy(alpha = 0.58f)).padding(32.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            HomeRewardPanel(sampleRewardData(), SAMPLE_TODAY, {}, {}, {})
+        Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+            QuickScoreSection(remember { sampleRewardData() }, SAMPLE_TODAY, {}, {}, {})
         }
     }
 }
 
-@Preview(name = "HomeRewardPanel Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Preview(name = "QuickScore Light", widthDp = 360, heightDp = 250, showBackground = true)
 @Composable
-fun HomeRewardPanelLightPreview() = RenderHomeRewardPanelPreview(ThemeMode.LIGHT)
+fun QuickScoreLightPreview() = RenderQuickScorePreview(ThemeMode.LIGHT)
 
 @Preview(name = "ReflectionsLastWeek Light", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable
@@ -656,9 +664,13 @@ fun ReflectionsLastWeekLightPreview() = RenderReflectionsPreview(ThemeMode.LIGHT
 @Composable
 fun ReflectionsTuesdayLightPreview() = RenderReflectionsPreview(ThemeMode.LIGHT, "2026-12-08")
 
-@Preview(name = "HomeRewardPanel Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Preview(name = "QuickScore Dark", widthDp = 412, heightDp = 250, showBackground = true)
 @Composable
-fun HomeRewardPanelDarkPreview() = RenderHomeRewardPanelPreview(ThemeMode.DARK)
+fun QuickScoreDarkPreview() = RenderQuickScorePreview(ThemeMode.DARK)
+
+@Preview(name = "QuickScore AMOLED", widthDp = 360, heightDp = 250, showBackground = true)
+@Composable
+fun QuickScoreAmoledPreview() = RenderQuickScorePreview(ThemeMode.AMOLED)
 
 @Preview(name = "ReflectionsLastWeek Dark", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable
