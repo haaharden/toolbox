@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -81,7 +80,8 @@ import com.self.phonetodo.domain.ReminderCalculator
 import com.self.phonetodo.model.AppSettings
 import com.self.phonetodo.model.FocusTracker
 import com.self.phonetodo.model.Habit
-import com.self.phonetodo.model.JournalData
+import com.self.phonetodo.model.RewardData
+import com.self.phonetodo.model.RewardRule
 import com.self.phonetodo.model.Todo
 import com.self.phonetodo.model.TodoData
 import com.self.phonetodo.ui.components.AnimatedTodoCheckbox
@@ -94,7 +94,11 @@ import com.self.phonetodo.ui.components.TodoMotion
 import com.self.phonetodo.ui.components.applePress
 import com.self.phonetodo.ui.components.firstLineOpticalOffsets
 import com.self.phonetodo.ui.components.parsePointsInput
-import com.self.phonetodo.ui.journal.ReflectionInput
+import com.self.phonetodo.ui.components.TodoPageLayout
+import com.self.phonetodo.ui.reward.HomeRewardCard
+import com.self.phonetodo.ui.reward.HomeRewardPanel
+import com.self.phonetodo.ui.reward.ManualRewardDialog
+import androidx.compose.ui.window.Dialog
 import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
 import com.self.phonetodo.ui.theme.contrastForegroundOn
 import com.self.phonetodo.ui.theme.habitAccentColor
@@ -114,13 +118,12 @@ private val WEEKDAY_CN = arrayOf("日", "一", "二", "三", "四", "五", "六"
 @Composable
 internal fun TodoScreen(
     data: TodoData,
-    journals: JournalData,
+    rewardData: RewardData,
     settings: AppSettings,
     today: String,
     range: Int,
     onRangeChange: (Int) -> Unit,
     bottomPadding: Dp = 108.dp,
-    reflectionDrafts: MutableMap<String, String> = remember { mutableMapOf() },
     edit: (Todo) -> Unit,
     toggle: (String) -> Unit,
     reschedule: (Todo) -> Unit,
@@ -131,16 +134,16 @@ internal fun TodoScreen(
     updateHabitReminder: (Habit, String?) -> Unit,
     toggleFocus: (stoppedSeconds: Long?) -> Unit,
     setRate: (Int) -> Unit,
-    setReminder: (String?) -> Unit,
-    saveReflection: (String, String) -> Unit,
-    manageReflections: () -> Unit,
+    onAddCustomEntry: (String, Int, String) -> Unit,
+    onTriggerManualRule: (RewardRule) -> Unit,
     selectDay: (String) -> Unit,
     onAddTodo: () -> Unit = {},
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
-    val studio = MaterialTheme.studioColors
+    var showRewardPanel by rememberSaveable { mutableStateOf(false) }
+    var showManualEntry by rememberSaveable { mutableStateOf(false) }
     var doneExpanded by rememberSaveable { mutableStateOf(false) }
 
     val clampedRange = range.coerceIn(0, 2)
@@ -248,12 +251,6 @@ internal fun TodoScreen(
         PlannerEngine.habitDaySummary(scheduledHabits, today)
     }
 
-    val topics = remember(journals) {
-        journals.reflectionTopics
-            .filter { !it.archived && it.deletedAt == null }
-            .sortedWith(compareBy({ it.order }, { it.createdAt }, { it.id }))
-    }
-
     val liveSegmentProgress = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
 
     Column(
@@ -264,7 +261,8 @@ internal fun TodoScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 4.dp),
+                .padding(horizontal = 18.dp).padding(top = TodoPageLayout.top)
+                .height(TodoPageLayout.toolbarHeight),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -323,10 +321,13 @@ internal fun TodoScreen(
             LazyColumn(
                 state = pageListState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = bottomPadding),
+                contentPadding = TodoPageLayout.padding(bottomPadding, top = TodoPageLayout.gap),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (page == 0) {
+                    item(key = "reward_card") {
+                        HomeRewardCard(rewardData, today, onOpen = { showRewardPanel = true })
+                    }
                     item(key = "focus_card") {
                         FocusControlCard(
                             tracker = settings.focusTracker,
@@ -407,84 +408,6 @@ internal fun TodoScreen(
                         )
                     }
 
-                    // Tonight's Reflections section
-                    item(key = "reflections_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, start = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "今晚反思",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.onBackground,
-                                modifier = Modifier.weight(1f),
-                            )
-                            CompactTimePill(
-                                value = journals.reflectionReminderTime,
-                                onChange = setReminder,
-                                emptyLabel = "晚间提醒",
-                                dialogTitle = "晚间反思提醒",
-                                defaultHour = 21,
-                                defaultMinute = 30,
-                            )
-                            TextButton(
-                                onClick = {
-                                    TodoHaptics.tap(view)
-                                    manageReflections()
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "管理主题",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-
-                    if (topics.isEmpty()) {
-                        item(key = "reflections_empty") {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = colors.surface,
-                                contentColor = colors.onSurface,
-                                border = BorderStroke(0.5.dp, colors.outlineVariant),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "还没有反思主题，点「管理主题」创建每日复盘问题。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        items(topics, key = { "topic:" + it.id }) { topic ->
-                            val entry = journals
-                                .activeEntries()
-                                .filter { it.topicId == topic.id && it.dateKey == today }
-                                .maxByOrNull { it.updatedAt }
-                            ReflectionInput(
-                                topic = topic,
-                                day = today,
-                                entry = entry,
-                                drafts = reflectionDrafts,
-                                save = { content -> saveReflection(topic.id, content) },
-                            )
-                        }
-                    }
                 } else {
                     val pageSections = if (page == 1) weekSections else futureSections
                     if (pageSections.isEmpty()) {
@@ -519,57 +442,49 @@ internal fun TodoScreen(
                     } else {
                         pageSections.forEach { (sectionLabel, sectionTasks) ->
                             item(key = "sec_${page}_$sectionLabel") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = sectionLabel,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onBackground,
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = studio.surfaceSubtle,
-                                            contentColor = colors.onSurfaceVariant,
-                                        ) {
-                                            Text(
-                                                text = "${sectionTasks.size}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
-                                    TodoGroupPaperCard(
-                                        tasks = sectionTasks,
-                                        byId = byId,
-                                        planTitles = planTitles,
-                                        todayKey = today,
-                                        todayDate = todayDate,
-                                        range = page,
-                                        onEdit = edit,
-                                        onToggle = toggle,
-                                        onReschedule = reschedule,
-                                        onMoveToToday = { task, childIds ->
-                                            TodoHaptics.confirm(view)
-                                            postponeIds(setOf(task.id) + childIds)
-                                        },
-                                        onDelete = deleteTodo,
-                                    )
-                                }
+                                TodoGroupPaperCard(
+                                    tasks = sectionTasks,
+                                    sectionLabel = sectionLabel,
+                                    byId = byId,
+                                    planTitles = planTitles,
+                                    todayKey = today,
+                                    todayDate = todayDate,
+                                    range = page,
+                                    onEdit = edit,
+                                    onToggle = toggle,
+                                    onReschedule = reschedule,
+                                    onMoveToToday = { task, childIds ->
+                                        TodoHaptics.confirm(view)
+                                        postponeIds(setOf(task.id) + childIds)
+                                    },
+                                    onDelete = deleteTodo,
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+    if (showRewardPanel) {
+        Dialog(onDismissRequest = { showRewardPanel = false }) {
+            HomeRewardPanel(
+                data = rewardData,
+                today = today,
+                onTrigger = { rule ->
+                    showRewardPanel = false
+                    onTriggerManualRule(rule)
+                },
+                onManual = {
+                    showRewardPanel = false
+                    showManualEntry = true
+                },
+                onDismiss = { showRewardPanel = false },
+            )
+        }
+    }
+    if (showManualEntry) {
+        ManualRewardDialog(onAddCustomEntry, onDismiss = { showManualEntry = false })
     }
 }
 
@@ -707,6 +622,7 @@ private fun EmptyTodoCard(
 @Composable
 private fun TodoGroupPaperCard(
     tasks: List<Todo>,
+    sectionLabel: String? = null,
     byId: Map<String, Todo>,
     planTitles: Map<String, String>,
     todayKey: String,
@@ -742,6 +658,14 @@ private fun TodoGroupPaperCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            if (sectionLabel != null) {
+                Text(
+                    "$sectionLabel · ${tasks.size}",
+                    modifier = Modifier.padding(start = 14.dp, top = 10.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurfaceVariant,
+                )
+            }
             topItems.forEachIndexed { idx, task ->
                 if (idx > 0) {
                     HorizontalDivider(

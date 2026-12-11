@@ -62,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +82,8 @@ import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
 import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.PointsField
+import com.self.phonetodo.ui.components.TodoPageLayout
+import com.self.phonetodo.ui.components.applePress
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.parsePointsInput
 import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
@@ -106,7 +109,7 @@ fun RewardScreen(
     val studio = MaterialTheme.studioColors
     val balance = remember(rewardData) { rewardData.availableBalance() }
     val todayNet = remember(rewardData, todayKey) {
-        rewardData.activeLedger().filter { it.dayKey == todayKey }.sumOf { it.pointsDelta }
+        rewardData.netPointsOn(todayKey)
     }
     val manualRules = remember(rewardData) {
         rewardData.enabledRules().filter { it.triggerKind == RewardTriggerKind.MANUAL_ACTION }
@@ -122,7 +125,7 @@ fun RewardScreen(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = bottomPadding),
+        contentPadding = TodoPageLayout.padding(bottomPadding),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 1. Hero Balance Card
@@ -274,84 +277,7 @@ fun RewardScreen(
                                         modifier = Modifier.padding(start = 54.dp, end = 14.dp),
                                     )
                                 }
-                                val isPositive = rule.points > 0
-                                val accent = if (isPositive) studio.success else studio.danger
-                                val usedCount = rewardData.todayTriggerCount(rule.id, todayKey)
-                                val limit = rule.dailyLimit
-                                val atLimit = limit != null && limit > 0 && usedCount >= limit
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(accent.copy(alpha = if (studio.isDark) 0.18f else 0.11f)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = rewardIconFor(rule.iconKey),
-                                            contentDescription = null,
-                                            tint = accent,
-                                            modifier = Modifier.size(17.dp),
-                                        )
-                                    }
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = rule.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val meta = buildString {
-                                            append(if (isPositive) "加分动作" else "扣分提醒")
-                                            if (limit != null && limit > 0) {
-                                                append(" · 今日 $usedCount/$limit")
-                                            }
-                                        }
-                                        Text(
-                                            text = meta,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (atLimit) {
-                                            studio.surfaceSubtle
-                                        } else {
-                                            accent.copy(alpha = if (studio.isDark) 0.22f else 0.13f)
-                                        },
-                                        contentColor = if (atLimit) colors.onSurfaceVariant else accent,
-                                        border = BorderStroke(
-                                            width = 0.5.dp,
-                                            color = if (atLimit) colors.outlineVariant else accent.copy(alpha = 0.32f),
-                                        ),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable(enabled = !atLimit) {
-                                                TodoHaptics.confirm(view)
-                                                onTriggerManualRule(rule)
-                                            },
-                                    ) {
-                                        Text(
-                                            text = if (atLimit) "已满" else (if (isPositive) "+${rule.points} 分" else "${rule.points} 分"),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (atLimit) colors.onSurfaceVariant else accent,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                        )
-                                    }
-                                }
+                                ManualRuleRow(rule, rewardData, todayKey, onTriggerManualRule)
                             }
                         }
                     }
@@ -598,61 +524,158 @@ fun RewardScreen(
     }
 
     if (showQuickEntryDialog) {
-        var entryTitle by remember { mutableStateOf("") }
-        var entryPoints by remember { mutableStateOf("10") }
-        var entryDetail by remember { mutableStateOf("") }
-        val parsed = parsePointsInput(entryPoints)
-        WarmStudioAlertDialog(
-            onDismissRequest = { showQuickEntryDialog = false },
-            title = { Text("手动记一笔", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = entryTitle,
-                        onValueChange = { entryTitle = it },
-                        label = { Text("事由") },
-                        placeholder = { Text("例如：专注阅读 1 小时 / 熬夜扣分") },
-                        singleLine = true,
-                        colors = warmStudioTextFieldColors(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    PointsField(
-                        value = entryPoints,
-                        onChange = { entryPoints = it },
-                        label = "积分变动（正数加分，负数扣分）",
-                    )
-                    OutlinedTextField(
-                        value = entryDetail,
-                        onValueChange = { entryDetail = it },
-                        label = { Text("备注（可选）") },
-                        singleLine = true,
-                        colors = warmStudioTextFieldColors(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+        ManualRewardDialog(onAddCustomEntry, onDismiss = { showQuickEntryDialog = false })
+    }
+}
+
+@Composable
+internal fun ManualRewardDialog(
+    onAddCustomEntry: (String, Int, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var entryTitle by rememberSaveable { mutableStateOf("") }
+    var entryPoints by rememberSaveable { mutableStateOf("10") }
+    var entryDetail by rememberSaveable { mutableStateOf("") }
+    val parsed = parsePointsInput(entryPoints)
+    WarmStudioAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动记一笔", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = entryTitle,
+                    onValueChange = { entryTitle = it },
+                    label = { Text("事由") },
+                    placeholder = { Text("例如：专注阅读 1 小时 / 熬夜扣分") },
+                    singleLine = true,
+                    colors = warmStudioTextFieldColors(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PointsField(
+                    value = entryPoints,
+                    onChange = { entryPoints = it },
+                    label = "积分变动（正数加分，负数扣分）",
+                )
+                OutlinedTextField(
+                    value = entryDetail,
+                    onValueChange = { entryDetail = it },
+                    label = { Text("备注（可选）") },
+                    singleLine = true,
+                    colors = warmStudioTextFieldColors(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = entryTitle.isNotBlank() && parsed != null && parsed != 0,
+                onClick = {
+                    val pts = parsePointsInput(entryPoints) ?: return@TextButton
+                    if (pts != 0) {
+                        onAddCustomEntry(entryTitle.trim(), pts, entryDetail.trim())
+                        onDismiss()
+                    }
+                },
+            ) {
+                Text("保存", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.onSurfaceVariant)
+            }
+        },
+    )
+}
+
+@Composable
+internal fun ManualRuleRow(
+    rule: RewardRule,
+    rewardData: RewardData,
+    todayKey: String,
+    onTrigger: (RewardRule) -> Unit,
+) {
+    val studio = MaterialTheme.studioColors
+    val colors = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val isPositive = rule.points > 0
+    val accent = if (isPositive) studio.success else studio.danger
+    val usedCount = rewardData.todayTriggerCount(rule.id, todayKey)
+    val limit = rule.dailyLimit
+    val atLimit = limit != null && limit > 0 && usedCount >= limit
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .applePress(enabled = !atLimit, hapticTick = false) {
+                TodoHaptics.confirm(view)
+                onTrigger(rule)
+            }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(accent.copy(alpha = if (studio.isDark) 0.18f else 0.11f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = rewardIconFor(rule.iconKey),
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = rule.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = buildString {
+                append(if (isPositive) "加分动作" else "扣分提醒")
+                if (limit != null && limit > 0) {
+                    append(" · 今日 $usedCount/$limit")
                 }
+            }
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (atLimit) {
+                studio.surfaceSubtle
+            } else {
+                accent.copy(alpha = if (studio.isDark) 0.22f else 0.13f)
             },
-            confirmButton = {
-                TextButton(
-                    enabled = entryTitle.isNotBlank() && parsed != null && parsed != 0,
-                    onClick = {
-                        val pts = parsePointsInput(entryPoints) ?: return@TextButton
-                        if (pts != 0) {
-                            onAddCustomEntry(entryTitle.trim(), pts, entryDetail.trim())
-                            showQuickEntryDialog = false
-                        }
-                    },
-                ) {
-                    Text("保存", fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showQuickEntryDialog = false }) {
-                    Text("取消", color = colors.onSurfaceVariant)
-                }
-            },
-        )
+            contentColor = if (atLimit) colors.onSurfaceVariant else accent,
+            border = BorderStroke(
+                width = 0.5.dp,
+                color = if (atLimit) colors.outlineVariant else accent.copy(alpha = 0.32f),
+            ),
+        ) {
+            Text(
+                text = if (atLimit) "已满" else (if (isPositive) "+${rule.points} 分" else "${rule.points} 分"),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (atLimit) colors.onSurfaceVariant else accent,
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 

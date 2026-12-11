@@ -1,5 +1,6 @@
 package com.self.phonetodo.ui.preview
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,9 +48,11 @@ import com.self.phonetodo.ui.meals.MealSettingsSheet
 import com.self.phonetodo.ui.meals.MealsScreenContent
 import com.self.phonetodo.ui.plan.PlanEditorSheet
 import com.self.phonetodo.ui.plan.PlanScreenContent
+import com.self.phonetodo.ui.reward.HomeRewardPanel
 import com.self.phonetodo.ui.reward.RewardItemEditorSheet
 import com.self.phonetodo.ui.reward.RewardScreen
 import com.self.phonetodo.ui.theme.PhoneToDoTheme
+import com.self.phonetodo.ui.theme.studioColors
 import com.self.phonetodo.ui.thought.ThoughtScreen
 import com.self.phonetodo.ui.todo.TodoScreen
 import java.time.Instant
@@ -216,6 +219,14 @@ private fun sampleJournalData(): JournalData = JournalData(
             content = "彻底修掉了暗色模式黑字问题，所有卡片层次清晰温润。",
             createdAt = SAMPLE_NOW - 600_000L,
             updatedAt = SAMPLE_NOW - 600_000L,
+        ),
+        JournalEntry(
+            id = "reflection:rt_2:2026-12-08", dateKey = "2026-12-08", topicId = "rt_2",
+            content = "上午把手机留在书房，读完了两章。",
+        ),
+        JournalEntry(
+            id = "reflection:rt_1:2026-12-02", dateKey = "2026-12-02", topicId = "rt_1",
+            content = "出门散步时想清楚了接下来的一步。",
         ),
         JournalEntry(
             id = "reflection:deleted_old:$SAMPLE_TODAY",
@@ -393,17 +404,16 @@ private fun PreviewFrame(
 }
 
 @Composable
-private fun RenderTodoPreview(mode: ThemeMode) {
+private fun RenderTodoPreview(mode: ThemeMode, range: Int = 0) {
     PreviewFrame(mode, activeDockTab = MainTab.TODOS) {
         TodoScreen(
             data = remember { sampleTodoData() },
-            journals = remember { sampleJournalData() },
+            rewardData = remember { sampleRewardData() },
             settings = remember { sampleSettings() },
             today = SAMPLE_TODAY,
-            range = 0,
+            range = range,
             onRangeChange = {},
             bottomPadding = 92.dp,
-            reflectionDrafts = remember { mutableStateMapOf() },
             edit = {},
             toggle = {},
             reschedule = {},
@@ -414,9 +424,8 @@ private fun RenderTodoPreview(mode: ThemeMode) {
             updateHabitReminder = { _, _ -> },
             toggleFocus = {},
             setRate = {},
-            setReminder = {},
-            saveReflection = { _, _ -> },
-            manageReflections = {},
+            onAddCustomEntry = { _, _, _ -> },
+            onTriggerManualRule = {},
             selectDay = {},
             onAddTodo = {},
         )
@@ -568,13 +577,12 @@ private fun RenderRewardEditorSheetPreview(mode: ThemeMode) {
 }
 
 @Composable
-private fun RenderReflectionsPreview(mode: ThemeMode) {
+private fun RenderReflectionsPreview(mode: ThemeMode, day: String = SAMPLE_TODAY) {
     PreviewFrame(mode, activeDockTab = MainTab.REFLECTIONS) {
         ReflectionsScreenContent(
             data = remember { sampleJournalData() },
-            settings = remember { sampleSettings() },
             todayKey = SAMPLE_TODAY,
-            openManageTick = 1,
+            initialDayKey = day,
             resetTodayTick = 0,
             bottomPadding = 92.dp,
             drafts = remember { mutableStateMapOf() },
@@ -623,6 +631,43 @@ private fun RenderRewardPreview(mode: ThemeMode) {
     }
 }
 
+@Composable
+private fun RenderHomeRewardPanelPreview(mode: ThemeMode) {
+    PreviewFrame(mode) {
+        RenderTodoPreview(mode)
+        Box(
+            Modifier.fillMaxSize().background(MaterialTheme.studioColors.scrimBase.copy(alpha = 0.58f)).padding(32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            HomeRewardPanel(sampleRewardData(), SAMPLE_TODAY, {}, {}, {})
+        }
+    }
+}
+
+@Preview(name = "HomeRewardPanel Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun HomeRewardPanelLightPreview() = RenderHomeRewardPanelPreview(ThemeMode.LIGHT)
+
+@Preview(name = "ReflectionsLastWeek Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun ReflectionsLastWeekLightPreview() = RenderReflectionsPreview(ThemeMode.LIGHT, "2026-12-02")
+
+@Preview(name = "ReflectionsTuesday Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun ReflectionsTuesdayLightPreview() = RenderReflectionsPreview(ThemeMode.LIGHT, "2026-12-08")
+
+@Preview(name = "HomeRewardPanel Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun HomeRewardPanelDarkPreview() = RenderHomeRewardPanelPreview(ThemeMode.DARK)
+
+@Preview(name = "ReflectionsLastWeek Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun ReflectionsLastWeekDarkPreview() = RenderReflectionsPreview(ThemeMode.DARK, "2026-12-02")
+
+@Preview(name = "ReflectionsTuesday Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun ReflectionsTuesdayDarkPreview() = RenderReflectionsPreview(ThemeMode.DARK, "2026-12-08")
+
 @Preview(name = "Todo Light", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable
 fun TodoLightPreview() = RenderTodoPreview(ThemeMode.LIGHT)
@@ -630,6 +675,22 @@ fun TodoLightPreview() = RenderTodoPreview(ThemeMode.LIGHT)
 @Preview(name = "Todo Dark", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable
 fun TodoDarkPreview() = RenderTodoPreview(ThemeMode.DARK)
+
+@Preview(name = "Todo Week Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun TodoWeekLightPreview() = RenderTodoPreview(ThemeMode.LIGHT, range = 1)
+
+@Preview(name = "Todo Week Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun TodoWeekDarkPreview() = RenderTodoPreview(ThemeMode.DARK, range = 1)
+
+@Preview(name = "Todo Future Light", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun TodoFutureLightPreview() = RenderTodoPreview(ThemeMode.LIGHT, range = 2)
+
+@Preview(name = "Todo Future Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+fun TodoFutureDarkPreview() = RenderTodoPreview(ThemeMode.DARK, range = 2)
 
 @Preview(name = "Todo AMOLED", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable

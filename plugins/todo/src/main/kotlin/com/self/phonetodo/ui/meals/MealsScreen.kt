@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -105,6 +104,7 @@ import com.self.phonetodo.ui.components.CompactTimePill
 import com.self.phonetodo.ui.components.DaySelector
 import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.EditorSheetController
+import com.self.phonetodo.ui.components.TodoPageLayout
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
 import com.self.phonetodo.ui.theme.studioColors
@@ -170,22 +170,9 @@ internal fun MealsScreenContent(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = TodoPageLayout.padding(bottomPadding, top = TodoPageLayout.top),
+            verticalArrangement = Arrangement.spacedBy(TodoPageLayout.gap),
         ) {
-            // Date navigator
-            item(key = "meals_day_selector") {
-                DaySelector(
-                    day = selectedDate,
-                    onChange = { next ->
-                        TodoHaptics.tick(view)
-                        onSelectDateKey(next.toString())
-                    },
-                    maxDay = todayDate,
-                    today = todayDate,
-                )
-            }
-
             // Compact toolbar: sync summary + "+ 加餐" + refresh + reminder/sync settings
             item(key = "meals_action_bar") {
                 val spinAngle = if (isSyncing) {
@@ -213,7 +200,7 @@ internal fun MealsScreenContent(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(TodoPageLayout.toolbarHeight),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -333,6 +320,19 @@ internal fun MealsScreenContent(
                         }
                     }
                 }
+            }
+
+            // Date navigator
+            item(key = "meals_day_selector") {
+                DaySelector(
+                    day = selectedDate,
+                    onChange = { next ->
+                        TodoHaptics.tick(view)
+                        onSelectDateKey(next.toString())
+                    },
+                    maxDay = todayDate,
+                    today = todayDate,
+                )
             }
 
             // Three main meal cards: 早餐 / 午餐 / 晚餐

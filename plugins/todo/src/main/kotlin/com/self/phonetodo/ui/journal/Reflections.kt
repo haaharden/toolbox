@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,12 +56,11 @@ import com.self.phonetodo.data.RewardRepository
 import com.self.phonetodo.domain.JournalEngine
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.editedField
-import com.self.phonetodo.model.AppSettings
 import com.self.phonetodo.model.JournalData
 import com.self.phonetodo.model.JournalEntry
 import com.self.phonetodo.model.ReflectionTopic
 import com.self.phonetodo.ui.components.CompactTimePill
-import com.self.phonetodo.ui.components.DaySelector
+import com.self.phonetodo.ui.components.TodoPageLayout
 import com.self.phonetodo.ui.components.PointsField
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.parsePointsInput
@@ -68,7 +68,6 @@ import com.self.phonetodo.ui.theme.WarmStudioAlertDialog
 import com.self.phonetodo.ui.theme.studioColors
 import com.self.phonetodo.ui.theme.warmStudioTextFieldColors
 import kotlinx.coroutines.delay
-import java.time.LocalDate
 import java.util.UUID
 
 @Composable
@@ -86,6 +85,13 @@ internal fun ReflectionInput(
     val draftKey = "$day:${topic.id}"
     var draft by remember(draftKey, saved) {
         mutableStateOf(drafts[draftKey] ?: saved)
+    }
+
+    // Switching days or scrolling an editor offscreen can cancel the debounce.
+    DisposableEffect(draftKey, readOnly) {
+        onDispose {
+            if (!readOnly) drafts.remove(draftKey)?.let(save)
+        }
     }
 
     // Auto-debounce save so typing in-line never silently drops unsaved thoughts
@@ -230,9 +236,7 @@ internal fun ReflectionInput(
 internal fun ReflectionsScreen(
     repository: JournalRepository,
     rewards: RewardRepository,
-    settings: AppSettings,
     todayKey: String,
-    openManageTick: Int = 0,
     resetTodayTick: Int = 0,
     bottomPadding: Dp = 108.dp,
     drafts: MutableMap<String, String> = remember { mutableMapOf() },
@@ -241,9 +245,7 @@ internal fun ReflectionsScreen(
     val data by repository.data.collectAsState()
     ReflectionsScreenContent(
         data = data,
-        settings = settings,
         todayKey = todayKey,
-        openManageTick = openManageTick,
         resetTodayTick = resetTodayTick,
         bottomPadding = bottomPadding,
         drafts = drafts,
@@ -272,9 +274,8 @@ internal fun ReflectionsScreen(
 @Composable
 internal fun ReflectionsScreenContent(
     data: JournalData,
-    settings: AppSettings,
     todayKey: String,
-    openManageTick: Int = 0,
+    initialDayKey: String = todayKey,
     resetTodayTick: Int = 0,
     bottomPadding: Dp = 108.dp,
     drafts: MutableMap<String, String> = remember { mutableMapOf() },
@@ -291,12 +292,12 @@ internal fun ReflectionsScreenContent(
     val studio = MaterialTheme.studioColors
     val todayDate = remember(todayKey) { PlannerEngine.parseDayKey(todayKey) }
 
-    var dayKey by rememberSaveable { mutableStateOf(todayKey) }
+    val listState = rememberLazyListState()
+    var dayKey by rememberSaveable { mutableStateOf(initialDayKey) }
     var lastObservedToday by remember { mutableStateOf(todayKey) }
     var managing by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ReflectionTopic?>(null) }
     var pendingDeleteTopic by remember { mutableStateOf<ReflectionTopic?>(null) }
-    var handledManageTick by remember { mutableStateOf(openManageTick) }
     var handledResetTick by remember { mutableStateOf(resetTodayTick) }
 
     // Auto-follow midnight rollover when user was viewing today, and clamp future dates
@@ -306,16 +307,11 @@ internal fun ReflectionsScreenContent(
         }
         lastObservedToday = todayKey
     }
-    LaunchedEffect(openManageTick) {
-        if (openManageTick > handledManageTick) {
-            handledManageTick = openManageTick
-            managing = true
-        }
-    }
     LaunchedEffect(resetTodayTick) {
         if (resetTodayTick > handledResetTick) {
             handledResetTick = resetTodayTick
             dayKey = todayKey
+            listState.scrollToItem(0)
         }
     }
 
@@ -326,34 +322,37 @@ internal fun ReflectionsScreenContent(
                 compareBy(ReflectionTopic::order, ReflectionTopic::createdAt, ReflectionTopic::id),
             )
     }
-    val entries = remember(data, dayKey) { data.activeEntries().filter { it.dateKey == dayKey } }
-    val visibleTopics = remember(topics, entries) {
-        topics.filter { topic -> !topic.archived || entries.any { it.topicId == topic.id } }
+    val weekKey = remember(dayKey) { PlannerEngine.weekKeyOfDay(dayKey) }
+    val week = remember(data, topics, weekKey) {
+        val days = PlannerEngine.daysOfWeek(weekKey)
+        val entries = data.activeEntries().filter { it.dateKey in days }.groupBy { it.dateKey }
+        days.associateWith { ReflectionDay(topics, entries[it].orEmpty()) }
     }
-    val orphanedEntries = remember(entries, topics) {
-        entries.filter { e ->
-            (e.topicId == null || topics.none { it.id == e.topicId }) &&
-                (e.content.isNotBlank() || e.title.isNotBlank())
-        }
-    }
+    val editingDay = dayKey
+    val selectedDay = week.getValue(editingDay)
+    val visibleTopics = selectedDay.visibleTopics
+    val orphanedEntries = selectedDay.history
     val isFutureDay = PlannerEngine.parseDayKey(dayKey).isAfter(todayDate)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = TodoPageLayout.padding(bottomPadding, top = TodoPageLayout.top),
+        verticalArrangement = Arrangement.spacedBy(TodoPageLayout.gap),
     ) {
-        item(key = "day_selector") {
-            DaySelector(
-                day = PlannerEngine.parseDayKey(dayKey),
-                maxDay = todayDate,
-                today = todayDate,
-                onChange = { next ->
-                    val clamped = if (next.isAfter(todayDate)) todayDate else next
-                    dayKey = clamped.toString()
-                },
+        item(key = "week_selector") {
+            ReflectionWeekNavigation(PlannerEngine.parseDayKey(dayKey), todayDate) { dayKey = it.toString() }
+        }
+        item(key = "week_overview") {
+            ReflectionWeekOverview(week, dayKey, todayKey, onSelect = { dayKey = it })
+        }
+        item(key = "editor_date") {
+            Text(
+                JournalEngine.formatDateBadge(dayKey, todayKey),
+                modifier = Modifier.padding(start = 2.dp, top = 6.dp),
+                style = MaterialTheme.typography.titleMedium,
             )
         }
 
@@ -602,14 +601,14 @@ internal fun ReflectionsScreenContent(
                 }
             }
         } else {
-            items(visibleTopics, key = { it.id }) { topic ->
+            items(visibleTopics, key = { "topic:$editingDay:${it.id}" }) { topic ->
                 ReflectionInput(
                     topic = topic,
-                    day = dayKey,
-                    entry = entries.filter { it.topicId == topic.id }.maxByOrNull { it.updatedAt },
+                    day = editingDay,
+                    entry = selectedDay.latest[topic.id],
                     drafts = drafts,
                     readOnly = isFutureDay,
-                    save = { content -> onSaveReflection(topic.id, dayKey, content) },
+                    save = { content -> onSaveReflection(topic.id, editingDay, content) },
                 )
             }
         }

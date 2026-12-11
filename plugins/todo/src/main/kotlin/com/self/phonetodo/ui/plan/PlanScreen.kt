@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -79,6 +78,7 @@ import com.self.phonetodo.ui.components.EditorSheetContainer
 import com.self.phonetodo.ui.components.LocalEditorDraftFlushRegistry
 import com.self.phonetodo.ui.components.PointsField
 import com.self.phonetodo.ui.components.SubtaskCheckbox
+import com.self.phonetodo.ui.components.TodoPageLayout
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
 import com.self.phonetodo.ui.components.firstLineOpticalOffsets
@@ -174,14 +174,15 @@ internal fun PlanScreenContent(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = TodoPageLayout.padding(bottomPadding, top = TodoPageLayout.top),
+            verticalArrangement = Arrangement.spacedBy(TodoPageLayout.gap),
         ) {
             // Category pill strip + "+ 分类"
             item(key = "category_strip") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(TodoPageLayout.toolbarHeight)
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,

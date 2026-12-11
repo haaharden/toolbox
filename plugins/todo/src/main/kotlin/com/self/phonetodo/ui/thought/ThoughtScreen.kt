@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.self.phonetodo.domain.ThoughtEngine
 import com.self.phonetodo.model.Thought
+import com.self.phonetodo.ui.components.TodoPageLayout
 import com.self.phonetodo.ui.components.TodoHaptics
 import com.self.phonetodo.ui.components.TodoMotion
 import java.time.Instant
@@ -104,8 +104,8 @@ fun ThoughtScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 18.dp)
-                    .padding(bottom = bottomPadding),
-                contentAlignment = Alignment.Center,
+                    .padding(top = TodoPageLayout.firstCardTop, bottom = bottomPadding),
+                contentAlignment = Alignment.TopCenter,
             ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -172,12 +172,12 @@ fun ThoughtScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = bottomPadding),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = TodoPageLayout.padding(bottomPadding, top = TodoPageLayout.top),
+                verticalArrangement = Arrangement.spacedBy(TodoPageLayout.gap),
             ) {
                 item(key = "thought_search") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(TodoPageLayout.toolbarHeight),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {

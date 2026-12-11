@@ -99,7 +99,7 @@ import com.self.phonetodo.domain.MealEngine
 import com.self.phonetodo.domain.PlannerEngine
 import com.self.phonetodo.domain.editedField
 import com.self.phonetodo.domain.ReminderCalculator
-import com.self.phonetodo.model.JournalEntry
+import com.self.phonetodo.model.RewardRule
 import com.self.phonetodo.model.MealType
 import com.self.phonetodo.model.PhoneTodoComponentNames
 import com.self.phonetodo.model.PhoneTodoRuntimeHost
@@ -851,7 +851,6 @@ private fun TodoPluginRoot(
     val todoData by plugin.todoRepository.data.collectAsState()
     val rewardData by plugin.rewardRepository.data.collectAsState()
     val thoughtData by plugin.thoughtRepository.data.collectAsState()
-    val journalData by plugin.journalRepository.data.collectAsState()
     val mealData by plugin.mealRepository.data.collectAsState()
     val recoveryNotice by plugin.todoRepository.recoveryNotice.collectAsState()
     val usageOverview by plugin.usageRepository.overview.collectAsState()
@@ -872,7 +871,6 @@ private fun TodoPluginRoot(
     var pendingCaptureFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCaptureDateKey by rememberSaveable { mutableStateOf<String?>(null) }
     var mealWebhookCache by remember { mutableStateOf(plugin.settingsRepository.loadMealWebhookUrl()) }
-    var reflectionOpenManageTick by remember { mutableIntStateOf(0) }
     var reflectionResetTodayTick by remember { mutableIntStateOf(0) }
     var measuredDockHeightDp by remember { mutableStateOf(80.dp) }
     val reflectionDrafts = remember { mutableStateMapOf<String, String>() }
@@ -936,6 +934,34 @@ private fun TodoPluginRoot(
         )
     }
     fun handleToggleHabit(id: String, day: String) { plugin.todoRepository.toggleHabitCheck(id, day) }
+    fun addCustomEntry(title: String, pts: Int, detail: String) {
+        plugin.rewardRepository.addCustomBonus(title, pts, detail, todayKey).onSuccess { entry ->
+            val sign = if (pts > 0) "+" else ""
+            actionBanner = ActionBannerState(
+                id = System.nanoTime(),
+                message = "已记录「$title」$sign$pts 分",
+                actionLabel = "撤销",
+                onAction = { plugin.rewardRepository.revokeEntry(entry.id) },
+            )
+        }.onFailure { err ->
+            Toast.makeText(activity, err.message ?: "记录失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun triggerManualRule(rule: RewardRule) {
+        plugin.rewardRepository.triggerManualRule(rule.id, todayKey).onSuccess { entry ->
+            val sign = if (entry.pointsDelta > 0) "+" else ""
+            actionBanner = ActionBannerState(
+                id = System.nanoTime(),
+                message = "「${rule.name}」$sign${entry.pointsDelta} 分",
+                actionLabel = "撤销",
+                onAction = { plugin.rewardRepository.revokeEntry(entry.id) },
+            )
+        }.onFailure { err ->
+            Toast.makeText(activity, err.message ?: "暂时无法记分", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun setReflectionTime(time: String?) {
         val previous = plugin.journalRepository.data.value.reflectionReminderTime
         plugin.journalRepository.setReflectionReminder(time)
@@ -1347,13 +1373,12 @@ private fun TodoPluginRoot(
                     when (tab) {
                         MainTab.TODOS -> TodoScreen(
                             data = todoData,
-                            journals = journalData,
+                            rewardData = rewardData,
                             settings = settings,
                             today = todayKey,
                             range = todoRange,
                             onRangeChange = { todoRange = it },
                             bottomPadding = pageBottomPadding,
-                            reflectionDrafts = reflectionDrafts,
                             edit = { editingTodo = it; returnToParentTodoId = null; showTodoEditor = true },
                             toggle = ::handleToggleTodo,
                             reschedule = { reschedulingTodo = it },
@@ -1397,14 +1422,8 @@ private fun TodoPluginRoot(
                             setRate = { rate ->
                                 plugin.settingsRepository.updateFocus(plugin.rewardRepository) { it.copy(pointsPerMinute = rate) }
                             },
-                            setReminder = ::setReflectionTime,
-                            saveReflection = { id, content ->
-                                plugin.journalRepository.saveReflection(id, todayKey, content, plugin.rewardRepository)
-                            },
-                            manageReflections = {
-                                reflectionOpenManageTick++
-                                currentTab = MainTab.REFLECTIONS
-                            },
+                            onAddCustomEntry = ::addCustomEntry,
+                            onTriggerManualRule = ::triggerManualRule,
                             selectDay = { activeViewedDay = it },
                             onAddTodo = {
                                 returnToParentTodoId = null
@@ -1459,9 +1478,7 @@ private fun TodoPluginRoot(
                         MainTab.REFLECTIONS -> com.self.phonetodo.ui.journal.ReflectionsScreen(
                             repository = plugin.journalRepository,
                             rewards = plugin.rewardRepository,
-                            settings = settings,
                             todayKey = todayKey,
-                            openManageTick = reflectionOpenManageTick,
                             resetTodayTick = reflectionResetTodayTick,
                             bottomPadding = pageBottomPadding,
                             drafts = reflectionDrafts,
@@ -1492,32 +1509,8 @@ private fun TodoPluginRoot(
                                     )
                                 }
                             },
-                            onAddCustomEntry = { title, pts, detail ->
-                                plugin.rewardRepository.addCustomBonus(title, pts, detail, todayKey).onSuccess { entry ->
-                                    val sign = if (pts > 0) "+" else ""
-                                    actionBanner = ActionBannerState(
-                                        id = System.nanoTime(),
-                                        message = "已记录「$title」$sign$pts 分",
-                                        actionLabel = "撤销",
-                                        onAction = { plugin.rewardRepository.revokeEntry(entry.id) },
-                                    )
-                                }.onFailure { err ->
-                                    Toast.makeText(activity, err.message ?: "记录失败", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            onTriggerManualRule = { rule ->
-                                plugin.rewardRepository.triggerManualRule(rule.id, todayKey).onSuccess { entry ->
-                                    val sign = if (entry.pointsDelta > 0) "+" else ""
-                                    actionBanner = ActionBannerState(
-                                        id = System.nanoTime(),
-                                        message = "「${rule.name}」$sign${entry.pointsDelta} 分",
-                                        actionLabel = "撤销",
-                                        onAction = { plugin.rewardRepository.revokeEntry(entry.id) },
-                                    )
-                                }.onFailure { err ->
-                                    Toast.makeText(activity, err.message ?: "暂时无法记分", Toast.LENGTH_SHORT).show()
-                                }
-                            },
+                            onAddCustomEntry = ::addCustomEntry,
+                            onTriggerManualRule = ::triggerManualRule,
                             onRedeemReward = { item ->
                                 plugin.rewardRepository.redeemReward(item.id, todayKey).onSuccess { entry ->
                                     actionBanner = ActionBannerState(
