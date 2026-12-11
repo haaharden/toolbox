@@ -291,7 +291,7 @@ class GkdPlugin : ToolboxPlugin {
         if (!loaded) return PluginSummary(statusText = subtitle)
         val status = if (connected && engineStatus.running) "运行中" else "未启用"
         return PluginSummary(
-            statusText = "今日已跳过 $today 次 · $status",
+            statusText = "今日已触发 $today 次 · $status",
             hasAlertDot = settings.enabled && !connected,
         )
     }
@@ -349,9 +349,9 @@ class GkdPlugin : ToolboxPlugin {
                             !loaded && loadError != null -> "无法加载跳广告数据"
                             !loaded -> "正在加载跳广告数据"
                             !connected -> "请开启无障碍服务"
-                            !settings.enabled -> "已暂停 · 今日跳过 $today 次"
-                            engineStatus.running -> "运行中 · 今日跳过 $today 次"
-                            else -> "未运行 · 今日跳过 $today 次"
+                            !settings.enabled -> "已暂停 · 今日触发 $today 次"
+                            engineStatus.running -> "运行中 · 今日触发 $today 次"
+                            else -> "未运行 · 今日触发 $today 次"
                         },
                         highlightSubtitle = !connected,
                         onOpenSwitcher = host::openPluginSwitcher,
@@ -391,6 +391,8 @@ class GkdPlugin : ToolboxPlugin {
                                 totalSkipCount = total,
                                 compiledRuleCount = engineStatus.compiledRuleCount,
                                 logs = recentLogs,
+                                querySummary = engineStatus.querySummary,
+                                actionOutcome = engineStatus.actionOutcome,
                                 loadError = loadError,
                                 onEnabledChange = { enabled ->
                                     repository.launchMutation(pluginScope, host::showToast, "无法更改跳广告开关") {

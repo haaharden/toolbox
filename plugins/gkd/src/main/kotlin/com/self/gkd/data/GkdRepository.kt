@@ -162,6 +162,10 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
 
     fun setEnabled(enabled: Boolean) = updateSettings { it.copy(enabled = enabled) }
 
+    fun setCategoryEnabled(subId: Long, key: Int, enabled: Boolean) = updateSettings {
+        it.copy(groupOverrides = it.groupOverrides + (GkdOverrideKeys.categoryKey(subId, key) to enabled))
+    }
+
     fun setGroupEnabled(subId: Long, appId: String?, groupKey: Int, enabled: Boolean) = updateSettings {
         it.copy(groupOverrides = it.groupOverrides + (GkdOverrideKeys.groupKey(subId, appId, groupKey) to enabled))
     }
@@ -171,7 +175,7 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
     }
 
     fun clearGroupOverridesForSubscription(subId: Long) = updateSettings {
-        val prefixes = listOf("g:$subId:", "ga:$subId:", "a:$subId:")
+        val prefixes = listOf("c:$subId:", "g:$subId:", "ga:$subId:", "a:$subId:")
         it.copy(groupOverrides = it.groupOverrides.filterKeys { key -> prefixes.none { prefix -> key.startsWith(prefix) } })
     }
 
@@ -281,7 +285,7 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
             val latest = mutableMetas.value.firstOrNull { it.id == subId }
             check(latest != null && latest.url == url && remoteGenerations[subId] === generation) { "订阅已移除或地址已更改" }
             require(sub.version >= latest.version) { "订阅版本降级：${latest.version} → ${sub.version}" }
-            if (sub.version == latest.version) RemoteRefresh(latest, updated = false)
+            if (sub.version == latest.version && latest.timingFieldsCached) RemoteRefresh(latest, updated = false)
             else RemoteRefresh(saveSubscription(sub, url), updated = true)
         }
     }
@@ -382,7 +386,7 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
         val existing = previous.firstOrNull { it.id == sub.id }
         val originalUrl = sourceUrl ?: existing?.url
         val updateUrl = safeUpdateUrl(originalUrl, sub.updateUrl)
-        val meta = subscriptionMeta(sub, existing, updateUrl)
+        val meta = subscriptionMeta(sub, existing, updateUrl).copy(timingFieldsCached = true)
         val file = subscriptionFile(sub.id)
         val hadPrimary = file.exists()
         writeAtomically(file, sub)
@@ -440,6 +444,7 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
             appCount = sub.apps.size,
             groupCount = groups.size,
             ruleCount = groups.sumOf { it.rules.size },
+            timingFieldsCached = previous?.timingFieldsCached ?: false,
         )
     }
 

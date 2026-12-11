@@ -9,6 +9,8 @@ sealed class FastQueryHint {
 class GkdSelector internal constructor(val source: String, internal val pattern: SelectorPattern) {
     val fastQueryHints: List<FastQueryHint> get() = pattern.fastQueryHints
 
+    internal val rootOnly = pattern.requiresRoot()
+
     fun canFastQuery(): Boolean = fastQueryHints.isNotEmpty()
 }
 
@@ -33,6 +35,15 @@ internal sealed interface SelectorPattern {
 
     data class Negated(val operand: SelectorPattern) : SelectorPattern {
         override val fastQueryHints: List<FastQueryHint> = emptyList()
+    }
+}
+
+private fun SelectorPattern.requiresRoot(): Boolean = when (this) {
+    is SelectorPattern.Negated -> false
+    is SelectorPattern.Logical -> if (and) left.requiresRoot() || right.requiresRoot() else left.requiresRoot() && right.requiresRoot()
+    is SelectorPattern.Chain -> segments.last().predicates.any { predicate ->
+        predicate is SelectorExpression.Binary && predicate.operator == BinaryOperator.EQUAL &&
+            setOf(predicate.left, predicate.right) == setOf(SelectorExpression.Access(null, "parent"), SelectorExpression.Literal(null))
     }
 }
 

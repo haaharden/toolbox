@@ -54,6 +54,7 @@ data class GkdRawRule(
     val actionMaximumKey: Int? = null,
     val actionCdKey: Int? = null,
     val order: Int? = null,
+    val priorityActionMaximum: Int? = null,
     val priorityTime: Long? = null,
     val forcedTime: Long? = null,
     val resetMatch: String? = null,
@@ -94,6 +95,11 @@ data class GkdRawGroup(
     val order: Int? = null,
     val action: String? = null,
     val resetMatch: String? = null,
+    val priorityTime: Long? = null,
+    val priorityActionMaximum: Int? = null,
+    val forcedTime: Long? = null,
+    val actionMaximumKey: Int? = null,
+    val actionCdKey: Int? = null,
     val matchLauncher: Boolean = false,
     val matchSystemApp: Boolean = false,
     val apps: List<GkdGlobalGroupAppRule> = emptyList(),
@@ -139,6 +145,7 @@ data class GkdSubscriptionMeta(
     val appCount: Int = 0,
     val groupCount: Int = 0,
     val ruleCount: Int = 0,
+    val timingFieldsCached: Boolean = false,
 )
 
 @Serializable
@@ -176,7 +183,7 @@ object GkdGroupPolicy {
     fun findCategory(sub: GkdRawSubscription, groupName: String): GkdRawCategory? =
         sub.categories.firstOrNull { it.name.isNotEmpty() && groupName.startsWith(it.name) }
 
-    /** Upstream precedence: user override -> group.enable -> category.enable -> true */
+    /** Explicit group choices survive category changes. Categories govern the remaining app groups. */
     fun isAppGroupEnabled(
         sub: GkdRawSubscription,
         appId: String,
@@ -184,8 +191,10 @@ object GkdGroupPolicy {
         overrides: Map<String, Boolean>,
     ): Boolean {
         overrides[GkdOverrideKeys.groupKey(sub.id, appId, group.key)]?.let { return it }
+        val category = findCategory(sub, group.name)
+        category?.let { overrides[GkdOverrideKeys.categoryKey(sub.id, it.key)] }?.let { return it }
+        category?.enable?.let { return it }
         group.enable?.let { return it }
-        findCategory(sub, group.name)?.enable?.let { return it }
         return true
     }
 
@@ -204,6 +213,8 @@ object GkdGroupPolicy {
 object GkdOverrideKeys {
     fun groupKey(subId: Long, appId: String?, groupKey: Int): String =
         if (appId == null) "g:$subId:$groupKey" else "a:$subId:$appId:$groupKey"
+
+    fun categoryKey(subId: Long, key: Int) = "c:$subId:$key"
 
     fun globalAppKey(subId: Long, groupKey: Int, appId: String): String =
         "ga:$subId:$groupKey:$appId"

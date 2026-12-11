@@ -204,12 +204,13 @@ class GkdRuntimeUnitTests {
         val sub = repository.subscriptions.value.getValue(17)
         val (categoryDefault, explicit) = sub.apps.single().groups
         val global = sub.globalGroups.single()
-        fun appKeys() = compileRules(repository.ruleInputs.value).byAppId.getValue(APP).map { it.group.key }
+        fun appKeys() = compileRules(repository.ruleInputs.value).byAppId[APP].orEmpty().map { it.group.key }
         fun globals() = compileRules(repository.ruleInputs.value).globalRules.filter { it.subId == 17L }
         val appKind = AppKind(launcher = false, system = false)
 
         assertFalse(repository.isGroupEffectiveEnabled(17, APP, categoryDefault))
-        assertTrue(repository.isGroupEffectiveEnabled(17, APP, explicit))
+        assertFalse(repository.isGroupEffectiveEnabled(17, APP, explicit))
+        repository.setGroupEnabled(17, APP, 3, true).getOrThrow()
         assertTrue(repository.isGroupEffectiveEnabled(17, null, global))
         assertEquals(listOf(3), appKeys())
         assertTrue(globals().single().appliesToGlobalApp(APP, appKind, repository.settings.value))
@@ -228,7 +229,9 @@ class GkdRuntimeUnitTests {
         repository.setGroupEnabled(170, null, 2, false).getOrThrow()
         repository.clearGroupOverridesForSubscription(17).getOrThrow()
         assertEquals(mapOf("g:170:2" to false), repository.settings.value.groupOverrides)
-        assertEquals(listOf(3), appKeys())
+        assertTrue(appKeys().isEmpty())
+        repository.setCategoryEnabled(17, 1, true).getOrThrow()
+        assertEquals(listOf(2, 3), appKeys())
         assertTrue(globals().single().appliesToGlobalApp(APP, appKind, repository.settings.value))
     }
 
@@ -345,6 +348,17 @@ class GkdRuntimeUnitTests {
             assertFalse(updated.enabled)
             assertEquals("已更新 0 个订阅，1 个已是最新", repository.refreshAllRemoteSubscriptions().getOrThrow())
             assertEquals(3, requests.get())
+
+            val metadata = File(directory, "subscriptions_meta.json")
+            metadata.writeText(metadata.readText().replace(",\"timingFieldsCached\":true", ""))
+            source.set(subscription(2).replace("name: 'Group',", "name: 'Group', forcedTime: 8500,"))
+            val migrated = GkdRepository(directory)
+            assertFalse(migrated.subscriptionMetas.value.single { it.id == original.id }.timingFieldsCached)
+            val refreshed = migrated.refreshSubscriptionById(original.id).getOrThrow()
+            assertEquals(2, refreshed.version)
+            assertFalse(refreshed.enabled)
+            assertTrue(refreshed.timingFieldsCached)
+            assertEquals(8500L, migrated.subscriptions.value.getValue(original.id).apps.single().groups.single().forcedTime)
         } finally {
             server.stop(0)
         }
@@ -683,7 +697,7 @@ class GkdRuntimeUnitTests {
         val a = requireNotNull(GkdSelectorParser.parseOrNull("[text=\"A\"]"))
         assertEquals(QueryResult.NotMatched, GkdSelectorMatcher.matchDetailed(tree, a, fastQuery = true))
         assertNull(selectTarget(tree, rules[0], APP))
-        assertEquals(skip, selectTarget(tree, rules[1], APP))
+        assertNull(selectTarget(tree, rules[1], APP))
         assertEquals(skip, selectTarget(tree, rules[3], APP))
         assertNull(selectTarget(incompleteTree, rules[2], APP))
         assertNull(selectTarget(incompleteTree, rules[3], APP))
@@ -705,7 +719,12 @@ class GkdRuntimeUnitTests {
         val vetoed = LookupNode("Skip", descendants = listOf(LookupNode("A"), LookupNode("B")))
         val incomplete = LookupNode("Skip", descendants = listOf(LookupNode(null, isIncomplete = true)))
         assertEquals(clear, selectTarget(clear, excludeAny, APP))
-        assertEquals(partial, selectTarget(partial, excludeAll, APP))
+        val eventSource = LookupNode("Unrelated")
+        val child = LookupNode("Skip")
+        val window = LookupNode(null, descendants = listOf(eventSource, child), lookup = mapOf("Skip" to child))
+        assertEquals(child, selectTarget(eventSource, excludeAny, APP, window))
+        assertNull(selectTarget(eventSource, excludeAny.copy(matchRoot = false), APP, window))
+        assertNull(selectTarget(partial, excludeAll, APP))
         assertNull(selectTarget(partial, excludeAny, APP))
         assertNull(selectTarget(vetoed, excludeAll, APP))
         assertNull(selectTarget(incomplete, excludeAny, APP))
@@ -784,18 +803,40 @@ class GkdRuntimeUnitTests {
         val timing = GkdRuleTiming(matchDelay = 50, matchTime = 100)
         assertEquals(1L, state.waitBeforeMatch(rule(1), timing, first, 149))
         assertEquals(0L, state.waitBeforeMatch(rule(1), timing, first, 150))
-        assertEquals(0L, state.waitBeforeMatch(rule(1), timing, first, 200))
-        assertNull(state.waitBeforeMatch(rule(1), timing, first, 201))
+        assertEquals(0L, state.waitBeforeMatch(rule(1), timing, first, 250))
+        assertNull(state.waitBeforeMatch(rule(1), timing, first, 251))
         assertEquals(40L, state.waitBeforeMatch(rule(1), timing, second, 170))
         assertEquals(0L, state.waitBeforeMatch(rule(1), timing.copy(resetMatch = "app"), second, 170))
-        assertNull(state.waitBeforeMatch(rule(1), timing.copy(matchDelay = 101), first, 150))
-        assertEquals(0L, state.waitBeforeMatch(rule(1), timing.copy(matchTime = 0), first, 300))
+        assertEquals(51L, state.waitBeforeMatch(rule(1), timing.copy(matchDelay = 101), first, 150))
+        assertNull(state.waitBeforeMatch(rule(1), timing.copy(matchTime = 0), first, 300))
         assertEquals(first.appEnterUptimeMs, second.appEnterUptimeMs)
         assertEquals(160, second.activityEnterUptimeMs)
         assertEquals(second, second.confirmActivity(APP, 1, "$APP.Second", 175))
         val otherApp = second.reconcileWindow("other.app", 2, 180).confirmActivity("other.app", 2, ".First", 180)
         assertEquals(180, otherApp.appEnterUptimeMs)
         assertEquals(180, otherApp.activityEnterUptimeMs)
+    }
+
+    @Test fun priorityNeedsReadyStatusAndRemainingBudgetWhileForcedChecksEndAtTimeout() {
+        val repository = GkdRepository(storage.newFolder())
+        repository.saveCustomRules("""{key:0,name:'timing',priorityTime:5000,forcedTime:9000,matchTime:4000,
+            matchDelay:100,priorityActionMaximum:2,actionCd:0,rules:[{key:1,matches:'*'},
+            {key:2,matches:'*',forcedTime:0,priorityTime:0,priorityActionMaximum:0}]}""").getOrThrow()
+        val (first, second) = compileRules(repository.ruleInputs.value).globalRules.filter { it.subId == CUSTOM_RULES_SUB_ID }
+        val state = GkdRuleState()
+        val page = GkdForeground().reconcileWindow(APP, 1, 1000)
+        val timing = first.timing
+        val id = first.identity(APP)
+        assertFalse(state.isPriority(id, timing, page, 1099))
+        assertTrue(state.isPriority(id, timing, page, 1100))
+        state.recordTrigger(id, timing, 1110)
+        assertTrue(state.isPriority(id, timing, page, 1111))
+        state.recordTrigger(id, timing, 1120)
+        assertFalse(state.isPriority(id, timing, page, 1121))
+        assertEquals(5100, timing.automaticUntil(page))
+        assertEquals(4000, second.timing.automaticUntil(page))
+        assertFalse(state.isPriority(second.identity(APP), second.timing, page, 1100))
+        assertNull(state.waitBeforeMatch(id, timing, page, 5101))
     }
 
     @Test fun samePackageWindowChangeClearsActivityAndRestartsOnlyActivityWindow() {
@@ -830,7 +871,7 @@ class GkdRuntimeUnitTests {
         val timing = GkdRuleTiming(actionCdKey = 7)
         state.recordTrigger(rule(1), timing, 110)
         state.onForegroundChanged(first, second)
-        assertNull(state.waitBeforeMatch(rule(2), timing, second, 1109))
+        assertEquals(1L, state.waitBeforeMatch(rule(2), timing, second, 1109))
         assertEquals(0L, state.waitBeforeMatch(rule(2), timing, second, 1110))
         assertEquals(0L, state.waitBeforeMatch(rule(2), timing.copy(actionCdKey = null), second, 130))
         assertEquals(0L, state.waitBeforeMatch(rule(2), timing.copy(actionCd = 0), second, 130))
@@ -838,7 +879,7 @@ class GkdRuntimeUnitTests {
         val returned = other.reconcileWindow(APP, 3, 150).confirmActivity(APP, 3, ".Second", 150)
         state.onForegroundChanged(second, other)
         state.onForegroundChanged(other, returned)
-        assertNull(state.waitBeforeMatch(rule(2), timing, returned, 150))
+        assertEquals(960L, state.waitBeforeMatch(rule(2), timing, returned, 150))
     }
 
     @Test fun actionMaximumSharesKeysAndResetsAtTheConfiguredBoundary() {
@@ -863,7 +904,7 @@ class GkdRuntimeUnitTests {
 
         val unkeyed = GkdRuleTiming(actionCd = 0, actionMaximum = 1)
         state.recordTrigger(GkdRuleIdentity(SCOPE, 0, null), unkeyed, 170)
-        assertNull(state.waitBeforeMatch(GkdRuleIdentity(SCOPE, 1, null), unkeyed, returned, 175))
+        assertEquals(0L, state.waitBeforeMatch(GkdRuleIdentity(SCOPE, 1, null), unkeyed, returned, 175))
     }
 
     @Test fun preKeysRequireTheLastTriggerInTheSameGroupAndResetWindow() {

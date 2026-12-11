@@ -15,7 +15,7 @@ internal fun createGkdPluginActions(plugin: GkdPlugin): List<PluginAction> = lis
         plugin = plugin,
         id = "gkd_status",
         title = "查看跳广告状态",
-        description = "查看跳广告开关、无障碍连接、跳过次数、启用的订阅和最近十条记录。",
+        description = "查看跳广告开关、无障碍连接、规则触发次数、启用的订阅和最近十条记录。",
         paramsSchemaJson = """{"type":"object","properties":{"include_matched_text":{"type":"boolean","default":false}}}""",
     ) { args ->
         val includeMatchedText = (args.opt("include_matched_text") as? Boolean) == true
@@ -46,6 +46,7 @@ internal fun createGkdPluginActions(plugin: GkdPlugin): List<PluginAction> = lis
             .put("enabled", enabled)
             .put("accessibility_connected", connected)
             .put("running", engine.running && enabled && connected)
+            .put("count_semantics", "rule_triggers")
             .put("today_skip_count", today)
             .put("total_skip_count", total)
             .put("active_subscription_count", activeMetas.size)
@@ -55,7 +56,7 @@ internal fun createGkdPluginActions(plugin: GkdPlugin): List<PluginAction> = lis
             .put("recent_trigger_logs", logs)
         PluginActionResult(
             ok = true,
-            summary = "今日跳过 $today 次，累计 $total 次，已加载 ${engine.compiledRuleCount} 条规则",
+            summary = "今日触发 $today 次，累计 $total 次，已加载 ${engine.compiledRuleCount} 条规则",
             payloadJson = payload.toString(),
         )
     },

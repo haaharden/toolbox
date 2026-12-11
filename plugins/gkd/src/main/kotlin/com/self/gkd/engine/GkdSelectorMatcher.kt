@@ -11,31 +11,31 @@ object GkdSelectorMatcher {
         root: NodeAdapter,
         selector: GkdSelector,
         fastQuery: Boolean = false,
-        matchRoot: Boolean = false,
         packageName: String? = root.packageName,
-    ): NodeAdapter? = (matchDetailed(root, selector, fastQuery, matchRoot, packageName) as? QueryResult.Matched)?.node
+    ): NodeAdapter? = (matchDetailed(root, selector, fastQuery, packageName) as? QueryResult.Matched)?.node
 
     fun matchDetailed(
         root: NodeAdapter,
         selector: GkdSelector,
         fastQuery: Boolean = false,
-        matchRoot: Boolean = false,
         packageName: String? = root.packageName,
     ): QueryResult {
         if (root.isIncomplete) return QueryResult.Incomplete
         val budget = SearchBudget()
         val missingPackage = packageName == null && selector.fastQueryHints.any { it is FastQueryHint.ByVid }
+        val fast = fastQuery && selector.canFastQuery() && !missingPackage
+        val self = matchPattern(root, selector.pattern, budget)
         val result = when {
-            matchRoot -> matchPattern(root, selector.pattern, budget)
-            fastQuery && selector.canFastQuery() && !missingPackage ->
+            self is QueryResult.Matched || selector.rootOnly || self == QueryResult.Incomplete -> self
+            fast ->
                 matchCandidates(fastCandidates(root, selector, packageName, budget), selector.pattern, budget)
-            else -> matchCandidates(walkTree(root, includeRoot = true, budget), selector.pattern, budget)
+            else -> matchCandidates(walkTree(root, includeRoot = true, budget).drop(1), selector.pattern, budget)
         }
         return if (root.isIncomplete || budget.readFailed) QueryResult.Incomplete else result
     }
 
     fun matchesNode(node: NodeAdapter, selector: GkdSelector): NodeAdapter? =
-        match(node, selector, matchRoot = true, packageName = null)
+        (matchPattern(node, selector.pattern, SearchBudget()) as? QueryResult.Matched)?.node
 
     private fun fastCandidates(
         root: NodeAdapter,

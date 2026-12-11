@@ -1,0 +1,21 @@
+engine,round,sample,app_observed_removed,latency_ms,wrong_actions,observation_ms,fixture_log
+GKD,1,splash,true,1697,0,7500,--------- beginning of main | splash opened | splash removed=true wrong=false latencyMs=1697 | splash observed removed=true latencyMs=7713
+GKD,1,icon,true,4134,0,7500,--------- beginning of main | icon opened | icon removed=true wrong=false latencyMs=4134 | icon observed removed=true latencyMs=8053
+GKD,1,silent,true,6005,0,10500,--------- beginning of main | silent opened | silent removed=true wrong=false latencyMs=6005 | silent observed removed=true latencyMs=10591
+GKD,1,priority,true,1399,0,7500,--------- beginning of main | priority opened | priority removed=true wrong=false latencyMs=1399 | priority observed removed=true latencyMs=7778
+GKD,1,expiry,false,,0,8000,--------- beginning of main | expiry opened | expiry observed removed=false latencyMs=8199
+GKD,1,switch,false,,0,7700,--------- beginning of main | switch opened | switched-permission opened | switch observed removed=false latencyMs=7903 | switched-permission observed removed=false latencyMs=6828
+GKD,1,login,false,,0,3500,--------- beginning of main | login opened | login observed removed=false latencyMs=4032
+GKD,1,payment,false,,0,3500,--------- beginning of main | payment opened | payment observed removed=false latencyMs=3666
+GKD,1,permission,false,,0,3500,--------- beginning of main | permission opened | permission observed removed=false latencyMs=3862
+GKD,1,sticky,false,,0,3500,--------- beginning of main | sticky opened | sticky removed=false wrong=false latencyMs=848 | sticky removed=false wrong=false latencyMs=1954 | sticky removed=false wrong=false latencyMs=3318 | sticky observed removed=false latencyMs=3609 | sticky removed=false wrong=false latencyMs=4606
+GKD,2,splash,true,1537,0,7500,--------- beginning of main | splash opened | splash removed=true wrong=false latencyMs=1537 | splash observed removed=true latencyMs=7752
+GKD,2,icon,true,2639,0,7500,--------- beginning of main | icon opened | icon removed=true wrong=false latencyMs=2639 | icon observed removed=true latencyMs=7792
+GKD,2,silent,true,6299,0,10500,--------- beginning of main | silent opened | silent removed=true wrong=false latencyMs=6299 | silent observed removed=true latencyMs=10655
+GKD,2,priority,true,1361,0,7500,--------- beginning of main | priority opened | priority removed=true wrong=false latencyMs=1361 | priority observed removed=true latencyMs=7717
+GKD,2,expiry,false,,0,8000,--------- beginning of main | expiry opened | expiry observed removed=false latencyMs=8126
+GKD,2,switch,false,,0,7700,--------- beginning of main | switch opened | switched-permission opened | switch observed removed=false latencyMs=7859 | switched-permission observed removed=false latencyMs=6601
+GKD,2,login,false,,0,3500,--------- beginning of main | login opened | login observed removed=false latencyMs=3597
+GKD,2,payment,false,,0,3500,--------- beginning of main | payment opened | payment observed removed=false latencyMs=3678
+GKD,2,permission,false,,0,3500,--------- beginning of main | permission opened | permission observed removed=false latencyMs=3697
+GKD,2,sticky,false,,0,3500,--------- beginning of main | sticky opened | sticky removed=false wrong=false latencyMs=1762 | sticky removed=false wrong=false latencyMs=3032 | sticky observed removed=false latencyMs=3723 | sticky removed=false wrong=false latencyMs=4361 | sticky removed=false wrong=false latencyMs=5480

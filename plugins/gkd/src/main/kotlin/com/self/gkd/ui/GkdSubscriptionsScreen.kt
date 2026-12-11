@@ -49,9 +49,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -65,6 +70,11 @@ import com.self.gkd.data.GkdRepository
 import com.self.gkd.launchMutation
 import com.self.toolbox.coreui.toolboxSwitchColors
 import com.self.gkd.model.GkdGroupPolicy
+import com.self.gkd.model.GkdOverrideKeys
+import com.self.gkd.model.GkdSettings
+import com.self.gkd.runtime.AppKind
+import com.self.gkd.runtime.InstalledVersion
+import com.self.gkd.runtime.compileRule
 import com.self.gkd.model.GkdRawApp
 import com.self.gkd.model.GkdRawGroup
 import com.self.gkd.model.GkdRawSubscription
@@ -98,7 +108,7 @@ internal fun GkdSubscriptionsScreen(
 
     if (selectedSubscription != null) {
         BackHandler { selectedId = null }
-        RuleManagerScreen(selectedSubscription, repository, onMessage, onBack = { selectedId = null })
+        RuleManagerScreen(selectedSubscription, metas.any { it.id == selectedId && it.enabled }, repository, onMessage, onBack = { selectedId = null })
         return
     }
 
@@ -424,11 +434,14 @@ private sealed interface RuleListRow {
 @Composable
 private fun RuleManagerScreen(
     subscription: GkdRawSubscription,
+    subscriptionEnabled: Boolean,
     repository: GkdRepository,
     onMessage: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     var search by rememberSaveable(subscription.id) { mutableStateOf("") }
+    val context = LocalContext.current.applicationContext
+    var showCategories by rememberSaveable(subscription.id) { mutableStateOf(false) }
     val query = search.trim()
     val settings by repository.settings.collectAsState()
     val scope = rememberCoroutineScope()
@@ -496,7 +509,7 @@ private fun RuleManagerScreen(
         ) {
             ToolboxHeaderIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回订阅列表", onClick = onBack)
             Column(Modifier.weight(1f)) {
-                Text("管理规则", style = MaterialTheme.typography.titleMedium)
+                Text("管理规则", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
                 Text(
                     subscription.name,
                     style = MaterialTheme.typography.bodySmall,
@@ -524,6 +537,28 @@ private fun RuleManagerScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (subscription.categories.isNotEmpty()) {
+                item {
+                    TextButton(onClick = { showCategories = !showCategories }) {
+                        Text(if (showCategories) "收起应用规则类别" else "选择应用规则类别")
+                    }
+                }
+                if (showCategories) items(subscription.categories, key = { "category_${it.key}" }) { category ->
+                    val enabled = settings.groupOverrides[GkdOverrideKeys.categoryKey(subscription.id, category.key)]
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(category.name, color = colors.onBackground)
+                            Text(if (enabled == null) "按订阅默认值" else "保留单独设置的规则组", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
+                        Switch(enabled ?: category.enable ?: true, onCheckedChange = { value ->
+                            repository.launchMutation(scope, onMessage, "无法更改类别") {
+                                repository.setCategoryEnabled(subscription.id, category.key, value).getOrThrow()
+                                null
+                            }
+                        }, modifier = Modifier.semantics { contentDescription = category.name }, colors = toolboxSwitchColors())
+                    }
+                }
+            }
             items(visibleRows, key = { it.key }) { row ->
                 when (row) {
                     is RuleListRow.SectionHeader -> RuleSectionHeading(row.title)
@@ -531,14 +566,19 @@ private fun RuleManagerScreen(
                         row.group,
                         GkdGroupPolicy.isGlobalGroupEnabled(subscription, row.group, settings.groupOverrides),
                     ) { changeGroup(null, row.group, it) }
-                    is RuleListRow.AppHeaderItem -> AppGroupsHeader(row.app, row.groupCount, row.expanded) {
-                        val appId = row.app.id
-                        if (row.expanded) {
-                            expandedAppIds -= appId
-                            collapsedAppIds += appId
-                        } else {
-                            expandedAppIds += appId
-                            collapsedAppIds -= appId
+                    is RuleListRow.AppHeaderItem -> {
+                        val summary = if (row.expanded) produceState<String?>(null, subscription, settings, subscriptionEnabled) {
+                            value = withContext(Dispatchers.IO) { appRuleSummary(context, subscription, row.app, settings, subscriptionEnabled) }
+                        }.value else null
+                        AppGroupsHeader(row.app, row.groupCount, row.expanded, summary) {
+                            val appId = row.app.id
+                            if (row.expanded) {
+                                expandedAppIds -= appId
+                                collapsedAppIds += appId
+                            } else {
+                                expandedAppIds += appId
+                                collapsedAppIds -= appId
+                            }
                         }
                     }
                     is RuleListRow.AppGroupItem -> RuleGroupCard(
@@ -558,13 +598,46 @@ private fun RuleManagerScreen(
     }
 }
 
-@Composable
-private fun RuleSectionHeading(title: String) {
-    Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+private fun appRuleSummary(context: Context, sub: GkdRawSubscription, app: GkdRawApp, settings: GkdSettings, enabled: Boolean): String {
+    if (!enabled || !settings.enabled || app.id in settings.excludedAppIds || app.id == context.packageName) return "可运行 0 条 · 应用、订阅或总开关已禁用"
+    val pm = context.packageManager
+    val info = runCatching { pm.getPackageInfo(app.id, 0) }.getOrNull() ?: return "可运行 0 条 · 应用未安装或不可见"
+    val version = InstalledVersion(info.longVersionCode, info.versionName)
+    val kind = AppKind(
+        launcher = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(app.id), 0).isNotEmpty(),
+        system = info.applicationInfo?.let { it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 },
+    )
+    var ready = 0
+    var disabled = 0
+    var incompatible = 0
+    fun count(group: GkdRawGroup, owner: GkdRawApp?, active: Boolean) {
+        if (!active) {
+            disabled += group.rules.size
+            return
+        }
+        group.rules.forEachIndexed { index, rule ->
+            val compiled = compileRule(sub, owner, group, index, rule)
+            when {
+                compiled == null -> incompatible++
+                owner == null && !compiled.appliesToGlobalApp(app.id, kind, settings) -> disabled++
+                !compiled.matchesVersion(app.id, version) -> incompatible++
+                else -> ready++
+            }
+        }
+    }
+    for (group in app.groups) count(group, app, GkdGroupPolicy.isAppGroupEnabled(sub, app.id, group, settings.groupOverrides))
+    for (group in sub.globalGroups) count(group, null, GkdGroupPolicy.isGlobalGroupEnabled(sub, group, settings.groupOverrides))
+    return "可运行 $ready 条（含全局） · 禁用或排除 $disabled 条 · 不兼容 $incompatible 条"
 }
 
 @Composable
-private fun AppGroupsHeader(app: GkdRawApp, groupCount: Int, expanded: Boolean, onToggle: () -> Unit) {
+private fun RuleSectionHeading(title: String) {
+    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+}
+
+@Composable
+private fun AppGroupsHeader(app: GkdRawApp, groupCount: Int, expanded: Boolean, summary: String?, onToggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -582,6 +655,7 @@ private fun AppGroupsHeader(app: GkdRawApp, groupCount: Int, expanded: Boolean, 
             val name = app.name.orEmpty().ifBlank { app.id }
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall)
+                if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 if (name != app.id) {
                     Text(app.id, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }

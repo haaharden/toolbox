@@ -71,6 +71,8 @@ data class GkdEngineStatus(
     val compiledAppCount: Int = 0,
     val compiledRuleCount: Int = 0,
     val lastSkipSummary: String = "",
+    val querySummary: String = "",
+    val actionOutcome: String = "",
 )
 
 data class RuleValidationReport(
@@ -122,6 +124,8 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
         private var index = CompiledRuleIndex()
         private val state = GkdRuleState()
         private val pending = mutableMapOf<GkdRuleIdentity, PendingAction>()
+        private val due = mutableMapOf<GkdRuleIdentity, Long>()
+        private var verification: Verification? = null
         private val registeredActivities = lru<Pair<String, String>, Boolean>(512)
         private val appKinds = lru<String, AppKind>(256)
         private val appLabels = lru<String, String>(256)
@@ -163,7 +167,10 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
 
         fun start() {
             scope.launch {
-                repository.ruleInputs.collect { refreshIndex(it) }
+                repository.ruleInputs.collect {
+                    refreshIndex(it)
+                    events.trySend(AccessibilityTriggerEvent(INPUTS_CHANGED, "", "", SystemClock.uptimeMillis()))
+                }
             }
             scope.launch { consumeEvents() }
         }
@@ -174,7 +181,10 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
         }
 
         fun requestRebuild() {
-            scope.launch { refreshIndex(repository.ruleInputs.value, force = true) }
+            scope.launch {
+                refreshIndex(repository.ruleInputs.value, force = true)
+                events.trySend(AccessibilityTriggerEvent(INPUTS_CHANGED, "", "", SystemClock.uptimeMillis()))
+            }
         }
 
         private fun refreshIndex(inputs: GkdRuleInputs, force: Boolean = false) {
@@ -188,23 +198,23 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                 pending.clear()
                 publish { it.copy(compiledAppCount = index.byAppId.size, compiledRuleCount = index.ruleCount) }
             }
+            clearTasks()
             compiledInputs = inputs
         }
 
         private suspend fun consumeEvents() {
-            var last: AccessibilityTriggerEvent? = null
             var retryAt = Long.MAX_VALUE
             while (true) {
                 scope.coroutineContext.ensureActive()
+                val timer = AccessibilityTriggerEvent(TIMER, "", "", 0)
                 val event = if (retryAt == Long.MAX_VALUE) {
                     events.receiveCatching().getOrNull() ?: break
                 } else {
                     val waitMs = retryAt - SystemClock.uptimeMillis()
-                    events.tryReceive().getOrNull() ?: if (waitMs <= 0) last else {
-                        withTimeoutOrNull(waitMs) { events.receiveCatching().getOrNull() } ?: last
+                    events.tryReceive().getOrNull() ?: if (waitMs <= 0) timer else {
+                        withTimeoutOrNull(waitMs) { events.receiveCatching().getOrNull() } ?: timer
                     }
-                } ?: break
-                last = event
+                }
                 retryAt = try {
                     evaluate(event)
                 } catch (cancelled: CancellationException) {
@@ -222,7 +232,10 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                 service = currentService
                 moveForeground(GkdForeground())
             }
-            val activeRoot = currentService?.let(::readRoot)
+            val timed = event.type == TIMER
+            val supportsCacheClear = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            if (timed && supportsCacheClear) currentService?.clearCache()
+            val activeRoot = currentService?.let { readRoot(it, refreshNodes = timed && !supportsCacheClear) }
             reconcileWindow(activeRoot)
             while (true) {
                 val transition = windowTransitions.poll() ?: break
@@ -241,28 +254,37 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                         }
                     }
                 }
+                clearTasks()
                 processedWindow = transition
             }
-            if (currentService == null || activeRoot == null || latestWindow.get() !== processedWindow) return Long.MAX_VALUE
+            if (currentService == null || activeRoot == null || latestWindow.get() !== processedWindow) {
+                clearTasks()
+                return Long.MAX_VALUE
+            }
             val pkg = foreground.packageName
             if (pkg.isBlank() || (event.packageName.isNotBlank() && event.packageName != pkg &&
                     event.type != AccessibilityEvent.TYPE_WINDOWS_CHANGED)
-            ) return Long.MAX_VALUE
+            ) return nextDeadline()
             val inputs = repository.ruleInputs.value
             val settings = inputs.settings
             if (!mayRun(settings, pkg)) {
-                pending.clear()
+                clearTasks()
                 return Long.MAX_VALUE
             }
             refreshIndex(inputs)
             val candidates = routedRules.getOrPut(pkg) { routeRules(pkg, settings) }
-            if (candidates.isEmpty()) return Long.MAX_VALUE
-
             val now = SystemClock.uptimeMillis()
-            var retryAt = Long.MAX_VALUE
+            verifyAction(activeRoot, pkg, now)
+            if (event.type != TIMER) due.clear()
+            var diagnosis = "无适用规则"
             val version by lazy(LazyThreadSafetyMode.NONE) { installedVersion(pkg) }
-            for (rule in candidates) {
+            val ordered = if (candidates.size > 1 && candidates.any { it.timing.priorityTime > 0 }) {
+                candidates.sortedBy { !state.isPriority(it.identity(pkg), it.timing, foreground, now) }
+            } else candidates
+            for (rule in ordered) {
                 val identity = rule.identity(pkg)
+                if (event.type == TIMER && (due[identity] ?: Long.MAX_VALUE) > now) continue
+                due.remove(identity)
                 val unconfirmedWindow = foreground.activityId.isBlank() && (rule.timing.matchTime ?: 0) > 0
                 val hasVersionFilters = rule.hasVersionFilters(pkg)
                 if (unconfirmedWindow || !rule.matchesActivity(pkg, foreground.activityId) ||
@@ -274,15 +296,20 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                 val wait = state.waitBeforeMatch(identity, rule.timing, foreground, now)
                 if (wait == null || wait > 0) {
                     pending.remove(identity)
-                    if (wait != null) retryAt = minOf(retryAt, deadline(now, wait))
+                    if (wait != null) due[identity] = deadline(now, wait)
                     continue
                 }
-                val root = activeRoot.takeIf { it.packageName == pkg } ?: return retryAt
-                val target = selectTarget(root, rule, pkg) as? AccessibilityNodeAdapter
+                val root = activeRoot
+                val query = queryTarget(root, rule, pkg)
+                diagnosis = if (query == QueryResult.Incomplete) "节点读取不完整" else "未找到目标"
+                val until = rule.timing.automaticUntil(foreground)
+                if (deadline(now, RECHECK_MS) < until) due[identity] = deadline(now, RECHECK_MS)
+                val target = (query as? QueryResult.Matched)?.node as? AccessibilityNodeAdapter
                 if (target == null) {
                     pending.remove(identity)
                     continue
                 }
+                diagnosis = "已找到目标，动作尚未发出"
                 if (rule.actionDelay > 0) {
                     val actionNow = SystemClock.uptimeMillis()
                     val windowId = root.rawNode.windowId
@@ -292,7 +319,7 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                     val scheduled = existing ?: PendingAction(target, windowId, processedWindow, deadline(actionNow, rule.actionDelay))
                     if (actionNow < scheduled.dueAt) {
                         pending[identity] = scheduled
-                        retryAt = minOf(retryAt, scheduled.dueAt)
+                        due[identity] = scheduled.dueAt
                         continue
                     }
                 }
@@ -302,11 +329,43 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                     (!hasVersionFilters || rule.matchesVersion(pkg, installedVersion(pkg)))
                 if (execute(currentService, root, target, rule, inputs, pkg, ::stillEligible)) {
                     state.recordTrigger(identity, rule.timing, SystemClock.uptimeMillis())
-                    recordTrigger(rule, pkg, activity, target, settings.showSkipToast)
-                    if (rule.action != RuleAction.NONE) return retryAt
+                    recordTrigger(rule, pkg, activity, settings.showSkipToast)
+                    if (rule.action != RuleAction.NONE) {
+                        val label = "$pkg · ${rule.ruleName ?: rule.group.name}"
+                        publish { it.copy(actionOutcome = "$label · 动作已发出，关闭结果未确认", querySummary = "") }
+                        val checkAt = deadline(SystemClock.uptimeMillis(), RECHECK_MS)
+                        verification = Verification(rule, label, root.rawNode.windowId, checkAt)
+                        // A trigger can satisfy another rule’s preKeys inside the active recheck window.
+                        for (candidate in candidates) {
+                            if (checkAt < candidate.timing.automaticUntil(foreground)) due[candidate.identity(pkg)] = checkAt
+                        }
+                        return nextDeadline()
+                    }
                 }
             }
-            return retryAt
+            if (event.type != TIMER || diagnosis != "无适用规则") publish { it.copy(querySummary = "$pkg · $diagnosis") }
+            return nextDeadline()
+        }
+
+        private fun nextDeadline() = minOf(due.values.minOrNull() ?: Long.MAX_VALUE, verification?.dueAt ?: Long.MAX_VALUE)
+
+        private fun clearTasks() {
+            pending.clear()
+            due.clear()
+            verification = null
+        }
+
+        private fun verifyAction(root: AccessibilityNodeAdapter, pkg: String, now: Long) {
+            val check = verification ?: return
+            if (now < check.dueAt) return
+            verification = null
+            if (root.rawNode.windowId != check.windowId || !root.rawNode.refresh()) return
+            val outcome = when (queryTarget(root, check.rule, pkg)) {
+                is QueryResult.Matched -> "动作已发出，目标仍在"
+                QueryResult.NotMatched -> "复查时规则已不匹配，关闭结果未确认"
+                QueryResult.Incomplete -> "节点读取不完整，关闭结果未确认"
+            }
+            publish { it.copy(actionOutcome = "${check.label} · $outcome") }
         }
 
         private fun routeRules(pkg: String, settings: GkdSettings): List<CompiledRule> {
@@ -331,7 +390,7 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             state.onForegroundChanged(foreground, next)
             if (next.packageName != foreground.packageName) versions.remove(next.packageName)
             foreground = next
-            pending.clear()
+            clearTasks()
             publish { it.copy(currentPackage = next.packageName, currentActivity = next.activityId) }
         }
 
@@ -352,7 +411,7 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
         )
 
         private fun mayRun(settings: GkdSettings, pkg: String): Boolean =
-            settings.enabled && pkg != app.packageName && pkg !in settings.excludedAppIds &&
+            settings.enabled && app.getSystemService(android.os.PowerManager::class.java).isInteractive && pkg != app.packageName && pkg !in settings.excludedAppIds &&
                 (!settings.pauseDuringZaiAgent || HostComponentBridge.getOrNull()?.zaiAgentServiceInstance == null)
 
         private fun installedVersion(pkg: String): InstalledVersion? {
@@ -366,8 +425,8 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             return version
         }
 
-        private fun readRoot(service: AccessibilityService): AccessibilityNodeAdapter? =
-            runCatching { service.rootInActiveWindow }.getOrNull()?.let(::AccessibilityNodeAdapter)
+        private fun readRoot(service: AccessibilityService, refreshNodes: Boolean = false): AccessibilityNodeAdapter? =
+            runCatching { service.rootInActiveWindow }.getOrNull()?.let { AccessibilityNodeAdapter(it, refreshNodes) }
 
         private suspend fun execute(
             service: AccessibilityService,
@@ -389,9 +448,11 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             }
             fun confirmTarget(): AccessibilityNodeInfo? {
                 if (!stillCurrent()) return null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) service.clearCachedSubtree(root.rawNode)
                 val freshRoot = service.rootInActiveWindow ?: return null
                 if (freshRoot.windowId != windowId || !freshRoot.refresh() || freshRoot.packageName?.toString() != pkg) return null
-                val confirmed = selectTarget(AccessibilityNodeAdapter(freshRoot), rule, pkg) as? AccessibilityNodeAdapter ?: return null
+                val fresh = AccessibilityNodeAdapter(freshRoot, refreshNodes = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
+                val confirmed = selectTarget(fresh, rule, pkg) as? AccessibilityNodeAdapter ?: return null
                 val node = confirmed.rawNode
                 return node.takeIf { windowId == it.windowId && confirmed.sameNode(target) && stillCurrent() }
             }
@@ -448,7 +509,7 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             return DisplayMetrics().also(display::getRealMetrics)
         }
 
-        private suspend fun recordTrigger(rule: CompiledRule, pkg: String, activity: String, target: AccessibilityNodeAdapter?, showToast: Boolean) {
+        private suspend fun recordTrigger(rule: CompiledRule, pkg: String, activity: String, showToast: Boolean) {
             val appName = rule.appName ?: appLabels.getOrPut(pkg) {
                 runCatching {
                     val pm = app.packageManager
@@ -469,7 +530,6 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                 ruleName = rule.ruleName,
                 isGlobal = rule.isGlobal,
                 action = rule.action.value,
-                matchedText = (target?.text ?: target?.desc).orEmpty().take(300),
             )
             val summary = "$appName · ${rule.ruleName ?: rule.group.name}"
             publish { it.copy(lastSkipSummary = summary) }
@@ -492,6 +552,9 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
         fun validateSubscription(sub: GkdRawSubscription): RuleValidationReport = validateRules(sub)
 
         private const val OWNER = "gkd"
+        private const val TIMER = -2
+        private const val INPUTS_CHANGED = -1
+        private const val RECHECK_MS = 300L
         private const val CONNECTION_CHANGED = 0
         private const val VERSION_CACHE_MS = 30_000L
         private val TRIGGER_TYPES = setOf(
@@ -512,6 +575,7 @@ private data class AccessibilityTriggerEvent(
     val uptimeMs: Long,
     val windowId: Int = -1,
 )
+private data class Verification(val rule: CompiledRule, val label: String, val windowId: Int, val dueAt: Long)
 private data class PendingAction(
     val node: AccessibilityNodeAdapter,
     val windowId: Int,
@@ -676,7 +740,7 @@ private fun validateRules(input: GkdRawSubscription): RuleValidationReport {
     return RuleValidationReport(validGroups, validRules, skippedRules, warnings)
 }
 
-private fun compileRule(
+internal fun compileRule(
     sub: GkdRawSubscription,
     app: GkdRawApp?,
     group: GkdRawGroup,
@@ -709,6 +773,9 @@ private fun compileRule(
     }
     val globalApps = group.apps.indexAppConstraints()
     val ruleApps = rule.apps.indexAppConstraints()
+    val cdKey = rule.actionCdKey ?: group.actionCdKey
+    val maximumKey = rule.actionMaximumKey ?: group.actionMaximumKey
+    fun referenced(key: Int?) = key?.let { group.rules.firstOrNull { candidate -> candidate.key == it } }
     return CompiledRule(
         sub.id, sub.name, app?.id, app?.name, group, app?.versionCodes, app?.versionNames,
         globalApps, ruleApps, index, rule.key, rule.name,
@@ -721,10 +788,13 @@ private fun compileRule(
             preKeys = rule.preKeys,
             matchTime = rule.matchTime ?: group.matchTime,
             matchDelay = rule.matchDelay ?: group.matchDelay,
-            actionCd = rule.actionCd ?: group.actionCd ?: 1000,
-            actionCdKey = rule.actionCdKey,
-            actionMaximum = rule.actionMaximum ?: group.actionMaximum,
-            actionMaximumKey = rule.actionMaximumKey,
+            actionCd = rule.actionCd ?: referenced(cdKey)?.actionCd ?: group.actionCd ?: 1000,
+            actionCdKey = cdKey,
+            actionMaximum = rule.actionMaximum ?: referenced(maximumKey)?.actionMaximum ?: group.actionMaximum,
+            actionMaximumKey = maximumKey,
+            forcedTime = rule.forcedTime ?: group.forcedTime ?: 0,
+            priorityTime = rule.priorityTime ?: group.priorityTime ?: 0,
+            priorityActionMaximum = rule.priorityActionMaximum ?: group.priorityActionMaximum ?: 1,
             resetMatch = rule.resetMatch ?: group.resetMatch,
         ),
         rule.actionDelay ?: group.actionDelay ?: 0, action, rule.position,
@@ -740,33 +810,37 @@ private fun List<GkdGlobalGroupAppRule>.indexAppConstraints(): Map<String, GkdGl
 private fun compileSelectors(sources: List<String>): List<GkdSelector>? =
     sources.map { GkdSelectorParser.parseOrNull(it) ?: return null }
 
-internal fun selectTarget(root: NodeAdapter, rule: CompiledRule, pkg: String): NodeAdapter? {
-    fun match(selector: GkdSelector): NodeAdapter? = (
-        GkdSelectorMatcher.matchDetailed(root, selector, rule.fastQuery, rule.matchRoot, pkg) as? QueryResult.Matched
-    )?.node
-    var target: NodeAdapter? = null
-    for (selector in rule.matches) target = match(selector) ?: return null
-    if (rule.anyMatches.isNotEmpty()) {
-        val alternative = rule.anyMatches.firstNotNullOfOrNull(::match) ?: return null
-        if (target == null) target = alternative
-    }
+internal fun selectTarget(node: NodeAdapter, rule: CompiledRule, pkg: String, windowRoot: NodeAdapter = node): NodeAdapter? =
+    (queryTarget(node, rule, pkg, windowRoot) as? QueryResult.Matched)?.node
 
-    fun queryExclusion(selector: GkdSelector): QueryResult = GkdSelectorMatcher.matchDetailed(
-        root, selector, fastQuery = false, matchRoot = false, packageName = pkg,
-    )
-    if (rule.excludeMatches.any { queryExclusion(it) != QueryResult.NotMatched }) return null
-    if (rule.excludeAllMatches.isNotEmpty()) {
-        var allMatched = true
-        for (selector in rule.excludeAllMatches) {
-            when (queryExclusion(selector)) {
-                QueryResult.Incomplete -> return null
-                QueryResult.NotMatched -> allMatched = false
-                is QueryResult.Matched -> Unit
-            }
+internal fun queryTarget(node: NodeAdapter, rule: CompiledRule, pkg: String, windowRoot: NodeAdapter = node): QueryResult {
+    val origin = if (rule.matchRoot) windowRoot else node
+    fun query(selector: GkdSelector, fast: Boolean = rule.fastQuery) =
+        GkdSelectorMatcher.matchDetailed(if (selector.rootOnly) windowRoot else origin, selector, fast, pkg)
+
+    var result: QueryResult = QueryResult.NotMatched
+    for (selector in rule.anyMatches) {
+        val hit = query(selector)
+        if (hit is QueryResult.Matched) {
+            result = hit
+            break
         }
-        if (allMatched) return null
+        if (hit == QueryResult.Incomplete) result = hit
     }
-    return target
+    if (rule.anyMatches.isNotEmpty() && result !is QueryResult.Matched) return result
+    for (selector in rule.matches) {
+        result = query(selector)
+        if (result !is QueryResult.Matched) return result
+    }
+    // Both exclusion lists veto on the first hit in upstream Android v1.13.2.
+    for (selector in rule.excludeMatches + rule.excludeAllMatches) {
+        when (query(selector, false)) {
+            is QueryResult.Matched -> return QueryResult.NotMatched
+            QueryResult.Incomplete -> return QueryResult.Incomplete
+            QueryResult.NotMatched -> Unit
+        }
+    }
+    return result
 }
 
 private suspend fun dispatchGesture(service: AccessibilityService, point: GkdPositionPoint, displayId: Int, longPress: Boolean): Boolean {
@@ -836,7 +910,20 @@ internal data class GkdRuleTiming(
     val actionMaximum: Int? = null,
     val actionMaximumKey: Int? = null,
     val resetMatch: String? = null,
-)
+    val forcedTime: Long = 0,
+    val priorityTime: Long = 0,
+    val priorityActionMaximum: Int = 1,
+) {
+    fun start(foreground: GkdForeground): Long = deadline(
+        if (resetMatch == "app") foreground.appEnterUptimeMs else foreground.activityEnterUptimeMs,
+        (matchDelay ?: 0).coerceAtLeast(0),
+    )
+
+    fun automaticUntil(foreground: GkdForeground): Long = minOf(
+        maxOf(deadline(foreground.appEnterUptimeMs, 3000), deadline(start(foreground), forcedTime.coerceIn(0, 60_000))),
+        matchTime?.let { deadline(start(foreground), it) } ?: Long.MAX_VALUE,
+    )
+}
 
 internal class GkdRuleState {
     private val cooldowns = mutableMapOf<CounterKey, Long>()
@@ -850,21 +937,29 @@ internal class GkdRuleState {
 
     /** Returns zero when ready, a positive match delay, or null when ineligible. */
     fun waitBeforeMatch(identity: GkdRuleIdentity, timing: GkdRuleTiming, foreground: GkdForeground, now: Long): Long? {
-        val resetInApp = timing.resetMatch == "app"
-        val entered = if (resetInApp) foreground.appEnterUptimeMs else foreground.activityEnterUptimeMs
-        val elapsed = (now - entered).coerceAtLeast(0)
-        val window = if (resetInApp) appWindow else activityWindow
-        val maxTime = timing.matchTime ?: 0
-        if (maxTime > 0 && elapsed > maxTime) return null
-        val matchDelay = timing.matchDelay ?: 0
-        if (matchDelay > elapsed) return (matchDelay - elapsed).takeIf { maxTime <= 0 || matchDelay <= maxTime }
+        val window = window(timing)
         if (timing.preKeys.isNotEmpty() && window.lastKeys[identity.scope] !in timing.preKeys) return null
-        val count = window.counts[identity.counter(timing.actionMaximumKey)] ?: 0
+        val count = count(identity, timing)
         if (timing.actionMaximum != null && count >= timing.actionMaximum) return null
-        val triggeredAt = cooldowns[identity.counter(timing.actionCdKey)]
-        if (triggeredAt != null && timing.actionCd > 0 && now - triggeredAt < timing.actionCd) return null
+        val start = timing.start(foreground)
+        if (now < start) return start - now
+        if (timing.matchTime != null && now - start > timing.matchTime) return null
+        val last = cooldowns[identity.counter(timing.actionCdKey)]
+        if (last != null && now - last < timing.actionCd) {
+            val ready = deadline(last, timing.actionCd)
+            return (ready - now).takeIf { ready < timing.automaticUntil(foreground) }
+        }
         return 0
     }
+
+    private fun window(timing: GkdRuleTiming) = if (timing.resetMatch == "app") appWindow else activityWindow
+
+    private fun count(identity: GkdRuleIdentity, timing: GkdRuleTiming) =
+        window(timing).counts[identity.counter(timing.actionMaximumKey)] ?: 0
+
+    fun isPriority(identity: GkdRuleIdentity, timing: GkdRuleTiming, foreground: GkdForeground, now: Long): Boolean =
+        timing.priorityTime > 0 && now < deadline(timing.start(foreground), timing.priorityTime) &&
+            count(identity, timing) < timing.priorityActionMaximum && waitBeforeMatch(identity, timing, foreground, now) == 0L
 
     fun recordTrigger(identity: GkdRuleIdentity, timing: GkdRuleTiming, now: Long) {
         cooldowns[identity.counter(timing.actionCdKey)] = now
@@ -873,9 +968,9 @@ internal class GkdRuleState {
         activityWindow.record(identity, key)
     }
 
-    private fun GkdRuleIdentity.counter(override: Int?): CounterKey = CounterKey(scope, override ?: ruleKey)
+    private fun GkdRuleIdentity.counter(override: Int?): CounterKey = CounterKey(scope, override ?: ruleKey, if (override == null && ruleKey == null) ruleIndex else null)
 
-    private data class CounterKey(val scope: GkdRuleScope, val key: Int?)
+    private data class CounterKey(val scope: GkdRuleScope, val key: Int?, val unkeyedIndex: Int?)
 
     private class MatchWindow {
         val counts = mutableMapOf<CounterKey, Int>()

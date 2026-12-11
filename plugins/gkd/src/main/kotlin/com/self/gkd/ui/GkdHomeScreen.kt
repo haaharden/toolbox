@@ -48,6 +48,8 @@ internal fun GkdHomeScreen(
     totalSkipCount: Int,
     compiledRuleCount: Int,
     logs: List<GkdTriggerLog>,
+    querySummary: String,
+    actionOutcome: String,
     loadError: String?,
     onEnabledChange: (Boolean) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -78,13 +80,21 @@ internal fun GkdHomeScreen(
                 onEnabledChange = onEnabledChange,
             )
         }
+        if (querySummary.isNotEmpty() || actionOutcome.isNotEmpty()) item {
+            Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("最近匹配诊断", style = MaterialTheme.typography.titleSmall)
+                for (message in listOf(querySummary, actionOutcome).filter(String::isNotEmpty)) {
+                    Text(message, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "最近跳过记录",
+                    text = "最近触发记录",
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
@@ -102,7 +112,7 @@ internal fun GkdHomeScreen(
                     color = MaterialTheme.colorScheme.surface,
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("还没有跳过记录", style = MaterialTheme.typography.titleSmall)
+                        Text("还没有触发记录", style = MaterialTheme.typography.titleSmall)
                         Text(
                             "规则触发后，应用和规则名称会显示在这里。",
                             style = MaterialTheme.typography.bodySmall,
@@ -120,7 +130,7 @@ internal fun GkdHomeScreen(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("清空跳过记录？") },
+            title = { Text("清空触发记录？") },
             confirmButton = {
                 TextButton(onClick = {
                     onClearLogs()
@@ -221,8 +231,8 @@ private fun SkipControlCard(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricPill("今日跳过", today, Modifier.weight(1f))
-                MetricPill("累计跳过", total, Modifier.weight(1f))
+                MetricPill("今日触发", today, Modifier.weight(1f))
+                MetricPill("累计触发", total, Modifier.weight(1f))
                 MetricPill("已加载规则", rules, Modifier.weight(1f))
             }
         }

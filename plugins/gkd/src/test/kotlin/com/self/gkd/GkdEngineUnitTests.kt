@@ -165,7 +165,8 @@ class GkdEngineUnitTests {
         assertNull(GkdGroupPolicy.findCategory(sub, app.groups[3].name))
         assertFalse(enabled(0))
         assertTrue(enabled(0, mapOf(GkdOverrideKeys.groupKey(sub.id, app.id, 1) to true)))
-        assertTrue(enabled(1))
+        assertFalse(enabled(1))
+        assertTrue(enabled(1, mapOf(GkdOverrideKeys.categoryKey(sub.id, 1) to true)))
         assertFalse(enabled(1, mapOf(GkdOverrideKeys.groupKey(sub.id, app.id, 2) to false)))
         assertTrue(enabled(2))
         assertTrue(enabled(3))
@@ -666,7 +667,7 @@ class GkdEngineUnitTests {
         assertTrue(root.textQueries.isEmpty())
         assertSame(parent, GkdSelectorMatcher.match(root, selector))
         assertTrue(root.childReads > 0)
-        assertNull(GkdSelectorMatcher.match(root, selector, matchRoot = true))
+        assertNull(GkdSelectorMatcher.matchesNode(root, selector))
 
         val byId = GkdSelectorParser.parse("""TextView[id="com.example:id/splash"]""")
         assertEquals(listOf(FastQueryHint.ById("com.example:id/splash")), byId.fastQueryHints)
@@ -689,7 +690,7 @@ class GkdEngineUnitTests {
         assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(root, selector))
         assertNull(GkdSelectorMatcher.match(root, selector))
         assertEquals(2 * 1_999, root.childReads)
-        assertSame(root, GkdSelectorMatcher.match(root, GkdSelectorParser.parse("Root"), matchRoot = true))
+        assertSame(root, GkdSelectorMatcher.match(root, GkdSelectorParser.parse("Root")))
         val exactlyAtCap = TestNode().add(*Array(1_999) { TestNode() })
         assertSame(QueryResult.NotMatched, GkdSelectorMatcher.matchDetailed(exactlyAtCap, selector))
         val fast = GkdSelectorParser.parse("""Unseen[text*="skip"]""")
@@ -711,7 +712,7 @@ class GkdEngineUnitTests {
         assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(root, selector, fastQuery = true))
         val nested = GkdSelectorParser.parse("""!([getChild(0).desc="cancel"])""")
         val parent = TestNode().add(TestNode(isIncomplete = true))
-        assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(parent, nested, matchRoot = true))
+        assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(parent, nested))
         assertSame(QueryResult.NotMatched, GkdSelectorMatcher.matchDetailed(TestNode(), selector))
     }
 
@@ -722,11 +723,11 @@ class GkdEngineUnitTests {
         repeat(260) { leaf = TestNode().also { leaf.add(it) } }
         root.add(TestNode("Sibling"))
         val falseOrdinal = GkdSelectorParser.parse("@Sibling <<257 Root")
-        assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(root, falseOrdinal, matchRoot = true))
+        assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(root, falseOrdinal))
         val descendant = GkdSelectorParser.parse("!(@Unseen <<260 Root)")
-        assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(root, descendant, matchRoot = true))
+        assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(root, descendant))
         val ancestor = GkdSelectorParser.parse("!(@Root >260 Node)")
-        assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(leaf, ancestor, matchRoot = true))
+        assertSame(QueryResult.Incomplete, GkdSelectorMatcher.matchDetailed(leaf, ancestor))
 
         val workRoot = TestNode("Root")
         var parent = workRoot
@@ -737,12 +738,13 @@ class GkdEngineUnitTests {
     }
 
     @Test
-    fun matchRootRemainsAnchoredWhenFastQueryHasHints() {
+    fun fastQueryFromWindowFindsDescendantsAndRootSelectorsStayAnchored() {
         val child = TestNode(text = "skip")
         val root = TestNode().add(child).apply { textResults = listOf(child) }
         val selector = GkdSelectorParser.parse("""[text="skip"]""")
-        assertSame(QueryResult.NotMatched, GkdSelectorMatcher.matchDetailed(root, selector, fastQuery = true, matchRoot = true))
-        assertTrue(root.textQueries.isEmpty())
+        assertEquals(QueryResult.Matched(child), GkdSelectorMatcher.matchDetailed(root, selector, fastQuery = true))
+        assertEquals(listOf("skip"), root.textQueries)
+        assertNull(GkdSelectorMatcher.match(root, GkdSelectorParser.parse("[parent=null][text=\"skip\"]")))
     }
 
     @Test

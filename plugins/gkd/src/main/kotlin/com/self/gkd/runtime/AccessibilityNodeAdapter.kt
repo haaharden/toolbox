@@ -9,11 +9,15 @@ internal class AccessibilityNodeAdapter private constructor(
     private val knownParent: AccessibilityNodeAdapter?,
     private val knownIndex: Int?,
     private val root: AccessibilityNodeAdapter?,
+    private val refreshNodes: Boolean = root?.refreshNodes == true,
 ) : NodeAdapter {
-    constructor(node: AccessibilityNodeInfo) : this(node, null, null, null)
+    constructor(node: AccessibilityNodeInfo, refreshNodes: Boolean = false) : this(node, null, null, null, refreshNodes)
 
     private val snapshotRoot: AccessibilityNodeAdapter get() = root ?: this
     private var incompleteFlag = false
+    init {
+        if (refreshNodes && !runCatching { rawNode.refresh() }.getOrDefault(false)) markIncomplete()
+    }
     override val isIncomplete: Boolean get() = incompleteFlag
     private val bounds by snapshot { Rect().also(rawNode::getBoundsInScreen) }
     private val ancestry by lazy(LazyThreadSafetyMode.NONE) { resolveAncestry() }
