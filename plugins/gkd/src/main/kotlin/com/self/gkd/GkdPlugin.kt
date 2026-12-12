@@ -42,6 +42,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class GkdPlugin : ToolboxPlugin {
+    override fun cloudScopes(app: Application, storage: com.self.toolbox.pluginapi.PluginStorageSandbox): List<com.self.toolbox.pluginapi.CloudScope> =
+        listOf(com.self.gkd.data.RulesCloud(repository) { engine.stop() })
     override val id: String = PLUGIN_ID
     override val displayName: String = "跳广告"
     override val shortLabel: String = "去广告"
@@ -143,6 +145,7 @@ class GkdPlugin : ToolboxPlugin {
     private fun initialize(app: Application): Runtime {
         runtime.value?.let { return it }
         val repository = GkdRepository(app, deferLoad = true)
+        repository.cloudEdited = { (app as? com.self.toolbox.pluginapi.CloudOwner)?.cloud?.edited() }
         return Runtime(repository, GkdRuleEngine(app, repository)).also { runtime.value = it }
     }
 

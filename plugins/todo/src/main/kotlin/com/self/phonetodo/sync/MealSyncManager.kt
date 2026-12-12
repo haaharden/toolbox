@@ -61,6 +61,25 @@ class MealSyncManager internal constructor(
         fun postWebhook(url: String, payloadJson: String)
     }
 
+    internal var managed: () -> Boolean = { false }
+    internal fun legacy(guard: () -> Unit): List<Photo> {
+        if (!settingsRepository.hasGithubToken()) return emptyList()
+        cancelNetwork()
+        return kotlinx.coroutines.runBlocking { syncMutex.withLock {
+            val repo = requireNotNull(GithubSyncManager.normalizeRepo(settingsRepository.settings.value.mealSyncRepo))
+            val token = settingsRepository.loadGithubToken()
+            val transport = transportOverride ?: httpTransport
+            transport.verifyPrivateRepo(repo, token)
+            readOldPhotos(mealRepository, transport, repo, token, guard) { path ->
+                val request = githubRequest("https://api.github.com/repos/$repo/contents/$path", token)
+                    .header("Accept", "application/vnd.github.raw+json").build()
+                http.newCall(request).execute().use { response ->
+                    check(response.isSuccessful)
+                    requireNotNull(response.body).bytes()
+                }
+            }
+        } }
+    }
     private val syncMutex = Mutex()
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
@@ -149,7 +168,8 @@ class MealSyncManager internal constructor(
                 if (resp.code == 404) return emptyList()
                 if (!resp.isSuccessful) error("拉取饮食目录失败 (${resp.code})")
                 val root = json.parseToJsonElement(resp.body?.string().orEmpty())
-                val arr = runCatching { root.jsonArray }.getOrNull() ?: return emptyList()
+                val arr = root.jsonArray
+                check(arr.size < 1000) { "目录过大，未能核实全部图片" }
                 return arr.mapNotNull { el ->
                     val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
                     val name = obj["name"]?.jsonPrimitive?.content.orEmpty()
@@ -200,6 +220,7 @@ class MealSyncManager internal constructor(
 
     suspend fun syncPendingAndRefresh(dateKey: String): Result<String> = runtime.runSync {
         syncMutex.withLock {
+            if (managed()) return@withLock Result.success("旧版饮食同步已暂停，请前往全局云同步")
             _syncing.value = true
             try {
                 withContext(Dispatchers.IO) {

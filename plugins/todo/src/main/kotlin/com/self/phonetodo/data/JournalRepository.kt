@@ -360,6 +360,16 @@ class JournalRepository internal constructor(private val dataDir: File) {
         }
     }
 
+    internal fun driveReplace(expected: JournalData, next: JournalData) {
+        if (expected == next) return
+        synchronized(lock) {
+            check(_data.value == expected)
+            writeAtomically(next)
+            _data.value = next
+        }
+        onDataMutated?.invoke(next, false)
+    }
+
     fun mergeFromSync(
         remoteMerged: JournalData,
         nowMs: Long = System.currentTimeMillis(),

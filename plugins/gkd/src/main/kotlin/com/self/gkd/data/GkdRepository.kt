@@ -421,6 +421,20 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
         publishRuleInputs(settings = next, subscriptions = nextSubscriptions)
     }
 
+    private val clocks = File(dataDir, "rule-clocks.json")
+    internal var cloudEdited: (() -> Unit)? = null
+    internal fun <T> driveLock(task: () -> T): T = synchronized(lock) {
+        loadAll()
+        check(isLoaded.value && loadError.value == null)
+        task()
+    }
+    internal fun clockData() = read<kotlinx.serialization.json.JsonObject>(clocks)
+    internal fun saveClocks(doc: kotlinx.serialization.json.JsonObject) = writeAtomically(clocks, doc)
+    internal fun installRules(sub: GkdRawSubscription, url: String?) {
+        requireValidCustomRules(sub)
+        saveSubscription(sub, url)
+    }
+
     private fun publishRuleInputs(
         settings: GkdSettings = mutableSettings.value,
         metas: List<GkdSubscriptionMeta> = mutableMetas.value,
@@ -430,6 +444,7 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
         mutableSettings.value = settings
         mutableMetas.value = metas
         mutableSubscriptions.value = subscriptions
+        if (isLoaded.value) cloudEdited?.invoke()
     }
 
     private fun saveSubscription(input: GkdRawSubscription, sourceUrl: String?): GkdSubscriptionMeta {

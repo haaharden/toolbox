@@ -192,6 +192,16 @@ class TodoRepository internal constructor(private val dataDir: File, private val
      * Atomically merges remote/sync data against the LATEST local snapshot under [lock],
      * preventing lost updates when the user adds or edits todos while a sync HTTP call is in flight.
      */
+    internal fun driveReplace(expected: TodoData, next: TodoData) {
+        if (expected == next) return
+        synchronized(lock) {
+            check(_data.value == expected)
+            writeAtomic(next)
+            _data.value = next
+        }
+        onDataMutated?.invoke(next, false)
+    }
+
     fun mergeFromSync(incoming: TodoData, nowMs: Long = System.currentTimeMillis()): TodoData {
         var changed = false
         val merged = synchronized(lock) {

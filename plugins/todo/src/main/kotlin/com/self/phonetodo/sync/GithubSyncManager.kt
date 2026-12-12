@@ -352,6 +352,26 @@ class GithubSyncManager internal constructor(
         }
     }
 
+    internal var managed: () -> Boolean = { false }
+    internal fun legacy(habits: Boolean): JsonObject? {
+        if (!settingsRepository.settings.value.githubSyncEnabled) return null
+        cancelNetwork()
+        return kotlinx.coroutines.runBlocking { syncMutex.withLock {
+            val repo = requireNotNull(normalizeRepo(settingsRepository.settings.value.githubSyncRepo))
+            val token = settingsRepository.loadGithubToken()
+            check(token.isNotBlank())
+            httpTransport.verifyPrivateRepo(repo, token)
+            fun pull(path: String) = httpTransport.fetchRemoteFile(repo, token, path)?.let { parseCloudJson(it.rawText) } ?: JsonObject(emptyMap())
+            val todo = pull(SYNC_FILE_PATH)
+            buildJsonObject {
+                put("todos", JsonObject(todo.filterKeys { if (habits) it in setOf("version", "habits") else it != "habits" }))
+                if (habits) put("journals", pull(JOURNALS_SYNC_FILE_PATH)) else {
+                    put("thoughts", pull(THOUGHTS_SYNC_FILE_PATH))
+                    put("rewards", pull(REWARDS_SYNC_FILE_PATH))
+                }
+            }
+        } }
+    }
     private val syncMutex = Mutex()
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
@@ -422,6 +442,7 @@ class GithubSyncManager internal constructor(
     suspend fun syncNow(): Result<String> = runtime.runSync { synchronizeFiles() }
 
     private suspend fun synchronizeFiles(): Result<String> = syncMutex.withLock {
+        if (managed()) return@withLock Result.success("旧版同步已暂停，请前往全局云同步")
         _syncing.value = true
         try {
             withContext(Dispatchers.IO) {

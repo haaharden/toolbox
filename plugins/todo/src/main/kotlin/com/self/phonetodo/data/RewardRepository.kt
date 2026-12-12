@@ -607,6 +607,16 @@ class RewardRepository internal constructor(private val dataDir: File) {
         }
     }
 
+    internal fun driveReplace(expected: RewardData, next: RewardData) {
+        if (expected == next) return
+        synchronized(lock) {
+            check(_data.value == expected)
+            writeAtomically(next)
+            _data.value = next
+        }
+        onDataMutated?.invoke(next, false)
+    }
+
     fun mergeFromSync(incoming: RewardData, nowMs: Long = System.currentTimeMillis()): RewardData {
         val result = synchronized(lock) {
             val current = _data.value

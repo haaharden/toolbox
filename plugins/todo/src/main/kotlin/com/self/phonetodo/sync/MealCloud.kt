@@ -1,0 +1,100 @@
+package com.self.phonetodo.sync
+
+import com.self.phonetodo.data.MealRepository
+import com.self.phonetodo.domain.MealEngine
+import com.self.phonetodo.model.*
+import com.self.toolbox.pluginapi.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+
+private val photoCodec = Json { encodeDefaults = true }
+@Serializable internal data class Photo(
+    val id: String, val dateKey: String, val mealType: String, val capturedAt: Long, val fileStem: String,
+    val hash: String?, val note: String, val analysis: MealAnalysis?, val updatedAt: Long, val deletedAt: Long?,
+) {
+    fun record(): MealRecord {
+        require(MealEngine.sanitizeId(id) == id && fileStem.matches(Regex("[a-zA-Z0-9_-]+")))
+        require(java.time.LocalDate.parse(dateKey).toString() == dateKey && MealType.fromKey(mealType) != null)
+        require(analysis == null || (analysis.version == 1 && (analysis.mealId.isEmpty() || analysis.mealId == id)))
+        require(deletedAt != null || hash?.matches(Regex("[a-f0-9]{64}")) == true)
+        return MealRecord(id, dateKey, mealType, capturedAt, fileStem,
+            if (deletedAt == null) "$hash.jpg" else "", MealEngine.imageRemotePath(dateKey, fileStem),
+            MealEngine.metaRemotePath(dateKey, fileStem), MealEngine.analysisRemotePath(dateKey, fileStem),
+            note, MealSyncStatus.UPLOADED, true, true, true, null, analysis, updatedAt, deletedAt)
+    }
+}
+private fun MealRepository.keep(bytes: ByteArray): String {
+    require(bytes.size in 4..24 * 1024 * 1024 && bytes[0] == (-1).toByte() && bytes[1] == (-40).toByte() &&
+        bytes[bytes.lastIndex - 1] == (-1).toByte() && bytes.last() == (-39).toByte())
+    val key = cloudHash(bytes)
+    if (!cached(key).isFile || cloudHash(cached(key).readBytes()) != key) cache(key, bytes)
+    return key
+}
+internal fun readOldPhotos(repo: MealRepository, transport: MealSyncManager.MealTransport, source: String, token: String,
+    guard: () -> Unit, get: (String) -> ByteArray): List<Photo> = buildList {
+    for (day in transport.listDirectory(source, token, "meals")) {
+        if (!day.name.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))) continue
+        guard()
+        val dir = "meals/${day.name}"
+        val paths = transport.listDirectory(source, token, dir).map { it.name }.toSet()
+        for (name in paths.filter { it.endsWith(".json") && !it.endsWith(".analysis.json") }) {
+            guard()
+            val stem = name.removeSuffix(".json")
+            require(stem.matches(Regex("[a-zA-Z0-9_-]+")))
+            fun text(key: String) = requireNotNull(transport.fetchTextFile(source, token, "$dir/$key"))
+            val meta = requireNotNull(MealEngine.parseMetaPayloadJson(text(name)))
+            require(meta.version == 1 && meta.dateKey == day.name && meta.imagePath == "$dir/$stem.jpg")
+            val analysis = if ("$stem.analysis.json" in paths) requireNotNull(MealEngine.parseAnalysisJson(text("$stem.analysis.json"))) else null
+            val key = repo.keep(get(meta.imagePath))
+            add(Photo(meta.id, day.name, meta.mealType, meta.capturedAt, stem, key, meta.note, analysis, meta.capturedAt, null))
+        }
+        for (name in paths.filter { it.endsWith(".jpg") || it.endsWith(".analysis.json") })
+            require(name.substringBeforeLast(".jpg").removeSuffix(".analysis.json") + ".json" in paths)
+    }
+}
+internal class MealCloud(stores: () -> Pair<MealRepository, MealSyncManager>) : CloudScope {
+    private val pair by lazy(stores)
+    override val id = "meals"
+    override val title = "饮食与照片"
+    private val repo get() = pair.first
+    private fun encode(rows: List<Photo>) = buildJsonObject {
+        put("version", 1); put("records", photoCodec.encodeToJsonElement(rows.sortedBy { it.id }))
+    }
+    private fun decode(doc: JsonObject): List<Photo> {
+        require(doc.getValue("version").jsonPrimitive.int == 1)
+        return photoCodec.decodeFromJsonElement(doc.getValue("records"))
+    }
+    override fun snapshot(): JsonObject {
+        return encode(repo.data.value.records.map { r ->
+            val hash = if (r.deletedAt != null) null else repo.imageFileFor(r)?.let { repo.keep(it.readBytes()) }
+            Photo(r.id, r.dateKey, r.mealType, r.capturedAt, r.fileStem, hash, r.note, r.analysis, r.updatedAt, r.deletedAt)
+        })
+    }
+    override fun describe(data: JsonObject) = "${decode(data).count { it.deletedAt == null }} 条饮食记录与照片"
+    override fun reconcile(local: JsonObject, heads: List<JsonObject>, first: Boolean, files: CloudFiles, restore: JsonObject?): JsonObject {
+        val legacy = if (first) pair.second.legacy(files::checkActive) else emptyList()
+        val rows = if (restore != null) decode(restore) else decode(local) + legacy + heads.flatMap(::decode)
+        val names = files.names()
+        return encode(rows.groupBy { it.id }.values.map { versions ->
+            val latest = versions.maxWith(compareBy<Photo>({ it.updatedAt }, { it.deletedAt != null }, { it.toString() }))
+            val best = latest.copy(analysis = versions.mapNotNull { it.analysis }.maxWithOrNull(compareBy({ it.analyzedAt }, { it.toString() })),
+                hash = if (latest.deletedAt != null) null else latest.hash ?: versions.mapNotNull { it.hash }.maxOrNull())
+            best.record()
+            best.hash?.let { key ->
+                files.checkActive()
+                val cached = repo.cached(key)
+                if (!cached.isFile || cloudHash(cached.readBytes()) != key) require(repo.keep(files.read("b-$key")) == key)
+                if ("b-$key" !in names) files.put("b-$key", cached.readBytes())
+            }
+            best
+        })
+    }
+    override fun apply(before: JsonObject, result: JsonObject, checkActive: () -> Unit): JsonObject {
+        val current = repo.data.value
+        check(before == snapshot())
+        val next = MealData(records = decode(result).map { it.record() })
+        checkActive()
+        repo.driveReplace(current, next)
+        return result
+    }
+}

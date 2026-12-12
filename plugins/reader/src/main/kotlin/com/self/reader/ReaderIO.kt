@@ -26,7 +26,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 private const val LIMIT = 25 * 1024 * 1024
 internal fun encode(data: ByteArray): String = Base64.encodeToString(data, Base64.NO_WRAP)
-private fun decode(value: String): ByteArray = Base64.decode(value, Base64.DEFAULT)
+internal fun decode(value: String): ByteArray = Base64.decode(value, Base64.DEFAULT)
 internal class ReaderStorage(private val space: PluginStorageSandbox) {
     private val prefs = space.preferences("reader-connection-v1")
     private fun secretKey(): SecretKey {
@@ -86,7 +86,7 @@ internal class ReaderNetwork {
         }
         error("文章重定向过多")
     }
-    fun remote(c: JSONObject, r: JSONObject, token: String?): JSONObject {
+    fun remote(c: JSONObject, r: JSONObject): JSONObject {
         require(c.optString("connection") == r.optString("connection")) { "同步源已变更，请重试" }
         val path = r.getString("url"); val method = r.optString("method", "GET")
         val builder = Request.Builder()
@@ -104,10 +104,6 @@ internal class ReaderNetwork {
                 }
                 builder.url(directory + path)
                 builder.header("Authorization", Credentials.basic(c.optString("username"), c.optString("password"), Charsets.UTF_8))
-            }
-            "drive" -> {
-                require(path.matches(Regex("(?:drive/v3/files(?:/[\\w-]+)?|upload/drive/v3/files)\\?[^#]*")) && method in listOf("GET","POST"))
-                builder.url("https://www.googleapis.com/$path").header("Authorization", "Bearer " + requireNotNull(token))
             }
             else -> error("请先设置同步源")
         }

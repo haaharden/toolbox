@@ -22,6 +22,7 @@ interface CloudScope {
     fun apply(before: JsonObject, result: JsonObject, checkActive: () -> Unit): JsonObject
 }
 
+interface CloudOwner { val cloud: CloudAccess }
 interface CloudAccess {
     fun owns(scope: String): Boolean
     fun active(scope: String): Boolean

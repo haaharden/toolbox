@@ -53,6 +53,21 @@ class MealRepository internal constructor(private val mealsDir: File) {
         return if (recovered == loaded.records) loaded else loaded.copy(records = recovered)
     }
 
+    internal fun cached(hash: String): File {
+        require(hash.matches(Regex("[0-9a-f]{64}")))
+        return File(imagesDir, "$hash.jpg")
+    }
+    internal fun cache(hash: String, bytes: ByteArray) = replaceDurably(cached(hash), bytes)
+    internal fun driveReplace(expected: MealData, next: MealData) {
+        if (expected == next) return
+        synchronized(lock) {
+            check(_data.value == expected)
+            store.write(next)
+            _data.value = next
+        }
+        onDataMutated?.invoke(null, false)
+    }
+
     fun imageFileFor(record: MealRecord): File? {
         if (record.localImageName.isBlank()) return null
         val file = File(imagesDir, record.localImageName)
@@ -118,7 +133,7 @@ class MealRepository internal constructor(private val mealsDir: File) {
                 metaUploaded = false,
                 syncStatus = MealSyncStatus.PENDING_UPLOAD,
                 lastSyncError = null,
-                updatedAt = now,
+                updatedAt = maxOf(now, current.updatedAt + 1),
             )
             val next = _data.value.copy(
                 records = _data.value.records.map { if (it.id == mealId) nextRecord else it },
@@ -138,13 +153,14 @@ class MealRepository internal constructor(private val mealsDir: File) {
         val deleted = synchronized(lock) {
             val current = _data.value.records.firstOrNull { it.id == mealId && it.deletedAt == null }
                 ?: return null
-            val nextRecord = current.copy(deletedAt = now, updatedAt = now)
+            val stamp = maxOf(now, current.updatedAt + 1)
+            val nextRecord = current.copy(deletedAt = stamp, updatedAt = stamp)
             val next = _data.value.copy(
                 records = _data.value.records.map { if (it.id == mealId) nextRecord else it },
             )
             store.write(next)
             _data.value = next
-            if (current.localImageName.isNotBlank()) {
+            if (current.localImageName.isNotBlank() && !current.localImageName.matches(Regex("[a-f0-9]{64}[.]jpg"))) {
                 runCatching { File(imagesDir, current.localImageName).delete() }
             }
             nextRecord

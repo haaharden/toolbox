@@ -148,6 +148,7 @@ class ToolboxActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        toolboxApp.drive.schedule(800)
         toolboxApp.enabledPlugins().forEach { plugin ->
             if (plugin.isActivated) {
                 plugin.onActivityResume(this)

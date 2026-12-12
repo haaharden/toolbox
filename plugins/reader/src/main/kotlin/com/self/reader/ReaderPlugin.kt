@@ -1,7 +1,6 @@
 package com.self.reader
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -14,7 +13,6 @@ import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -29,50 +27,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
-import com.google.android.gms.auth.api.identity.AuthorizationRequest
-import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.common.api.Scope
-import com.google.android.gms.tasks.Task
 import com.self.toolbox.pluginapi.*
 import kotlinx.coroutines.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 private const val ORIGIN = "https://reader.toolbox.invalid/"
-private const val DRIVE = "https://www.googleapis.com/auth/drive.appdata"
-private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
-    addOnSuccessListener { if(cont.isActive) cont.resume(it) }; addOnFailureListener { if(cont.isActive) cont.resumeWithException(it) }; addOnCanceledListener { cont.cancel() }
-}
-private class GoogleAuthorization(private val activity: ComponentActivity) {
-    private val client = Identity.getAuthorizationClient(activity)
-    var launch: ((IntentSenderRequest) -> Unit)? = null
-    private var result: CompletableDeferred<Intent?>? = null
-    private var cached: String? = null
-    private var expires = 0L
-    fun complete(intent: Intent?) { result?.complete(intent) }
-    fun forget() { cached = null }
-    suspend fun token(): String = withContext(Dispatchers.Main) {
-        cached?.takeIf { System.currentTimeMillis() < expires }?.let { return@withContext it }
-        val request = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(DRIVE))).build()
-        var auth = client.authorize(request).awaitResult()
-        if (auth.hasResolution()) {
-            val pending = requireNotNull(auth.pendingIntent) { "Google 登录暂时不可用" }
-            val reply = CompletableDeferred<Intent?>(); result = reply
-            try {
-                requireNotNull(launch)(IntentSenderRequest.Builder(pending.intentSender).build())
-                val intent = reply.await() ?: error("已取消 Google 登录，可重新授权")
-                auth = client.getAuthorizationResultFromIntent(intent)
-            } finally { result = null }
-        }
-        val token = requireNotNull(auth.accessToken) { "未取得 Google Drive 访问权限" }
-        cached = token; expires = System.currentTimeMillis() + 45 * 60_000L; token
-    }
-}
-private class ReaderBridge(private val storage: ReaderStorage, private val auth: GoogleAuthorization,
+private class ReaderBridge(private val storage: ReaderStorage, private val cloud: CloudAccess, private val settings: () -> Unit,
     private val scope: CoroutineScope, private val view: WebView,
     private val switchPlugin: () -> Unit, private val setBackEnabled: (Boolean) -> Unit,
     private val setPaper: (String) -> Unit) {
@@ -103,12 +66,21 @@ private class ReaderBridge(private val storage: ReaderStorage, private val auth:
         when(method) {
             "switchPlugin" -> withContext(Dispatchers.Main) { switchPlugin() }
             "read" -> return storage.read(value as String)
-            "write" -> storage.write(p.getString("key"),p.getString("data"))
-            "config" -> return storage.connection().apply { remove("password") }
+            "write" -> if (p.getString("key") == "shelf") {
+                storage.saveShelf(p.getString("data")); cloud.edited()
+            } else storage.write(p.getString("key"),p.getString("data"))
+            "cloudSync" -> cloud.sync()
+            "cloudBook" -> return encode(cloud.book(value as String))
+            "config" -> {
+                if (cloud.active("reader")) return JSONObject().put("provider", "drive").put("managed", true)
+                val old = storage.connection().apply { remove("password") }
+                if (old.optString("provider") == "drive") return JSONObject().put("provider", "local")
+                return old
+            }
             "configure" -> {
                 val old = storage.connection(); val next = JSONObject().put("provider",p.getString("provider"))
                 when(next.getString("provider")) {
-                    "local" -> auth.forget()
+                    "local" -> Unit
                     "dav" -> {
                         val url = p.getString("endpoint").toHttpUrl()
                         require(url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null && (url.isHttps || url.host in listOf("127.0.0.1","localhost","::1"))) { "请使用 HTTPS 集合地址，本机测试可用 HTTP" }
@@ -116,20 +88,19 @@ private class ReaderBridge(private val storage: ReaderStorage, private val auth:
                         val saved = if(old.optString("endpoint") == url.toString() && old.optString("username") == user) old.optString("password") else ""
                         next.put("endpoint",url.toString()).put("username",user).put("password",p.optString("password").ifEmpty { saved })
                     }
-                    "drive" -> { auth.forget(); auth.token() }
+                    "drive" -> { withContext(Dispatchers.Main) { settings() }; return JSONObject.NULL }
                     else -> error("未知同步源")
                 }
                 next.put("connection",java.util.UUID.randomUUID().toString())
+                check(!cloud.active("reader")) { "请先在全局云同步中关闭阅读" }
                 storage.saveConnection(next)
             }
             "request" -> {
                 val r = p.getJSONObject("request")
                 if (p.getString("channel") == "article") return network.article(r.getString("url"))
                 require(p.getString("channel") == "remote")
-                val c = storage.connection(); val drive = c.getString("provider") == "drive"
-                val reply = network.remote(c,r,if(drive)auth.token() else null)
-                if(drive && reply.getInt("status") == 401) { auth.forget(); return network.remote(c,r,auth.token()) }
-                return reply
+                check(!cloud.active("reader")) { "同步源已切换" }
+                return network.remote(storage.connection(), r)
             }
             else -> error("未知操作")
         }
@@ -148,6 +119,9 @@ private class OfflineClient(private val context: Context, private val theme: () 
     override fun onPageFinished(view: WebView, url: String) { if(url == ORIGIN+"index.html") view.evaluateJavascript("document.documentElement.className='${theme()}'",null) }
 }
 class ReaderPlugin: ToolboxPlugin {
+    private var store: ReaderStorage? = null
+    @Synchronized private fun library(storage: PluginStorageSandbox) = store ?: ReaderStorage(storage).also { store = it }
+    override fun cloudScopes(app: android.app.Application, storage: PluginStorageSandbox): List<CloudScope> = listOf(ReaderCloud(library(storage)))
     override val id = "reader"
     override val displayName = "阅读"
     override val subtitle = "书架、网页收藏与离线阅读"
@@ -161,11 +135,7 @@ class ReaderPlugin: ToolboxPlugin {
     override fun onEnabledChanged(app: android.app.Application, enabled: Boolean, registry: ToolboxServiceRegistry) { if (!enabled) isActivated = false }
     @Composable override fun Content(host: ToolboxHostContext, activity: ComponentActivity) {
         val scope = rememberCoroutineScope()
-        val auth = remember(activity) { GoogleAuthorization(activity) }
-        val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-            auth.complete(result.data.takeIf { result.resultCode == android.app.Activity.RESULT_OK })
-        }
-        auth.launch = { consent.launch(it) }
+        val cloud = (host.application as CloudOwner).cloud
         var choose by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> choose?.onReceiveValue(uri?.let { arrayOf(it) }); choose=null }
         val mode by host.themeMode.collectAsState()
@@ -205,7 +175,7 @@ class ReaderPlugin: ToolboxPlugin {
                     }
                 }
                 webView = this
-                addJavascriptInterface(ReaderBridge(ReaderStorage(host.storageFor(this@ReaderPlugin.id)), auth, scope,
+                addJavascriptInterface(ReaderBridge(library(host.storageFor(this@ReaderPlugin.id)), cloud, host::openToolboxSettings, scope,
                     this, host::openPluginSwitcher, { backEnabled = it }, { paper = it }), "ReaderHost")
                 loadUrl(ORIGIN+"index.html")
             } }, update={

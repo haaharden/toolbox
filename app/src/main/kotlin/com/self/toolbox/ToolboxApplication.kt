@@ -11,7 +11,9 @@ import java.util.ServiceLoader
 import java.util.concurrent.ConcurrentHashMap
 
 /** Registers the built-in plugins without starting their heavy runtimes. */
-class ToolboxApplication : Application(), ToolboxHostApp {
+class ToolboxApplication : Application(), ToolboxHostApp, com.self.toolbox.pluginapi.CloudOwner {
+    internal val drive by lazy { GoogleCloud(this) }
+    override val cloud: com.self.toolbox.pluginapi.CloudAccess get() = drive
 
     lateinit var settingsStore: ToolboxSettingsStore
         private set
@@ -43,6 +45,7 @@ class ToolboxApplication : Application(), ToolboxHostApp {
         val enabled = enabledPlugins()
         enabled.forEach { it.onRegisterServices(this, services) }
         DynamicShortcutSync.publish(this, enabled)
+        drive.start()
     }
 
     fun enabledPlugins(): List<ToolboxPlugin> {
@@ -57,6 +60,7 @@ class ToolboxApplication : Application(), ToolboxHostApp {
             cur.copy(disabledPluginIds = disabled)
         }
         plugin.onEnabledChanged(this, enabled, services)
+        drive.pluginsChanged()
         DynamicShortcutSync.publish(this, enabledPlugins())
     }
 

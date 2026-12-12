@@ -198,6 +198,14 @@ private data class ActionBannerState(
  */
 class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
 
+    private val cloud get() = (appRef as? com.self.toolbox.pluginapi.CloudOwner)?.cloud
+    private val driveTodo get() = cloud?.owns("todo") == true || cloud?.owns("habits") == true
+    override fun cloudScopes(app: Application, storage: com.self.toolbox.pluginapi.PluginStorageSandbox) = listOf(
+        com.self.phonetodo.sync.TodoCloud(::stores, false), com.self.phonetodo.sync.TodoCloud(::stores, true),
+        com.self.phonetodo.sync.MealCloud { onActivate(app); mealRepository to mealSyncManager },
+    )
+    private fun stores() = com.self.phonetodo.sync.TodoStores(requireTodoRepository(), journalRepository, thoughtRepository,
+        rewardRepository, githubSyncManager::legacy)
     override val id: String = PLUGIN_ID
     override val displayName: String = "待办与规划"
     override val shortLabel: String = "待办"
@@ -417,25 +425,30 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             runtime = runtime,
         )
 
+        githubSyncManager.managed = { driveTodo }
+        mealSyncManager.managed = { cloud?.owns("meals") == true }
         todoRepository.onDataMutated = changed@{ _, triggerSync ->
             if (!runtime.active) return@changed
             reminderScheduler.syncAll(fireMissed = false)
             refreshWidgetAsync()
-            if (triggerSync && settingsRepository.settings.value.githubSyncEnabled) {
+            if (triggerSync) cloud?.edited()
+            if (triggerSync && !driveTodo && settingsRepository.settings.value.githubSyncEnabled) {
                 scheduleDebouncedSync()
             }
         }
         rewardRepository.onDataMutated = changed@{ _, triggerSync ->
             if (!runtime.active) return@changed
 
-            if (triggerSync && settingsRepository.settings.value.githubSyncEnabled) {
+            if (triggerSync) cloud?.edited()
+            if (triggerSync && !driveTodo && settingsRepository.settings.value.githubSyncEnabled) {
                 scheduleDebouncedSync()
             }
         }
         thoughtRepository.onDataMutated = changed@{ _, triggerSync ->
             if (!runtime.active) return@changed
 
-            if (triggerSync && settingsRepository.settings.value.githubSyncEnabled) {
+            if (triggerSync) cloud?.edited()
+            if (triggerSync && !driveTodo && settingsRepository.settings.value.githubSyncEnabled) {
                 scheduleDebouncedSync()
             }
         }
@@ -449,11 +462,13 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             }
             reminderScheduler.syncAll(fireMissed = false)
 
-            if (triggerSync && settingsRepository.settings.value.githubSyncEnabled) {
+            if (triggerSync) cloud?.edited()
+            if (triggerSync && !driveTodo && settingsRepository.settings.value.githubSyncEnabled) {
                 scheduleDebouncedSync()
             }
         }
         mealRepository.onDataMutated = changed@{ record, triggerSync ->
+            if (record != null) cloud?.edited()
             if (!runtime.active) return@changed
             if (record != null) {
                 NotificationHelper.cancelMealReminderNotification(app, record.resolvedMealType())
@@ -718,6 +733,12 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     private fun syncIfStale(minIntervalMs: Long, onlyIfMissed: Boolean = false) {
         if (!activatedFlag || !enabledFlag) return
         val settings = settingsRepository.settings.value
+        if (driveTodo) {
+            if (reminderSyncJob?.isActive != true) reminderSyncJob = pluginScope.launch {
+                try { cloud?.sync() } finally { if (runtime.active) reminderScheduler.syncAll(fireMissed = true) }
+            }
+            return
+        }
         if (!settings.githubSyncEnabled) {
             reminderScheduler.syncAll(fireMissed = true)
             return
@@ -1703,6 +1724,7 @@ private fun TodoPluginRoot(
                         )
 
                         OverlayPage.SETTINGS, OverlayPage.NONE -> SettingsScreen(
+                            openCloud = host::openToolboxSettings,
                             state = SettingsUiState(
                                 settings = settings,
                                 todoData = todoData,

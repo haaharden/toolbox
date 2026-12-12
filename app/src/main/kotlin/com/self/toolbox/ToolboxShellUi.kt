@@ -564,6 +564,9 @@ fun ToolboxSettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
+                ToolboxSettingsGroup(title = "云同步") {
+                    CloudSettings((androidx.compose.ui.platform.LocalContext.current.applicationContext as ToolboxApplication).drive)
+                }
                 // ── 1. Plugin Manager ────────────────────────────────────
                 ToolboxSettingsGroup(title = "插件管理") {
                     allPlugins.forEachIndexed { idx, plugin ->

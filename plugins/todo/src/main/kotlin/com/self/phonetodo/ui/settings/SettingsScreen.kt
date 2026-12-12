@@ -70,6 +70,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     state: SettingsUiState,
     actions: SettingsActions,
+    openCloud: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -360,7 +361,8 @@ fun SettingsScreen(
                 )
             }
 
-            // 3. GitHub Private Repo Sync with DeskTodo
+            Button(onClick = openCloud) { Text("全局云同步 · Google Drive") }
+            Text("旧版 GitHub 仅用于兼容。迁入后会暂停写入原仓库。", style = MaterialTheme.typography.bodySmall)
             SettingsSyncCard(
                 settings = settings,
                 hasSavedGithubToken = state.hasSavedGithubToken,
