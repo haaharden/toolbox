@@ -7,42 +7,16 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
 import com.self.gkd.data.GkdRepository
 import com.self.gkd.model.GkdSubscriptionMeta
-import com.self.gkd.model.GkdTriggerLog
 import com.self.gkd.runtime.GkdRuleEngine
-import com.self.gkd.ui.GkdHomeScreen
-import com.self.gkd.ui.GkdSettingsScreen
-import com.self.gkd.ui.GkdSubscriptionsScreen
-import com.self.toolbox.coreui.ToolboxPluginTopBar
-import com.self.toolbox.coreui.ToolboxSegmentedBar
-import com.self.toolbox.coreui.ToolboxSettingsButton
+import com.self.gkd.ui.GkdScreens
 import com.self.toolbox.coreui.ToolboxTheme
 import com.self.toolbox.pluginapi.HostAccessibilityBridge
 import com.self.toolbox.pluginapi.PluginAction
@@ -58,7 +32,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
@@ -72,7 +45,7 @@ class GkdPlugin : ToolboxPlugin {
     override val id: String = PLUGIN_ID
     override val displayName: String = "跳广告"
     override val shortLabel: String = "去广告"
-    override val subtitle: String = "GKD 订阅规则 · 开屏与弹窗自动跳过"
+    override val subtitle: String = "自动跳过有明确关闭按钮的广告"
     override val icon = Icons.Rounded.Bolt
     override val accentColor: Color = Color(0xFFA45C17)
     override val versionName: String = BuildConfig.PLUGIN_VERSION
@@ -218,9 +191,6 @@ class GkdPlugin : ToolboxPlugin {
     private suspend fun refreshSubscription(subId: Long): Result<GkdSubscriptionMeta> =
         refresh { refreshSubscriptionById(subId) }
 
-    private suspend fun addRemoteSubscription(url: String): Result<GkdSubscriptionMeta> =
-        refresh { addOrUpdateSubscriptionFromUrl(url) }
-
     private suspend fun <T> refresh(operation: suspend GkdRepository.() -> Result<T>): Result<T> =
         withContext(Dispatchers.IO) {
             val job = currentCoroutineContext().job
@@ -286,12 +256,16 @@ class GkdPlugin : ToolboxPlugin {
         val settings by repository.settings.collectAsState()
         val connected by HostAccessibilityBridge.isConnected.collectAsState()
         val engineStatus by currentRuntime.engine.status.collectAsState()
-        val logs by repository.triggerLogs.collectAsState()
-        val today = rememberTodaySkipCount(repository, logs)
         if (!loaded) return PluginSummary(statusText = subtitle)
-        val status = if (connected && engineStatus.running) "运行中" else "未启用"
+        val status = when {
+            !settings.enabled -> "自动跳过已暂停"
+            !connected -> "请开启 Zai 手机操控"
+            engineStatus.compiledRuleCount == 0 -> "尚未启用规则"
+            engineStatus.running -> "自动跳过已开启"
+            else -> "正在准备"
+        }
         return PluginSummary(
-            statusText = "今日已触发 $today 次 · $status",
+            statusText = status,
             hasAlertDot = settings.enabled && !connected,
         )
     }
@@ -301,143 +275,31 @@ class GkdPlugin : ToolboxPlugin {
         if (!isActivated) onActivate(activity.application)
         val repository = repository
         val hostTheme by host.themeMode.collectAsState()
-        val connected by HostAccessibilityBridge.isConnected.collectAsState()
-        val engineStatus by engine.status.collectAsState()
-        val logs by repository.triggerLogs.collectAsState()
-        val total by repository.totalSkipCount.collectAsState()
-        val settings by repository.settings.collectAsState()
-        val loaded by repository.isLoaded.collectAsState()
-        val loadError by repository.loadError.collectAsState()
-        val today = rememberTodaySkipCount(repository, logs)
-        val recentLogs = remember(logs) { logs.sortedByDescending { it.timestampMs } }
-        val stateHolder = rememberSaveableStateHolder()
-        var subscriptionsSelected by rememberSaveable { mutableStateOf(false) }
-        var showSettings by rememberSaveable { mutableStateOf(false) }
-        val openHomeRequested by openHome.collectAsState()
-
-        LaunchedEffect(openHomeRequested) {
-            if (openHomeRequested) {
-                subscriptionsSelected = false
-                showSettings = false
-                openHome.value = false
-            }
-        }
-        BackHandler(enabled = showSettings || subscriptionsSelected) {
-            if (showSettings) showSettings = false else subscriptionsSelected = false
-        }
-
+        val requested by openHome.collectAsState()
         ToolboxTheme(themeMode = hostTheme) {
-            Column(
-                modifier = Modifier.fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding(),
-            ) {
-                if (showSettings) {
-                    GkdSettingsScreen(
-                        settings = settings,
-                        recentLogs = recentLogs,
-                        repository = repository,
-                        onMessage = host::showToast,
-                        onBack = { showSettings = false },
-                    )
-                } else {
-                    ToolboxPluginTopBar(
-                        title = displayName,
-                        subtitle = when {
-                            !loaded && loadError != null -> "无法加载跳广告数据"
-                            !loaded -> "正在加载跳广告数据"
-                            !connected -> "请开启无障碍服务"
-                            !settings.enabled -> "已暂停 · 今日触发 $today 次"
-                            engineStatus.running -> "运行中 · 今日触发 $today 次"
-                            else -> "未运行 · 今日触发 $today 次"
-                        },
-                        highlightSubtitle = !connected,
-                        onOpenSwitcher = host::openPluginSwitcher,
-                        actions = {
-                            if (loaded) ToolboxSettingsButton(onClick = { showSettings = true })
-                        },
-                    )
-                    if (!loaded && loadError == null) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = ToolboxTheme.colors.warm,
-                            trackColor = ToolboxTheme.colors.segmentTrack,
-                        )
-                        return@Column
+            GkdScreens(
+                repository = repository,
+                engine = engine,
+                homeRequested = requested,
+                onHomeHandled = { openHome.value = false },
+                onOpenSwitcher = host::openPluginSwitcher,
+                message = host::showToast,
+                setEnabled = { enabled ->
+                    repository.launchMutation(pluginScope, host::showToast, "无法更改跳广告开关") {
+                        setAdSkippingEnabled(enabled)
+                        null
                     }
-                    GkdSectionTabs(
-                        subscriptionsSelected,
-                        onSelectSubscriptions = { subscriptionsSelected = it },
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                    if (subscriptionsSelected) {
-                        stateHolder.SaveableStateProvider("subscriptions") {
-                            GkdSubscriptionsScreen(
-                                repository = repository,
-                                onRefreshAll = ::refreshSubscriptions,
-                                onRefreshSubscription = ::refreshSubscription,
-                                onAddRemote = ::addRemoteSubscription,
-                                onMessage = host::showToast,
-                            )
-                        }
-                    } else {
-                        stateHolder.SaveableStateProvider("home") {
-                            GkdHomeScreen(
-                                settings = settings,
-                                accessibilityConnected = connected,
-                                todaySkipCount = today,
-                                totalSkipCount = total,
-                                compiledRuleCount = engineStatus.compiledRuleCount,
-                                logs = recentLogs,
-                                querySummary = engineStatus.querySummary,
-                                actionOutcome = engineStatus.actionOutcome,
-                                loadError = loadError,
-                                onEnabledChange = { enabled ->
-                                    repository.launchMutation(pluginScope, host::showToast, "无法更改跳广告开关") {
-                                        setAdSkippingEnabled(enabled)
-                                        null
-                                    }
-                                },
-                                onOpenAccessibilitySettings = {
-                                    try {
-                                        activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                    } catch (_: ActivityNotFoundException) {
-                                        host.showToast("无法打开无障碍设置")
-                                    }
-                                },
-                                onOpenSubscriptions = { subscriptionsSelected = true },
-                                onClearLogs = {
-                                    repository.launchMutation(pluginScope, host::showToast, "无法清空跳过记录") {
-                                        repository.clearTriggerLogs().getOrThrow()
-                                        null
-                                    }
-                                },
-                                onDisableRule = { log ->
-                                    if (log.appId.isBlank()) {
-                                        host.showToast(
-                                            if (log.isGlobal) "该记录缺少应用包名，无法按应用禁用全局规则"
-                                            else "该记录缺少应用包名，无法禁用应用规则",
-                                        )
-                                    } else {
-                                        repository.launchMutation(pluginScope, host::showToast, "无法禁用规则") {
-                                            check(disableRule(log.subscriptionId, log.appId, log.groupKey, log.isGlobal)) {
-                                                "该规则组已不存在"
-                                            }
-                                            if (log.isGlobal) {
-                                                "已在 ${log.appName.ifBlank { log.appId }} 中禁用「${log.groupName}」"
-                                            } else {
-                                                "已禁用「${log.groupName}」"
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                        }
+                },
+                openAccessibility = {
+                    try {
+                        activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    } catch (_: ActivityNotFoundException) {
+                        host.showToast("请在系统设置中搜索无障碍服务")
                     }
-                }
-            }
+                },
+                refreshAll = ::refreshSubscriptions,
+                refreshOne = ::refreshSubscription,
+            )
         }
     }
 
@@ -466,29 +328,4 @@ internal fun GkdRepository.launchMutation(
         }.getOrElse { it.message ?: failureMessage }
         if (message != null) withContext(Dispatchers.Main) { onMessage(message) }
     }
-}
-
-@Composable
-private fun rememberTodaySkipCount(repository: GkdRepository, logs: List<GkdTriggerLog>): Int {
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(60_000 - value % 60_000)
-            value = System.currentTimeMillis()
-        }
-    }
-    return remember(repository, logs, now) { repository.todaySkipCount(now) }
-}
-
-@Composable
-private fun GkdSectionTabs(
-    subscriptionsSelected: Boolean,
-    onSelectSubscriptions: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    ToolboxSegmentedBar(
-        items = listOf("主页", "订阅与规则"),
-        selectedIndex = if (subscriptionsSelected) 1 else 0,
-        onSelect = { index -> onSelectSubscriptions(index == 1) },
-        modifier = modifier.fillMaxWidth(),
-    )
 }

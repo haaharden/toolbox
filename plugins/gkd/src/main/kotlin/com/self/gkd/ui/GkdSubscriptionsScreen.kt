@@ -1,713 +1,236 @@
 package com.self.gkd.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import com.self.gkd.data.GkdRepository
-import com.self.gkd.launchMutation
-import com.self.toolbox.coreui.toolboxSwitchColors
-import com.self.gkd.model.GkdGroupPolicy
-import com.self.gkd.model.GkdOverrideKeys
-import com.self.gkd.model.GkdSettings
-import com.self.gkd.runtime.AppKind
-import com.self.gkd.runtime.InstalledVersion
-import com.self.gkd.runtime.compileRule
-import com.self.gkd.model.GkdRawApp
-import com.self.gkd.model.GkdRawGroup
-import com.self.gkd.model.GkdRawSubscription
-import com.self.gkd.model.GkdSubscriptionMeta
-import com.self.gkd.runGkdOperation
-import com.self.toolbox.coreui.ToolboxHeaderIconButton
+import com.self.gkd.model.*
+import com.self.gkd.runtime.*
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun GkdSubscriptionsScreen(
-    repository: GkdRepository,
-    onRefreshAll: suspend () -> Result<String>,
-    onRefreshSubscription: suspend (Long) -> Result<GkdSubscriptionMeta>,
-    onAddRemote: suspend (String) -> Result<GkdSubscriptionMeta>,
-    onMessage: (String) -> Unit,
-) {
-    val metas by repository.subscriptionMetas.collectAsState()
-    val subscriptions by repository.subscriptions.collectAsState()
-    val scope = rememberCoroutineScope()
-    var showAdd by rememberSaveable { mutableStateOf(false) }
-    var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var deleteId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var refreshingAll by remember { mutableStateOf(false) }
-    var refreshingId by remember { mutableStateOf<Long?>(null) }
-    val updating = refreshingAll || refreshingId != null
-    val selectedSubscription = selectedId?.let(subscriptions::get)
+internal fun Screens.Sources(refreshAll: suspend () -> Result<String>) {
+    var busy by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    Header("规则与订阅")
+    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+        item {
+            Line("查找应用", "查看生效范围与停用原因", Icons.Rounded.Search) { open("search") }
+            Line("添加规则", "订阅网址或粘贴内容", Icons.Rounded.Add) { open("import") }
+            Heading("规则来源")
+        }
+        items(inputs.metas, key = { it.id }) { meta ->
+            val kind = when {
+                meta.isBuiltIn -> "跟随应用更新"
+                meta.url == null -> "本地导入"
+                else -> "网址订阅"
+            }
+            Line(meta.name, (if (meta.enabled) "已开启" else "已停用") + " · " + kind) { source(meta.id) }
+        }
+        item {
+            if (settings.customRulesJson5.isNotBlank()) Line("我的规则", "本地保存") { source(CUSTOM_RULES_SUB_ID) }
+            if (inputs.metas.any { it.url != null }) {
+                HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+                Line(if (busy) "正在检查更新…" else "更新网址订阅", result, Icons.Rounded.Refresh) {
+                    if (!busy) scope.launch {
+                        busy = true
+                        try { result = refreshAll().getOrElse { "更新失败，请检查网络后重试" } } finally { busy = false }
+                    }
+                }
+            }
+            Note("关闭来源会暂停整份规则。按应用设置的开关会保留。")
+        }
+    }
+}
 
-    if (selectedSubscription != null) {
-        BackHandler { selectedId = null }
-        RuleManagerScreen(selectedSubscription, metas.any { it.id == selectedId && it.enabled }, repository, onMessage, onBack = { selectedId = null })
+@Composable
+internal fun Screens.SourceDetails(id: Long, refreshOne: suspend (Long) -> Result<GkdSubscriptionMeta>) {
+    val sub = inputs.subscriptions[id]
+    val meta = inputs.metas.find { it.id == id }
+    val local = id == CUSTOM_RULES_SUB_ID
+    val builtIn = id == BUILTIN_SPLASH_SUB_ID
+    var confirm by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    Header(if (local) "我的规则" else sub?.name ?: "规则来源")
+    if (sub == null) {
+        Line("未能读取规则", "重新导入规则") { open("import") }
         return
     }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = { showAdd = true },
-                    enabled = !updating,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.padding(end = 4.dp).size(18.dp))
-                    Text("添加订阅")
-                }
-                OutlinedButton(
-                    onClick = {
-                        refreshingAll = true
-                        scope.launch {
-                            try {
-                                onMessage(onRefreshAll().getOrElse { it.message ?: "订阅更新失败" })
-                            } finally {
-                                refreshingAll = false
-                            }
-                        }
-                    },
-                    enabled = !updating && metas.any { !it.url.isNullOrBlank() },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (refreshingAll) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
-                    }
-                    Text("全部更新", modifier = Modifier.padding(start = 4.dp))
+            if (meta != null) Line("使用这份规则", if (builtIn) "随工具箱更新，不需要额外订阅" else "关闭后保留现有设置",
+                checked = meta.enabled, onCheck = { v -> change { setSubscriptionEnabled(id, v) } })
+            if (local) Line("编辑内容", "预览后再保存") { open("custom") }
+            if (meta?.url != null) Line(if (busy) "正在更新…" else "检查更新", status) {
+                if (!busy) scope.launch {
+                    busy = true
+                    try { status = if (refreshOne(id).isSuccess) "已检查更新" else "更新失败，已保留原规则。点此重试" }
+                    finally { busy = false }
                 }
             }
         }
-        items(metas, key = { it.id }) { meta ->
-            SubscriptionCard(
-                meta = meta,
-                canManageRules = meta.id in subscriptions,
-                refreshing = refreshingId == meta.id,
-                canModifyList = !updating,
-                onEnabledChange = { enabled ->
-                    repository.launchMutation(scope, onMessage, "无法更改订阅开关") {
-                        repository.setSubscriptionEnabled(meta.id, enabled).getOrThrow()
-                        null
-                    }
-                },
-                onManage = { selectedId = meta.id },
-                onRefresh = {
-                    refreshingId = meta.id
-                    scope.launch {
-                        try {
-                            val result = onRefreshSubscription(meta.id)
-                            onMessage(result.fold(
-                                onSuccess = { "已刷新「${it.name}」v${it.version}" },
-                                onFailure = { it.message ?: "订阅更新失败" },
-                            ))
-                        } finally {
-                            refreshingId = null
-                        }
-                    }
-                },
-                onDelete = { deleteId = meta.id },
-            )
+        if (sub.categories.isNotEmpty()) {
+            item { Heading("应用规则类别"); Note("单独调整过的规则优先使用自己的开关。") }
+            items(sub.categories) { c ->
+                val choice = settings.groupOverrides[GkdOverrideKeys.categoryKey(id, c.key)]
+                Line(c.name, if (choice == null) "跟随订阅" else "已单独设置", checked = choice ?: c.enable ?: true,
+                    onCheck = { v -> change { setCategoryEnabled(id, c.key, v) } })
+            }
+        }
+        if (sub.globalGroups.isNotEmpty()) {
+            item { Heading("通用规则") }
+            items(sub.globalGroups) { group ->
+                Line(group.name, if (builtIn && group.key == 0) "开屏倒计时或明确的关闭广告按钮" else group.desc,
+                    checked = GkdGroupPolicy.isGlobalGroupEnabled(sub, group, settings.groupOverrides),
+                    onCheck = { v -> change { setGroupEnabled(id, null, group.key, v) } })
+            }
+        }
+        item {
+            Heading("管理")
+            if (!local) Note(listOfNotNull(sub.author, "版本 " + sub.version, "编号 " + sub.id).joinToString(" · "))
+            Line("恢复默认开关", "清除本来源的类别和应用偏好") { confirm = "reset" }
+            if (!builtIn) Line(if (local) "清空我的规则" else "移除订阅") { confirm = "remove" }
+        }
+        if (sub.apps.isNotEmpty()) {
+            item {
+                Heading("支持的应用")
+                if (sub.apps.size > 6) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                    singleLine = true, label = { Text("搜索应用或规则组") }, trailingIcon = {
+                        if (query.isNotBlank()) IconButton({ query = "" }) { Icon(Icons.Rounded.Close, "清空搜索") }
+                    })
+            }
+            val term = query.trim()
+            val filtered = sub.apps.filter { app ->
+                term.isEmpty() || app.id.contains(term, true) || (app.name ?: title(app.id)).contains(term, true) ||
+                    app.groups.any { it.name.contains(term, true) }
+            }
+            if (filtered.isEmpty()) item { Line("没有匹配的应用", "清空搜索") { query = "" } }
+            items(filtered, key = { it.id }) { app -> Line(title(app.id)) { app(app.id) } }
         }
     }
-
-    if (showAdd) {
-        AddSubscriptionDialog(
-            onDismiss = { showAdd = false },
-            onAdd = { remote, raw ->
-                if (remote) onAddRemote(raw.trim()) else {
-                    withContext(Dispatchers.IO) {
-                        repository.ensureLoaded()
-                        check(repository.isLoaded.value) { repository.loadError.value ?: "无法加载跳广告数据" }
-                        repository.importSubscriptionJson(raw)
+    if (confirm.isNotEmpty()) {
+        val remove = confirm == "remove"
+        Confirm(if (remove) "移除这些规则？" else "恢复默认开关？",
+            if (remove) "此来源及单独设置将被移除。其他来源不受影响。" else "此来源内的规则将恢复默认设置。不会改变应用排除列表。",
+            if (remove) "移除" else "恢复", { confirm = "" }) {
+            confirm = ""
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    when {
+                        !remove -> repo.clearGroupOverridesForSubscription(id)
+                        local -> repo.saveCustomRules("")
+                        else -> repo.removeSubscription(id)
                     }
                 }
-            },
-            onMessage = onMessage,
-            onAdded = { meta ->
-                showAdd = false
-                onMessage("已添加「${meta.name}」v${meta.version}")
-            },
-        )
+                if (result.isFailure) message("未能保存，请重试") else if (remove) back()
+            }
+        }
     }
-    metas.firstOrNull { it.id == deleteId }?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteId = null },
-            title = { Text("删除订阅？") },
-            text = { Text("「${target.name}」中的规则将停止使用。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleteId = null
-                    repository.launchMutation(scope, onMessage, "无法删除此订阅") {
-                        check(repository.removeSubscription(target.id).getOrThrow()) { "无法删除此订阅" }
-                        "已删除「${target.name}」"
-                    }
-                }) { Text("删除") }
-            },
-            dismissButton = { TextButton(onClick = { deleteId = null }) { Text("取消") } },
-        )
+}
+
+private data class AppInfo(val label: String, val version: InstalledVersion?, val kind: AppKind)
+
+@Composable
+internal fun Screens.AppDetails(pkg: String) {
+    val context = LocalContext.current
+    val info by produceState<AppInfo?>(null, pkg) {
+        value = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            runCatching {
+                val app = pm.getApplicationInfo(pkg, 0)
+                val version = pm.getPackageInfo(pkg, 0)
+                val launcher = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+                    .any { it.activityInfo.packageName == pkg }
+                AppInfo(pm.getApplicationLabel(app).toString(), InstalledVersion(version.longVersionCode, version.versionName),
+                    AppKind(launcher, app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0))
+            }.getOrElse { AppInfo(pkg, null, AppKind(null, null)) }
+        }
+    }
+    val label = title(pkg).let { if (it == pkg) info?.label ?: pkg else it }
+    Header(label)
+    val excluded = pkg in settings.excludedAppIds
+    val guarded = protectedApp(pkg)
+    val logs by repo.triggerLogs.collectAsState()
+    val last = logs.firstOrNull { it.appId == pkg }
+    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+        item {
+            Line("在此应用中自动跳过", when {
+                excluded -> "已排除，所有来源均暂停"
+                unavailable() != null -> unavailable()
+                info?.version == null -> "尚未安装或暂时无法读取应用"
+                guarded -> appStatus(pkg)
+                else -> "按下方规则检查"
+            }, checked = !excluded, onCheck = { change { toggleExcludedApp(pkg) } })
+            if (unavailable() != null) Line("检查服务与设置") { open("settings") }
+            if (guarded) {
+                Note(if (pkg == WECHAT) "仅检查小程序广告。不会点右上角胶囊、聊天内容或反馈菜单。" else
+                    "仅检查启动页和播放器。普通弹窗和没有广告标识的关闭图标会保留。")
+                val reason = engine.checks[pkg]
+                Line("最近检查", reason ?: "重新打开目标页面后，回到这里查看") { open("diagnose") }
+                if (reason != null && !reason.contains("已消失")) Note("若按钮不可读或仍在，请手动关闭。可以重新进入页面再试。")
+            }
+            if (last != null) Line("上次操作", last.outcome.ifBlank { "未记录关闭结果" }) { open("diagnose") }
+        }
+        for (sub in inputs.subscriptions.values) {
+            val owner = sub.apps.firstOrNull { it.id == pkg }
+            val global = if (guarded && sub.id == BUILTIN_SPLASH_SUB_ID) emptyList() else sub.globalGroups
+            if (owner == null && global.isEmpty()) continue
+            item {
+                HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+                Line(if (sub.id == CUSTOM_RULES_SUB_ID) "我的规则" else sub.name,
+                    if (!enabled(sub.id)) "来源已关闭，点此恢复" else "管理来源和默认开关") { source(sub.id) }
+            }
+            owner?.let { items(it.groups) { group -> GroupLine(pkg, sub, owner, group, info) } }
+            items(global) { group -> GroupLine(pkg, sub, null, group, info) }
+        }
+        item { Line("添加规则", icon = Icons.Rounded.Add) { open("import") } }
     }
 }
 
 @Composable
-private fun SubscriptionCard(
-    meta: GkdSubscriptionMeta,
-    canManageRules: Boolean,
-    refreshing: Boolean,
-    canModifyList: Boolean,
-    onEnabledChange: (Boolean) -> Unit,
-    onManage: () -> Unit,
-    onRefresh: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        border = BorderStroke(0.5.dp, colors.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(start = 14.dp, top = 12.dp, end = 12.dp, bottom = 4.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(meta.name, style = MaterialTheme.typography.titleMedium)
-                    val author = meta.author?.takeIf { it.isNotBlank() }
-                    Text(
-                        text = if (author != null) "v${meta.version} · $author" else "v${meta.version}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = meta.enabled,
-                    onCheckedChange = onEnabledChange,
-                    colors = toolboxSwitchColors(),
-                    modifier = Modifier.semantics { contentDescription = meta.name },
-                )
-            }
-            Text(
-                text = "${meta.appCount} 个应用 · ${meta.groupCount} 组 · ${meta.ruleCount} 条规则",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onManage, enabled = canManageRules) { Text("管理规则") }
-                Spacer(Modifier.weight(1f))
-                if (!meta.url.isNullOrBlank()) {
-                    IconButton(onClick = onRefresh, enabled = canModifyList) {
-                        if (refreshing) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.Refresh, "刷新 ${meta.name}")
-                        }
-                    }
-                }
-                if (!meta.isBuiltIn) {
-                    IconButton(onClick = onDelete, enabled = canModifyList) {
-                        Icon(Icons.Rounded.DeleteOutline, "删除 ${meta.name}")
-                    }
-                }
-            }
-        }
+private fun Screens.GroupLine(pkg: String, sub: GkdRawSubscription, owner: GkdRawApp?, group: GkdRawGroup, info: AppInfo?) {
+    val overrides = settings.groupOverrides
+    val category = GkdGroupPolicy.findCategory(sub, group.name)
+    val isGlobal = owner == null
+    val globalEnabled = !isGlobal || GkdGroupPolicy.isGlobalGroupEnabled(sub, group, overrides)
+    val choice = if (isGlobal) overrides[GkdOverrideKeys.globalAppKey(sub.id, group.key, pkg)] ?:
+        group.apps.find { it.id == pkg }?.enable ?: true else GkdGroupPolicy.isAppGroupEnabled(sub, pkg, group, overrides)
+    val compiled = remember(sub, group, owner) { group.rules.mapIndexedNotNull { i, rule -> compileRule(sub, owner, group, i, rule) } }
+    val available = compiled.filter { rule ->
+        !isGlobal || info == null || rule.appliesToGlobalApp(pkg, info.kind, settings)
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AddSubscriptionDialog(
-    onDismiss: () -> Unit,
-    onAdd: suspend (isRemote: Boolean, raw: String) -> Result<GkdSubscriptionMeta>,
-    onMessage: (String) -> Unit,
-    onAdded: (GkdSubscriptionMeta) -> Unit,
-) {
-    var remote by rememberSaveable { mutableStateOf(true) }
-    var url by rememberSaveable { mutableStateOf("") }
-    var rawJson by remember { mutableStateOf("") }
-    var adding by remember { mutableStateOf(false) }
-    var errorText by rememberSaveable { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val input = if (remote) url else rawJson
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(dismissOnBackPress = !adding, dismissOnClickOutside = !adding),
-        title = { Text("添加订阅") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = remote,
-                        onClick = {
-                            remote = true
-                            errorText = null
-                        },
-                        label = { Text("URL 订阅链接") },
-                        enabled = !adding,
-                    )
-                    FilterChip(
-                        selected = !remote,
-                        onClick = {
-                            remote = false
-                            errorText = null
-                        },
-                        label = { Text("粘贴本地 JSON5") },
-                        enabled = !adding,
-                    )
-                }
-                if (remote) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SubscriptionPresets.forEach { (name, presetUrl) ->
-                            AssistChip(
-                                onClick = {
-                                    url = presetUrl
-                                    errorText = null
-                                },
-                                label = { Text(name) },
-                                enabled = !adding,
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = {
-                            url = it
-                            errorText = null
-                        },
-                        label = { Text("订阅 URL") },
-                        singleLine = true,
-                        readOnly = adding,
-                        isError = errorText != null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = rawJson,
-                        onValueChange = {
-                            rawJson = it
-                            errorText = null
-                        },
-                        label = { Text("订阅 JSON5") },
-                        minLines = 4,
-                        maxLines = 8,
-                        readOnly = adding,
-                        isError = errorText != null,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                errorText?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = input.isNotBlank() && !adding,
-                onClick = {
-                    adding = true
-                    errorText = null
-                    val addRemote = remote
-                    scope.launch {
-                        try {
-                            runGkdOperation { onAdd(addRemote, input).getOrThrow() }.fold(
-                                onSuccess = onAdded,
-                                onFailure = {
-                                    val message = it.message ?: "添加订阅失败"
-                                    errorText = message
-                                    onMessage(message)
-                                },
-                            )
-                        } finally {
-                            adding = false
-                        }
-                    }
-                },
-            ) {
-                if (adding) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text(if (remote) "正在下载…" else "正在导入…", Modifier.padding(start = 8.dp))
-                } else {
-                    Text("添加")
-                }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !adding) { Text("取消") } },
-    )
-}
-
-private val SubscriptionPresets = listOf(
-    "id667 订阅" to "https://gkd-subscription-667.pages.dev/gkd.json5",
-    "甘霖订阅" to "https://registry.npmmirror.com/@ganlinte/gkd-subscription/latest/files/dist/ganlin_gkd.json5",
-    "奥怪订阅" to "https://raw.githubusercontent.com/aoguai/subscription/custom/dist/aoguai_gkd.json5",
-)
-
-private sealed interface RuleListRow {
-    val key: String
-
-    data class SectionHeader(override val key: String, val title: String) : RuleListRow
-    data class GlobalGroupItem(override val key: String, val group: GkdRawGroup) : RuleListRow
-    data class AppHeaderItem(
-        override val key: String,
-        val app: GkdRawApp,
-        val groupCount: Int,
-        val expanded: Boolean,
-    ) : RuleListRow
-    data class AppGroupItem(override val key: String, val appId: String, val group: GkdRawGroup) : RuleListRow
-    data class Empty(val searching: Boolean) : RuleListRow {
-        override val key = "empty"
+    val reason = when {
+        !enabled(sub.id) -> "来源已关闭"
+        pkg in settings.excludedAppIds -> "应用已排除"
+        !globalEnabled -> "通用规则已停用，请在来源中开启"
+        !choice && category != null && GkdOverrideKeys.groupKey(sub.id, pkg, group.key) !in overrides -> "跟随“${category.name}”关闭，可单独开启"
+        !choice -> "已关闭"
+        compiled.isEmpty() -> "暂不支持这组规则"
+        info == null -> "正在检查应用版本"
+        info.version == null -> "未安装或无法读取应用"
+        available.isEmpty() -> "规则不适用于此应用"
+        available.none { it.matchesVersion(pkg, info.version) } -> "不适用于当前版本"
+        unavailable() != null -> unavailable()
+        protectedApp(pkg) && sub.id != BUILTIN_SPLASH_SUB_ID -> "仅允许已核实的广告关闭控件"
+        else -> group.desc ?: if (isGlobal) "通用规则" else "已开启"
     }
-}
-
-@Composable
-private fun RuleManagerScreen(
-    subscription: GkdRawSubscription,
-    subscriptionEnabled: Boolean,
-    repository: GkdRepository,
-    onMessage: (String) -> Unit,
-    onBack: () -> Unit,
-) {
-    var search by rememberSaveable(subscription.id) { mutableStateOf("") }
-    val context = LocalContext.current.applicationContext
-    var showCategories by rememberSaveable(subscription.id) { mutableStateOf(false) }
-    val query = search.trim()
-    val settings by repository.settings.collectAsState()
-    val scope = rememberCoroutineScope()
-    var expandedAppIds by remember(subscription.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var collapsedAppIds by remember(subscription.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var debouncedQuery by remember(subscription.id) { mutableStateOf(query) }
-    var rows by remember(subscription.id) { mutableStateOf<List<RuleListRow>?>(null) }
-
-    LaunchedEffect(query) {
-        delay(180)
-        debouncedQuery = query
-    }
-    LaunchedEffect(debouncedQuery, subscription, expandedAppIds, collapsedAppIds) {
-        val filter = debouncedQuery
-        val expandedIds = expandedAppIds
-        val collapsedIds = collapsedAppIds
-        rows = withContext(Dispatchers.Default) {
-            buildList {
-                subscription.globalGroups.forEachIndexed { index, group ->
-                    ensureActive()
-                    if (group.name.contains(filter, ignoreCase = true)) {
-                        if (isEmpty()) add(RuleListRow.SectionHeader("globals", "全局规则组"))
-                        add(RuleListRow.GlobalGroupItem("global_${group.key}_$index", group))
-                    }
-                }
-                var hasApps = false
-                subscription.apps.forEachIndexed { index, app ->
-                    ensureActive()
-                    val appMatches = app.id.contains(filter, ignoreCase = true) ||
-                        app.name.orEmpty().contains(filter, ignoreCase = true)
-                    val groups = app.groups.withIndex().filter { (_, group) ->
-                        appMatches || group.name.contains(filter, ignoreCase = true)
-                    }
-                    if (groups.isEmpty()) return@forEachIndexed
-                    if (!hasApps) {
-                        add(RuleListRow.SectionHeader("apps", "应用规则组"))
-                        hasApps = true
-                    }
-                    val expanded = app.id in expandedIds || (filter.isNotEmpty() && app.id !in collapsedIds)
-                    add(RuleListRow.AppHeaderItem("app_header_${app.id}_$index", app, groups.size, expanded))
-                    if (expanded) {
-                        groups.forEach { (groupIndex, group) ->
-                            add(RuleListRow.AppGroupItem("app_group_${app.id}_${index}_${group.key}_$groupIndex", app.id, group))
-                        }
-                    }
-                }
-                if (isEmpty()) add(RuleListRow.Empty(filter.isNotEmpty()))
-            }
+    Line(group.name, reason, checked = choice, onCheck = { value ->
+        change {
+            if (isGlobal) setGlobalGroupEnabledForApp(sub.id, group.key, pkg, value)
+            else setGroupEnabled(sub.id, pkg, group.key, value)
         }
-    }
-
-    val changeGroup: (String?, GkdRawGroup, Boolean) -> Unit = { appId, group, enabled ->
-        repository.launchMutation(scope, onMessage, "无法更改规则开关") {
-            repository.setGroupEnabled(subscription.id, appId, group.key, enabled).getOrThrow()
-            null
-        }
-    }
-    val colors = MaterialTheme.colorScheme
-
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ToolboxHeaderIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回订阅列表", onClick = onBack)
-            Column(Modifier.weight(1f)) {
-                Text("管理规则", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                Text(
-                    subscription.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            label = { Text("搜索应用、包名或规则组") },
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Rounded.Search, null) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        )
-        val visibleRows = rows
-        if (visibleRows == null) {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp))
-            return@Column
-        }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (subscription.categories.isNotEmpty()) {
-                item {
-                    TextButton(onClick = { showCategories = !showCategories }) {
-                        Text(if (showCategories) "收起应用规则类别" else "选择应用规则类别")
-                    }
-                }
-                if (showCategories) items(subscription.categories, key = { "category_${it.key}" }) { category ->
-                    val enabled = settings.groupOverrides[GkdOverrideKeys.categoryKey(subscription.id, category.key)]
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(category.name, color = colors.onBackground)
-                            Text(if (enabled == null) "按订阅默认值" else "保留单独设置的规则组", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        }
-                        Switch(enabled ?: category.enable ?: true, onCheckedChange = { value ->
-                            repository.launchMutation(scope, onMessage, "无法更改类别") {
-                                repository.setCategoryEnabled(subscription.id, category.key, value).getOrThrow()
-                                null
-                            }
-                        }, modifier = Modifier.semantics { contentDescription = category.name }, colors = toolboxSwitchColors())
-                    }
-                }
-            }
-            items(visibleRows, key = { it.key }) { row ->
-                when (row) {
-                    is RuleListRow.SectionHeader -> RuleSectionHeading(row.title)
-                    is RuleListRow.GlobalGroupItem -> RuleGroupCard(
-                        row.group,
-                        GkdGroupPolicy.isGlobalGroupEnabled(subscription, row.group, settings.groupOverrides),
-                    ) { changeGroup(null, row.group, it) }
-                    is RuleListRow.AppHeaderItem -> {
-                        val summary = if (row.expanded) produceState<String?>(null, subscription, settings, subscriptionEnabled) {
-                            value = withContext(Dispatchers.IO) { appRuleSummary(context, subscription, row.app, settings, subscriptionEnabled) }
-                        }.value else null
-                        AppGroupsHeader(row.app, row.groupCount, row.expanded, summary) {
-                            val appId = row.app.id
-                            if (row.expanded) {
-                                expandedAppIds -= appId
-                                collapsedAppIds += appId
-                            } else {
-                                expandedAppIds += appId
-                                collapsedAppIds -= appId
-                            }
-                        }
-                    }
-                    is RuleListRow.AppGroupItem -> RuleGroupCard(
-                        row.group,
-                        GkdGroupPolicy.isAppGroupEnabled(subscription, row.appId, row.group, settings.groupOverrides),
-                        modifier = Modifier.padding(start = 12.dp),
-                    ) { changeGroup(row.appId, row.group, it) }
-                    is RuleListRow.Empty -> Text(
-                        if (row.searching) "找不到符合条件的规则组" else "此订阅没有规则组",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(4.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun appRuleSummary(context: Context, sub: GkdRawSubscription, app: GkdRawApp, settings: GkdSettings, enabled: Boolean): String {
-    if (!enabled || !settings.enabled || app.id in settings.excludedAppIds || app.id == context.packageName) return "可运行 0 条 · 应用、订阅或总开关已禁用"
-    val pm = context.packageManager
-    val info = runCatching { pm.getPackageInfo(app.id, 0) }.getOrNull() ?: return "可运行 0 条 · 应用未安装或不可见"
-    val version = InstalledVersion(info.longVersionCode, info.versionName)
-    val kind = AppKind(
-        launcher = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(app.id), 0).isNotEmpty(),
-        system = info.applicationInfo?.let { it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 },
-    )
-    var ready = 0
-    var disabled = 0
-    var incompatible = 0
-    fun count(group: GkdRawGroup, owner: GkdRawApp?, active: Boolean) {
-        if (!active) {
-            disabled += group.rules.size
-            return
-        }
-        group.rules.forEachIndexed { index, rule ->
-            val compiled = compileRule(sub, owner, group, index, rule)
-            when {
-                compiled == null -> incompatible++
-                owner == null && !compiled.appliesToGlobalApp(app.id, kind, settings) -> disabled++
-                !compiled.matchesVersion(app.id, version) -> incompatible++
-                else -> ready++
-            }
-        }
-    }
-    for (group in app.groups) count(group, app, GkdGroupPolicy.isAppGroupEnabled(sub, app.id, group, settings.groupOverrides))
-    for (group in sub.globalGroups) count(group, null, GkdGroupPolicy.isGlobalGroupEnabled(sub, group, settings.groupOverrides))
-    return "可运行 $ready 条（含全局） · 禁用或排除 $disabled 条 · 不兼容 $incompatible 条"
-}
-
-@Composable
-private fun RuleSectionHeading(title: String) {
-    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.padding(start = 4.dp, top = 8.dp))
-}
-
-@Composable
-private fun AppGroupsHeader(app: GkdRawApp, groupCount: Int, expanded: Boolean, summary: String?, onToggle: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        border = BorderStroke(0.5.dp, colors.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth()
-                .clickable(role = Role.Button, onClickLabel = if (expanded) "收起规则" else "展开规则", onClick = onToggle)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val name = app.name.orEmpty().ifBlank { app.id }
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.titleSmall)
-                if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                if (name != app.id) {
-                    Text(app.id, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-            }
-            Text("$groupCount 组", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
-        }
-    }
-}
-
-@Composable
-private fun RuleGroupCard(
-    group: GkdRawGroup,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = colors.surface,
-        border = BorderStroke(0.5.dp, colors.outlineVariant),
-    ) {
-        GroupToggle(group, enabled, onCheckedChange)
-    }
-}
-
-@Composable
-private fun GroupToggle(group: GkdRawGroup, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(group.name, style = MaterialTheme.typography.bodyMedium)
-            group.desc?.takeIf { it.isNotBlank() }?.let { description ->
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Switch(
-            checked = enabled,
-            onCheckedChange = onCheckedChange,
-            colors = toolboxSwitchColors(),
-            modifier = Modifier.semantics { contentDescription = group.name },
-        )
-    }
+    })
 }
