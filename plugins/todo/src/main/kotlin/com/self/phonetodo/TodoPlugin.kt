@@ -202,7 +202,11 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     private val driveTodo get() = cloud?.owns("todo") == true || cloud?.owns("habits") == true
     override fun cloudScopes(app: Application, storage: com.self.toolbox.pluginapi.PluginStorageSandbox) = listOf(
         com.self.phonetodo.sync.TodoCloud(::stores, false), com.self.phonetodo.sync.TodoCloud(::stores, true),
-        com.self.phonetodo.sync.MealCloud({ onActivate(app); mealRepository }) { mealSyncManager.legacy(it) },
+        com.self.phonetodo.sync.MealCloud({
+            onActivate(app)
+            mealSyncManager.awaitOldWriter()
+            mealRepository
+        }) { mealSyncManager.legacy(it) },
     )
     private fun stores() = com.self.phonetodo.sync.TodoStores(requireTodoRepository(), journalRepository, thoughtRepository,
         rewardRepository, githubSyncManager::legacy)
@@ -555,7 +559,8 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     }
 
     private fun syncMealsOnResumeIfNeeded() {
-        if (!runtime.active || !::mealRepository.isInitialized || !settingsRepository.hasGithubToken()) return
+        if (!runtime.active || !::mealRepository.isInitialized || cloud?.owns("meals") == true ||
+            !mealSyncManager.hasLegacySource() || !settingsRepository.hasGithubToken()) return
         val now = System.currentTimeMillis()
         if (now - lastMealResumeSyncAt < 10_000L) return
         val today = PlannerEngine.todayDayKey(now)
@@ -894,6 +899,9 @@ private fun TodoPluginRoot(
     var pendingCaptureFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCaptureDateKey by rememberSaveable { mutableStateOf<String?>(null) }
     var mealWebhookCache by remember { mutableStateOf(plugin.settingsRepository.loadMealWebhookUrl()) }
+    val useOldMeals = remember(currentTab, settings, mealData, driveMeals, mealWebhookCache) {
+        currentTab == MainTab.MEALS && !driveMeals && plugin.mealSyncManager.hasLegacySource() && plugin.settingsRepository.hasGithubToken()
+    }
     var reflectionResetTodayTick by remember { mutableIntStateOf(0) }
     var measuredDockHeightDp by remember { mutableStateOf(80.dp) }
     val reflectionDrafts = remember { mutableStateMapOf<String, String>() }
@@ -1108,7 +1116,7 @@ private fun TodoPluginRoot(
     }
 
     LaunchedEffect(currentTab, selectedMealDate) {
-        if (currentTab == MainTab.MEALS && !driveMeals && plugin.settingsRepository.hasGithubToken()) {
+        if (currentTab == MainTab.MEALS && useOldMeals) {
             plugin.triggerMealSyncAsync(selectedMealDate)
         }
     }
@@ -1468,7 +1476,7 @@ private fun TodoPluginRoot(
                             selectedDateKey = selectedMealDate,
                             onSelectDateKey = { selectedMealDate = it },
                             isSyncing = isMealSyncing,
-                            hasGithubToken = !driveMeals && plugin.settingsRepository.hasGithubToken(),
+                            hasGithubToken = useOldMeals,
                             driveEnabled = drive?.active("meals") == true,
                             lastSyncStatus = lastMealSyncStatus,
                             bottomPadding = pageBottomPadding,
@@ -1484,7 +1492,7 @@ private fun TodoPluginRoot(
                             onSetMealReminder = ::setMealReminderTime,
                             onOpenSettings = { showMealSettingsSheet = true },
                             onSyncNow = { dateKey ->
-                                if (driveMeals || !plugin.settingsRepository.hasGithubToken()) host.openToolboxSettings()
+                                if (!useOldMeals) host.openToolboxSettings()
                                 else scope.launch {
                                     val res = plugin.mealSyncManager.syncPendingAndRefresh(dateKey)
                                     val msg = res.getOrElse { it.message ?: "同步失败" }
@@ -1720,6 +1728,7 @@ private fun TodoPluginRoot(
                         )
 
                         OverlayPage.SETTINGS, OverlayPage.NONE -> SettingsScreen(
+                            githubPaused = drive?.owns("todo") == true || drive?.owns("habits") == true,
                             openCloud = host::openToolboxSettings,
                             state = SettingsUiState(
                                 settings = settings,
@@ -2082,7 +2091,7 @@ private fun TodoPluginRoot(
                         )
                     val validWebhook = MealEngine.validateWebhookUrl(rawWebhook)
                         .getOrElse { return@MealSettingsSheet Result.failure(it) }
-                    plugin.settingsRepository.update { it.copy(mealSyncRepo = normalizedRepo) }
+                    plugin.settingsRepository.update { it.copy(mealSyncRepo = normalizedRepo, mealRepoConfigured = true) }
                     plugin.settingsRepository.saveMealWebhookUrl(validWebhook)
                     mealWebhookCache = validWebhook
                     Toast.makeText(activity, "已保存饮食同步配置", Toast.LENGTH_SHORT).show()

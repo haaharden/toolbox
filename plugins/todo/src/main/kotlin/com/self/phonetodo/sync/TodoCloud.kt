@@ -61,7 +61,11 @@ class TodoCloud(stores: () -> TodoStores, private val habits: Boolean) : CloudSc
             val todo = head.getValue("todos").jsonObject
             require(if (habits) todo["habits"] is JsonArray else "habits" !in todo && todo["todos"] is JsonArray)
         }
-        val legacy = if (first) plugin.legacy(habits) else null
+        val legacy = try {
+            if (first) plugin.legacy(habits) else null
+        } catch (_: Exception) {
+            throw com.self.toolbox.pluginapi.MigrationIssue("无法读取旧 GitHub 仓库，请在待办设置核对仓库、令牌和读取权限后重试")
+        }
         files.checkActive()
         return mergeProjection(habits, restore ?: local, if (restore != null) emptyList() else listOfNotNull(legacy) + heads, System.currentTimeMillis())
     }
@@ -75,15 +79,17 @@ class TodoCloud(stores: () -> TodoStores, private val habits: Boolean) : CloudSc
         val folded = todos.categories.associate { it.id to it.collapsed }
         val next = if (habits) todos.copy(habits = incoming.habits) else incoming.copy(habits = todos.habits,
             inboxCollapsed = todos.inboxCollapsed, categories = incoming.categories.map { it.copy(collapsed = folded[it.id] ?: false) })
-        checkActive()
-        todoRepository.driveReplace(todos, next)
         if (habits) {
             val value = codec.decodeFromJsonElement<JournalData>(result.getValue("journals"))
+            checkActive()
+            todoRepository.driveReplace(todos, next)
             journalRepository.driveReplace(journal, value)
             buildJsonObject { put("todos", splitTodos(next, true)); put("journals", codec.encodeToJsonElement(value)) }
         } else {
             val messages = codec.decodeFromJsonElement<ThoughtData>(result.getValue("thoughts"))
             val balance = codec.decodeFromJsonElement<RewardData>(result.getValue("rewards"))
+            checkActive()
+            todoRepository.driveReplace(todos, next)
             thoughtRepository.driveReplace(thoughts, messages)
             rewardRepository.driveReplace(rewards, balance)
             buildJsonObject {

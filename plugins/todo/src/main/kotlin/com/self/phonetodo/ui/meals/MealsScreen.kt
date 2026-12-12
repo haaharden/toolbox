@@ -1199,9 +1199,9 @@ internal fun MealSettingsSheet(
                     )
                     Text(
                         text = if (driveManaged) {
-                            "已暂停向旧仓库写入。仅在首次迁移时读取旧记录和照片。"
+                            "已暂停向旧仓库写入。可在全局云同步中只读补导入旧记录和照片。"
                         } else if (hasGithubToken) {
-                            "已复用「设置 → GitHub 同步」中加密保存的 PAT，照片与元数据会自动上传至下列私有库。"
+                            "保存旧版配置将复用待办的 GitHub 凭据，并允许自动上传照片、元数据和调用已配置的分析服务。"
                         } else {
                             "如需迁移已有记录，可在待办设置中重新连接旧仓库。"
                         },

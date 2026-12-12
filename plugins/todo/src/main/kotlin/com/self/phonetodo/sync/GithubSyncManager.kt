@@ -378,6 +378,7 @@ class GithubSyncManager internal constructor(
     private val http = OkHttpClient.Builder()
         .addInterceptor { chain ->
             if (!runtime.active) throw IOException("待办已停用")
+            if (managed() && chain.request().method != "GET") throw IOException("旧版 GitHub 写入已暂停")
             chain.proceed(chain.request())
         }
         .protocols(listOf(Protocol.HTTP_1_1))
@@ -456,7 +457,7 @@ class GithubSyncManager internal constructor(
 
                     val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
                     val report = syncFiles(
-                        repo, token, todoRepository, httpTransport, rewardRepository, thoughtRepository, journalRepository, { job.ensureActive() },
+                        repo, token, todoRepository, httpTransport, rewardRepository, thoughtRepository, journalRepository, { job.ensureActive(); check(!managed()) },
                     )
                     val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                     val warnings = buildList {

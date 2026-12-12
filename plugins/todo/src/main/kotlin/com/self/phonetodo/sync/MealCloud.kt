@@ -45,16 +45,20 @@ internal fun readOldPhotos(repo: MealRepository, transport: MealSyncManager.Meal
             val meta = requireNotNull(MealEngine.parseMetaPayloadJson(text(name)))
             require(meta.version == 1 && meta.dateKey == day.name && meta.imagePath == "$dir/$stem.jpg")
             val analysis = if ("$stem.analysis.json" in paths) requireNotNull(MealEngine.parseAnalysisJson(text("$stem.analysis.json"))) else null
-            val key = repo.keep(get(meta.imagePath))
+            val key = try { repo.keep(get(meta.imagePath)) } catch (_: Exception) {
+                guard()
+                throw MigrationIssue("旧库照片缺失或损坏。请补齐 ${day.name} 的 JPG 原图并检查读取权限，再重试或仅合并本机与 Drive。")
+            }
             add(Photo(meta.id, day.name, meta.mealType, meta.capturedAt, stem, key, meta.note, analysis, meta.capturedAt, null))
         }
         for (name in paths.filter { it.endsWith(".jpg") || it.endsWith(".analysis.json") })
             require(name.substringBeforeLast(".jpg").removeSuffix(".analysis.json") + ".json" in paths)
     }
 }
-internal class MealCloud(store: () -> MealRepository, private val legacyPhotos: (() -> Unit) -> List<Photo>) : CloudScope {
+internal class MealCloud(store: () -> MealRepository, private val legacyPhotos: (CloudFiles) -> List<Photo>) : CloudScope {
     private val repo by lazy(store)
     override val id = "meals"
+    override val optionalImport = true
     override val title = "饮食与照片"
     private fun encode(rows: List<Photo>) = buildJsonObject {
         put("version", 1); put("records", photoCodec.encodeToJsonElement(rows.sortedBy { it.id }))
@@ -71,19 +75,32 @@ internal class MealCloud(store: () -> MealRepository, private val legacyPhotos: 
     }
     override fun describe(data: JsonObject) = "${decode(data).count { it.deletedAt == null }} 条饮食记录与照片"
     override fun reconcile(local: JsonObject, heads: List<JsonObject>, first: Boolean, files: CloudFiles, restore: JsonObject?): JsonObject {
-        val legacy = if (first) legacyPhotos(files::checkActive) else emptyList()
+        val include = files.importMode == ImportMode.INCLUDE || (first && files.importMode == ImportMode.AUTO)
+        val legacy = try {
+            if (include && restore == null) legacyPhotos(files) else emptyList()
+        } catch (e: MigrationIssue) { throw e } catch (_: Exception) {
+            files.checkActive()
+            throw MigrationIssue("旧饮食库未读完。请核对 GitHub 仓库、读取权限和照片文件后重试，或先仅合并本机与 Drive。")
+        }
         val rows = if (restore != null) decode(restore) else decode(local) + legacy + heads.flatMap(::decode)
         val names = files.names()
         return encode(rows.groupBy { it.id }.values.map { versions ->
             val latest = versions.maxWith(compareBy<Photo>({ it.updatedAt }, { it.deletedAt != null }, { it.toString() }))
             val best = latest.copy(analysis = versions.mapNotNull { it.analysis }.maxWithOrNull(compareBy({ it.analyzedAt }, { it.toString() })),
                 hash = if (latest.deletedAt != null) null else latest.hash ?: versions.mapNotNull { it.hash }.maxOrNull())
+            if (best.deletedAt == null && best.hash == null) throw MigrationIssue("本机照片缺失。请找回原图或从旧饮食库补导入，再重试。")
             best.record()
             best.hash?.let { key ->
                 files.checkActive()
                 val cached = repo.cached(key)
-                if (!cached.isFile || cloudHash(cached.readBytes()) != key) require(repo.keep(files.read("b-$key")) == key)
-                if ("b-$key" !in names) files.put("b-$key", cached.readBytes())
+                try {
+                    if (!cached.isFile || cloudHash(cached.readBytes()) != key) require(repo.keep(files.read("b-$key")) == key)
+                    else if ((first || include) && "b-$key" in names) files.read("b-$key")
+                    if ("b-$key" !in names) files.put("b-$key", cached.readBytes())
+                } catch (_: Exception) {
+                    files.checkActive()
+                    throw MigrationIssue("照片传输或校验失败。请检查网络、原图和可用空间后重试。")
+                }
             }
             best
         })

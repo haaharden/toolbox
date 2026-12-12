@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 internal fun SettingsSyncCard(
     settings: AppSettings,
     hasSavedGithubToken: Boolean,
+    paused: Boolean,
     onGithubConnectAndSync: suspend (repo: String, token: String) -> Result<String>,
     onGithubSyncNow: suspend () -> Result<String>,
     onGithubDisconnect: () -> Unit,
@@ -49,7 +50,7 @@ internal fun SettingsSyncCard(
 
     SettingsGroup(title = "旧版 GitHub 同步") {
         Text(
-            text = settings.lastSyncStatus,
+            text = if (paused) "已暂停旧仓库写入，可更新配置后在全局同步重试。" else settings.lastSyncStatus,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Medium,
@@ -119,7 +120,7 @@ internal fun SettingsSyncCard(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(if (syncBusy) "验证并同步中…" else "验证并启用同步")
+                    Text(if (syncBusy) "验证中…" else if (paused) "验证并保存" else "验证并启用同步")
                 }
             } else {
                 Button(
@@ -134,11 +135,11 @@ internal fun SettingsSyncCard(
                             }
                         }
                     },
-                    enabled = !syncBusy,
+                    enabled = !syncBusy && !paused,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(if (syncBusy) "同步中…" else "立即同步")
+                    Text(if (paused) "旧版写入已暂停" else if (syncBusy) "同步中…" else "立即同步")
                 }
             }
 

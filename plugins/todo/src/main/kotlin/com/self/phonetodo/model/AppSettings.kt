@@ -61,6 +61,7 @@ data class AppSettings(
     val mealLunchTime: String? = "12:00",
     val mealDinnerTime: String? = "18:30",
     val mealRemindedOn: Map<String, String> = emptyMap(),
+    val mealRepoConfigured: Boolean = false,
     val mealSyncRepo: String = "haaharden/health-meals",
     val mealWebhookUrl: String = "",
     val customPointsMigrated: Boolean = false,

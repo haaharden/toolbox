@@ -44,11 +44,17 @@ internal class Replica(root: File, private val scope: CloudScope) {
         versions.atomic(wire.encodeToString((listOf(version) + saved).take(20)))
         verify(history().first().digest == digest)
     }
-    fun run(drive: Drive, restore: String? = null) {
+    fun protect() = backup(scope.snapshot())
+    fun run(drive: Drive, restore: String? = null, mode: ImportMode = ImportMode.AUTO) {
         val state = state()
         val first = state.success == 0L
         val previous = restore?.let { key -> Json.parseToJsonElement(history().first { it.digest == key }.json).jsonObject }
-        val files = drive.collection(scope.namespace, state.index)
+        val include = mode == ImportMode.INCLUDE && scope.optionalImport
+        val local = scope.snapshot()
+        if (first || include || previous != null) backup(local)
+        val files = object : CloudFiles by drive.collection(scope.namespace, state.index) {
+            override val importMode = mode
+        }
         val names = files.names().filter { it.startsWith("r-") }
         val parents = state.retired.toMutableSet()
         var epoch = ""
@@ -65,9 +71,7 @@ internal class Replica(root: File, private val scope: CloudScope) {
         val heads = if (scope.prefix != null) emptyList() else names.filterNot { it in parents }
         val remote = heads.map { state.nodes.getValue(it) }.filter { it.epoch == epoch }.map { it.data }
         verify(scope.prefix != null || names.isEmpty() || remote.isNotEmpty())
-        val local = scope.snapshot()
         files.checkActive()
-        if (first || previous != null) backup(local)
         val reset = !first && epoch > state.epoch
         val result = scope.reconcile(if (reset) remote.first() else local, remote, first, files, previous)
         val changed = result != local
@@ -76,8 +80,8 @@ internal class Replica(root: File, private val scope: CloudScope) {
             val seq = (epoch.take(12).toLongOrNull() ?: 0) + 1
             epoch = seq.toString().padStart(12, '0') + "-" + UUID.randomUUID().toString().replace("-", "")
         }
-        val dirty = first || cloudHash(local.toString().toByteArray()) != state.fingerprint
-        if (scope.prefix == null && (previous != null || (!reset && dirty && result !in remote))) {
+        val dirty = first || include || cloudHash(local.toString().toByteArray()) != state.fingerprint
+        if (scope.prefix == null && (previous != null || ((!reset || include) && dirty && result !in remote))) {
             val node = Node(1, scope.id, epoch, heads, result)
             val bytes = wire.encodeToString(node).toByteArray()
             val key = "r-" + cloudHash(bytes)
@@ -88,7 +92,12 @@ internal class Replica(root: File, private val scope: CloudScope) {
         state.nodes.keys.removeAll(parents)
         state.retired = parents
         files.checkActive()
+        // Stage both projections before the first repository write. A partial materialization
+        // keeps its verified Drive head and never advances this device's cursor.
+        if (changed && scope.prefix == null) backup(result)
+        files.checkActive()
         val saved = scope.apply(local, result, files::checkActive)
+        verify(saved == scope.snapshot())
         files.checkActive()
         state.fingerprint = cloudHash(saved.toString().toByteArray())
         state.epoch = epoch
@@ -96,5 +105,6 @@ internal class Replica(root: File, private val scope: CloudScope) {
         if (first || changed || dirty) backup(saved)
         files.checkActive()
         checkpoint.atomic(wire.encodeToString(state))
+        scope.committed()
     }
 }

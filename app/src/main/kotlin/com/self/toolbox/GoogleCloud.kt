@@ -26,14 +26,42 @@ private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine {
     addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
     addOnCanceledListener { if (cont.isActive) cont.resumeWithException(LoginRequired()) }
 }
-@Serializable private data class Selection(
+@Serializable internal data class Selection(
     val account: String? = null, val connected: Boolean = false, val legacy: Boolean = false,
     val enabled: Set<String> = emptySet(), val owned: Set<String> = emptySet(),
     val switching: Boolean = false, val hint: String? = null,
-)
+    val verifiedOwnership: Boolean = false, val imports: Map<String, ImportMode> = emptyMap(),
+) {
+    fun login(owner: String, sealedHint: String?): Selection {
+        val same = connected && account == owner
+        return copy(account = owner, connected = true, legacy = same && legacy,
+            enabled = if (same) enabled else emptySet(), hint = sealedHint,
+            switching = switching || (account != null && account != owner) || (legacy && account == null),
+            imports = if (account == owner) imports else emptyMap())
+    }
+    fun select(ids: Set<String>) = copy(enabled = ids, verifiedOwnership = true, legacy = false, switching = false,
+        imports = imports.filter { (id, mode) -> id in ids || (id in owned && mode != ImportMode.INCLUDE) })
+    fun completed(id: String) = copy(owned = owned + id, verifiedOwnership = true,
+        imports = if (imports[id] == ImportMode.INCLUDE) imports + (id to ImportMode.DONE) else imports)
+    val sharedCommitted get() = "todo" in owned || "habits" in owned
+    fun paused(id: String) = id in owned || id in enabled
+    fun recover(root: File): Selection {
+        val confirmed = if (verifiedOwnership) owned else if (legacy) setOf("reader") else emptySet()
+        val candidates = (owned + enabled - confirmed).filter { it.matches(Regex("[a-z]+")) }
+        if (candidates.isEmpty()) return this
+        val accounts = requireNotNull(root.listFiles()).filter { it.name.matches(Regex("[0-9a-f]{64}")) }
+        val saved = candidates.filter { id -> accounts.any { directory ->
+            val file = File(directory, "$id.json")
+            file.isFile && json(file.readBytes()).str("success").toLong() > 0L
+        } }
+        return copy(verifiedOwnership = true, owned = confirmed + saved)
+    }
+}
 internal data class CloudRow(val id: String, val title: String, val enabled: Boolean,
+    val migrating: Boolean = false, val optionalImport: Boolean = false, val mode: ImportMode = ImportMode.AUTO,
     val success: Long = 0L, val history: List<Version> = emptyList(), val error: String? = null)
 internal data class CloudState(val connected: Boolean = false, val legacy: Boolean = false,
+    val accountTag: String? = null, val sharedPaused: Boolean = false, val sharedCommitted: Boolean = false,
     val pending: Boolean = false, val busy: String? = null, val error: String? = null,
     val review: Boolean = false, val switching: Boolean = false, val rows: List<CloudRow> = emptyList())
 
@@ -58,6 +86,11 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
         prefs.atomic(wire.encodeToString(next))
         selection = next
     }
+    private fun recoverOwnership() {
+        verify(selection.account?.matches(Regex("[a-f0-9]{64}")) != false)
+        val recovered = selection.recover(root)
+        if (recovered != selection) save(recovered)
+    }
     private fun replica(scope: CloudScope): Replica {
         val account = requireNotNull(selection.account)
         verify(account.matches(Regex("[0-9a-f]{64}")) && scope.id.matches(Regex("[a-z]+")))
@@ -67,18 +100,28 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
         val rows = adapters().map { a ->
             val status = runCatching { if (selection.account != null && active(a.id)) replica(a).status() else 0L to emptyList() }
             val (time, history) = status.getOrDefault(0L to emptyList())
-            CloudRow(a.id, a.title, active(a.id), time, history, if (status.isFailure) "同步记录损坏，已保留本机内容" else null)
+            val source = runCatching { a.selectionChanged(owns(a.id)) }
+            CloudRow(a.id, a.title, active(a.id), migrating = active(a.id) && a.id !in selection.owned,
+                optionalImport = a.optionalImport, mode = selection.imports[a.id] ?: ImportMode.AUTO,
+                success = time, history = history, error = when {
+                    status.isFailure -> "同步记录损坏，已保留本机内容"
+                    source.isFailure -> "旧来源设置读取失败，请核对原配置后重试"
+                    else -> null
+                })
         }
-        state.value = CloudState(selection.connected, selection.legacy, switching = selection.switching, rows = rows)
+        state.value = CloudState(selection.connected, selection.legacy, switching = selection.switching, rows = rows,
+            accountTag = selection.account?.takeIf { selection.connected }?.take(10),
+            sharedPaused = owns("todo") || owns("habits"), sharedCommitted = selection.sharedCommitted)
     }
     fun start() {
         worker.launch {
             runCatching {
                 mutex.withLock {
                     initial.getOrThrow()
+                    recoverOwnership()
                     if (!prefs.exists()) {
                         val previous = adapters().filter { it.legacyAuthorized() }.map { it.id }.toSet()
-                        if (previous.isNotEmpty()) save(Selection(connected = true, legacy = true, enabled = previous, owned = previous))
+                        if (previous.isNotEmpty()) save(Selection(connected = true, legacy = true, enabled = previous, owned = previous, verifiedOwnership = true))
                     }
                     refresh()
                 }
@@ -89,7 +132,7 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
             override fun onAvailable(network: Network) { schedule(1500) }
         })
     }
-    override fun owns(scope: String) = scope in selection.owned
+    override fun owns(scope: String) = initial.isFailure || selection.paused(scope)
     override fun active(scope: String) = selection.connected && scope in selection.enabled
     override fun edited() {
         if (!selection.connected || selection.enabled.isEmpty()) return
@@ -138,32 +181,38 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                     val owner = drive(token(prompt, account), version).identify()
                     ensureActive()
                     if (generation != version) return@withLock
-                    val switching = selection.switching || (selection.account != null && selection.account != owner)
+                    recoverOwnership()
                     val hint = account?.let(AccountHint::seal)
                     if (generation != version) throw CancellationException()
-                    save(Selection(owner, true, owned = selection.owned, switching = switching, hint = hint))
+                    save(selection.login(owner, hint))
                     selected = account
                     expired = false
                     refresh()
-                    state.update { it.copy(review = true, switching = switching) }
+                    state.update { it.copy(review = selection.enabled.isEmpty()) }
+                    if (selection.enabled.isNotEmpty()) schedule()
                 } catch (_: Exception) { state.update { it.copy(busy = null, error = "未完成登录，可重新连接") } }
             }
         }
     }
     fun cancel() { loginJob?.cancel(); invalidate() }
-    fun choose(enabled: Set<String>?, disconnect: Boolean = false) {
+    fun choose(enabled: Set<String>?, disconnect: Boolean = false, source: Pair<String, ImportMode>? = null) {
         invalidate()
         val version = generation
         worker.launch {
             try { mutex.withLock {
                 if (version != generation) return@launch
+                recoverOwnership()
                 val next = selection
                 if (disconnect) {
-                    save(next.copy(connected = false, legacy = false, enabled = emptySet(), hint = null))
+                    save(next.select(emptySet()).copy(connected = false, switching = next.switching, hint = null))
                     selected = null
+                } else if (source != null) {
+                    require(active(source.first) && adapters().any { it.id == source.first && it.optionalImport })
+                    require(source.second == ImportMode.INCLUDE || source.second == ImportMode.LOCAL)
+                    save(next.copy(imports = next.imports + source))
                 } else if (enabled != null && next.connected) {
                     require(adapters().map { it.id }.containsAll(enabled))
-                    save(next.copy(enabled = enabled, owned = next.owned + enabled, legacy = false, switching = false))
+                    save(next.select(enabled))
                 }
                 refresh()
             } } catch (_: Exception) {
@@ -179,7 +228,10 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
         val d = drive(token(account = chosen), version)
         val account = d.identify(selection.account)
         if (generation != version) throw CancellationException()
-        if (selection.account == null) save(selection.copy(account = account))
+        if (selection.account == null) {
+            save(selection.copy(account = account))
+            state.update { it.copy(accountTag = account.take(10)) }
+        }
         return d
     }
     override suspend fun book(key: String): ByteArray = withContext(Dispatchers.IO) {
@@ -194,24 +246,43 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
         if (expired || selection.enabled.isEmpty()) return@withContext
         mutex.withLock {
             if (version != generation || expired || !selection.connected) return@withLock
+            if (restore != null && (only !in selection.owned || selection.imports[only] == ImportMode.INCLUDE)) return@withLock
             state.update { it.copy(busy = "正在连接", pending = false, error = null) }
             try {
+                val groups = adapters().filter { active(it.id) && (only == null || only == it.id) }
+                val blocked = mutableSetOf<String>()
+                if (selection.account != null) for (a in groups) {
+                    if (a.id in selection.owned) continue
+                    try { replica(a).protect() } catch (_: Exception) {
+                        blocked.add(a.id)
+                        state.update { s -> s.copy(rows = s.rows.map { if (it.id == a.id)
+                            it.copy(error = "本机备份未写入，请检查原文件和可用空间后重试") else it }) }
+                    }
+                }
                 val drive = session(version)
-                for (a in adapters()) {
-                    if (!active(a.id) || (only != null && only != a.id)) continue
+                for (a in groups) {
+                    if (a.id in blocked) continue
                     state.update { it.copy(busy = "正在同步${a.title}") }
                     val store = replica(a)
                     val error = try {
-                        store.run(drive, restore)
+                        store.run(drive, restore, selection.imports[a.id] ?: ImportMode.AUTO)
+                        val next = selection.completed(a.id)
+                        if (next != selection) save(next)
                         null
                     } catch (e: Exception) {
                         if (e is LoginRequired || e is CancellationException) throw e
-                        if (e is CloudCorruption) "文件校验失败，已保留原数据" else "同步未完成，请检查网络、旧来源和附件后重试"
+                        when {
+                            e is MigrationIssue -> e.hint
+                            a.id == "reader" -> "书库或正文未通过校验。请检查 WebDAV 地址、权限和原书文件，补齐后重试。"
+                            e is CloudCorruption -> "文件校验失败，已保留原数据"
+                            else -> "同步未完成，请检查网络和可用空间后重试"
+                        }
                     }
                     if (generation != version) return@withLock
                     val (success, history) = runCatching { store.status() }.getOrDefault(0L to emptyList())
-                    state.update { s -> s.copy(pending = s.pending || error != null, rows = s.rows.map {
-                        if (it.id == a.id) it.copy(success = success, history = history, error = error) else it
+                    state.update { s -> s.copy(pending = s.pending || error != null, sharedCommitted = selection.sharedCommitted, rows = s.rows.map {
+                        if (it.id == a.id) it.copy(success = success, history = history, error = error,
+                            migrating = a.id !in selection.owned, mode = selection.imports[a.id] ?: ImportMode.AUTO) else it
                     }) }
                 }
             } catch (e: Exception) {

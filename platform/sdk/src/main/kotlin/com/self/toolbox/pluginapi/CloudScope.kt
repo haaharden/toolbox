@@ -3,7 +3,11 @@ package com.self.toolbox.pluginapi
 import kotlinx.serialization.json.JsonObject
 import java.security.MessageDigest
 
+enum class ImportMode { AUTO, INCLUDE, LOCAL, DONE }
+class MigrationIssue(val hint: String) : Exception()
+
 interface CloudFiles {
+    val importMode: ImportMode get() = ImportMode.AUTO
     fun names(): Set<String>
     fun read(name: String): ByteArray
     fun put(name: String, bytes: ByteArray)
@@ -15,6 +19,9 @@ interface CloudScope {
     val id: String
     val title: String
     val prefix: String? get() = null
+    val optionalImport: Boolean get() = false
+    fun selectionChanged(paused: Boolean) {}
+    fun committed() {}
     fun legacyAuthorized(): Boolean = false
     fun snapshot(): JsonObject
     fun describe(data: JsonObject): String

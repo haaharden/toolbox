@@ -5,6 +5,9 @@ import com.self.phonetodo.data.SettingsRepository
 import com.self.phonetodo.domain.MealEngine
 import com.self.phonetodo.domain.TodoRuntimeGate
 import com.self.phonetodo.model.MealSyncStatus
+import com.self.toolbox.pluginapi.CloudFiles
+import com.self.toolbox.pluginapi.ImportMode
+import com.self.toolbox.pluginapi.MigrationIssue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,8 +65,28 @@ class MealSyncManager internal constructor(
     }
 
     internal var managed: () -> Boolean = { false }
-    internal fun legacy(guard: () -> Unit): List<Photo> {
-        if (!settingsRepository.hasGithubToken()) return emptyList()
+    internal fun awaitOldWriter() {
+        if (!managed()) return
+        cancelNetwork()
+        // A local-only migration never enters legacy(), but must still drain a previous upload.
+        kotlinx.coroutines.runBlocking { syncMutex.withLock { } }
+    }
+    internal fun hasLegacySource(): Boolean {
+        val config = settingsRepository.settings.value
+        // The default repo is serialized on every install. A Drive cache name is not a GitHub receipt.
+        return config.mealRepoConfigured || config.mealSyncRepo != MealEngine.DEFAULT_MEAL_SYNC_REPO ||
+            settingsRepository.hasMealWebhookUrl() || mealRepository.data.value.records.any {
+                (it.imageUploaded || it.metaUploaded || it.webhookNotified) && !it.localImageName.matches(Regex("[a-f0-9]{64}\\.jpg"))
+            }
+    }
+    internal fun legacy(files: CloudFiles): List<Photo> {
+        val guard = files::checkActive
+        if (files.importMode != ImportMode.INCLUDE && !hasLegacySource()) {
+            if (settingsRepository.hasGithubToken()) throw MigrationIssue("仅检测到待办凭据，未访问饮食仓库。用过旧饮食库可选择读取，否则仅合并本机与 Drive。")
+            return emptyList()
+        }
+        guard()
+        check(settingsRepository.hasGithubToken())
         cancelNetwork()
         return kotlinx.coroutines.runBlocking { syncMutex.withLock {
             val repo = requireNotNull(GithubSyncManager.normalizeRepo(settingsRepository.settings.value.mealSyncRepo))
@@ -95,6 +118,7 @@ class MealSyncManager internal constructor(
     private val http = OkHttpClient.Builder()
         .addInterceptor { chain ->
             if (!runtime.active) throw IOException("待办已停用")
+            if (managed() && chain.request().method != "GET") throw IOException("旧版饮食写入已暂停")
             chain.proceed(chain.request())
         }
         .protocols(listOf(Protocol.HTTP_1_1))
@@ -165,16 +189,17 @@ class MealSyncManager internal constructor(
         override fun listDirectory(repo: String, token: String, dirPath: String): List<RemoteDirEntry> {
             val req = githubRequest("https://api.github.com/repos/$repo/contents/$dirPath", token).get().build()
             http.newCall(req).execute().use { resp ->
-                if (resp.code == 404) return emptyList()
+                if (resp.code == 404 && !managed()) return emptyList()
                 if (!resp.isSuccessful) error("拉取饮食目录失败 (${resp.code})")
                 val root = json.parseToJsonElement(resp.body?.string().orEmpty())
                 val arr = root.jsonArray
                 check(arr.size < 1000) { "目录过大，未能核实全部图片" }
                 return arr.mapNotNull { el ->
-                    val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                    val obj = el.jsonObject
                     val name = obj["name"]?.jsonPrimitive?.content.orEmpty()
                     val path = obj["path"]?.jsonPrimitive?.content.orEmpty()
                     val sha = obj["sha"]?.jsonPrimitive?.content.orEmpty()
+                    if (managed()) require(name.isNotBlank() && path == "$dirPath/$name")
                     if (name.isBlank() || path.isBlank()) null else RemoteDirEntry(name, path, sha)
                 }
             }
@@ -221,6 +246,7 @@ class MealSyncManager internal constructor(
     suspend fun syncPendingAndRefresh(dateKey: String): Result<String> = runtime.runSync {
         syncMutex.withLock {
             if (managed()) return@withLock Result.success("旧版饮食同步已暂停，请前往全局云同步")
+            if (!hasLegacySource()) return@withLock Result.success("未配置旧饮食仓库")
             _syncing.value = true
             try {
                 withContext(Dispatchers.IO) {
@@ -245,7 +271,7 @@ class MealSyncManager internal constructor(
                             webhookUrl = validatedWebhook,
                             mealRepository = mealRepository,
                             transport = transport,
-                            checkActive = { job.ensureActive() },
+                            checkActive = { job.ensureActive(); check(!managed()) },
                         )
                         _lastStatus.value = outcome.message
                         outcome.message
@@ -290,6 +316,7 @@ class MealSyncManager internal constructor(
                     }
 
                     if (!imageUploaded) {
+                        checkActive()
                         val file = mealRepository.imageFileFor(record)
                             ?: error("本地照片文件不存在")
                         val bytes = file.readBytes()
@@ -305,6 +332,7 @@ class MealSyncManager internal constructor(
                     }
 
                     if (!metaUploaded) {
+                        checkActive()
                         val metaJson = MealEngine.encodeMetaPayloadJson(MealEngine.toMetaPayload(record))
                         putWithConflictRetry(
                             transport = transport,
@@ -318,6 +346,7 @@ class MealSyncManager internal constructor(
                     }
 
                     if (imageUploaded && metaUploaded && !webhookNotified && webhookUrl.isNotBlank()) {
+                        checkActive()
                         val validUrl = MealEngine.validateWebhookUrl(webhookUrl).getOrNull()
                         if (!validUrl.isNullOrBlank()) {
                             val webhookBody = MealEngine.encodeWebhookPayloadJson(
