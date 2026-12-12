@@ -13,9 +13,27 @@ private fun publicUrl(text: String?): String? {
     if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null) return null
     return url.toString()
 }
+private val secrets = Regex("""(?i)authorization|password|(?:access|refresh)[_-]?token|bearer\s+|api[_-]?key|client[_-]?secret|https?://[^\s"']*[@?#]""")
+private val activity = Regex("""(?:[a-zA-Z_][\w$]*\.)+[A-Z][\w$]*(?:UI|Activity|Fragment)\d*""")
 private fun portable(raw: String) {
-    require(raw.toByteArray().size <= 12 * 1024 * 1024)
-    require(!Regex("(?i)(authorization|password|access[_-]?token|bearer |api[_-]?key|https?://[^\\s\"']*[@?])").containsMatchIn(raw))
+    if (raw.toByteArray().size > 12 * 1024 * 1024) throw MigrationIssue("一份订阅或自定义规则超过 12 MB，请精简后重试")
+    if (secrets.containsMatchIn(raw)) throw MigrationIssue("规则可能含凭据或私密链接，请检查自定义规则和订阅内容，移除敏感信息后重试")
+}
+// Only typed activity lists can contain class names such as AuthorizationRequestUI.
+private fun portableSubscription(item: JsonObject) {
+    require(item.keys == setOf("body", "url"))
+    val raw = item.toString()
+    if (raw.toByteArray().size > 12 * 1024 * 1024) throw MigrationIssue("订阅超过 12 MB，请精简后重试")
+    if (!secrets.containsMatchIn(raw)) return
+    fun inspect(value: JsonElement, field: String = "") {
+        when (value) {
+            is JsonObject -> value.forEach { (key, part) -> portable(key); inspect(part, key) }
+            is JsonArray -> value.forEach { inspect(it, field) }
+            is JsonPrimitive -> if (value.isString &&
+                !(field in setOf("activityIds", "excludeActivityIds") && activity.matches(value.content))) portable(value.content)
+        }
+    }
+    inspect(item)
 }
 private fun JsonObject.rows() = getValue("items").jsonObject.also { require(getValue("v").jsonPrimitive.int == 1) }
 private fun JsonObject.valuesOnly() = JsonObject(rows().mapValues { it.value.jsonObject.getValue("value") }.filterValues { it != JsonNull })
@@ -45,12 +63,13 @@ internal class RulesCloud(private val repo: GkdRepository, private val stop: () 
                 val sub = repo.subscriptions.value.getValue(meta.id).copy(updateUrl = null, checkUpdateUrl = null)
                 current["subscription:${meta.id}"] = buildJsonObject {
                     put("body", codec.encodeToJsonElement(sub)); put("url", publicUrl(meta.url))
-                }.also { portable(it.toString()) }
+                }.also(::portableSubscription)
             }
         }
         val last = repo.clockData()
         val old = last?.rows().orEmpty()
         val now = maxOf(System.currentTimeMillis(), (old.values.maxOfOrNull { it.stamp() } ?: 0L) + 1)
+        current.keys.forEach { portable(it) }
         val result = document((current.keys + old.keys).associateWith { key ->
             val prev = old[key]
             val value = current[key] ?: JsonNull
@@ -75,8 +94,17 @@ internal class RulesCloud(private val repo: GkdRepository, private val stop: () 
         return result
     }
     private fun validate(doc: JsonObject): Pair<GkdSettings, List<Pair<GkdRawSubscription, String?>>> {
+        doc.rows().forEach { (key, row) ->
+            portable(key)
+            require(row.jsonObject.keys == setOf("value", "stamp") && row.stamp() >= 0)
+            require(key in setOf("enabled", "toast", "pause", "auto", "custom") ||
+                key.matches(Regex("(?:subscription|active):-?[0-9]+|(?:exclude|override):[A-Za-z0-9_.:$-]+")))
+            val value = row.jsonObject.getValue("value")
+            if (value != JsonNull && key != "custom" && !key.startsWith("subscription:"))
+                require(!value.jsonPrimitive.isString && value.jsonPrimitive.booleanOrNull != null)
+        }
         val fields = doc.valuesOnly()
-        val raw = fields.getValue("custom").jsonPrimitive.content
+        val raw = fields.getValue("custom").jsonPrimitive.also { require(it.isString) }.content
         portable(raw)
         if (raw.isNotBlank()) require(GkdRuleEngine.validateSubscription(GkdSubscriptionParser.parseCustomRules(raw).getOrThrow()).validRuleCount > 0)
         val settings = repo.settings.value.copy(
@@ -89,7 +117,7 @@ internal class RulesCloud(private val repo: GkdRepository, private val stop: () 
             groupOverrides = fields.filterKeys { it.startsWith("override:") }.mapKeys { it.key.drop(9) }.mapValues { it.value.jsonPrimitive.boolean },
         )
         val subs = fields.filterKeys { it.startsWith("subscription:") }.map { (key, item) ->
-            portable(item.toString())
+            portableSubscription(item.jsonObject)
             val url = item.jsonObject.getValue("url").jsonPrimitive.contentOrNull
             require(url == publicUrl(url))
             val parsed = codec.decodeFromJsonElement<GkdRawSubscription>(item.jsonObject.getValue("body"))
@@ -109,6 +137,8 @@ internal class RulesCloud(private val repo: GkdRepository, private val stop: () 
         checkActive()
         if (fields != before.valuesOnly()) {
             stop()
+            // Disarm before touching any subscription, including if a later write fails.
+            repo.updateSettings { it.copy(enabled = false, reviewRestoredRules = it.enabled || it.reviewRestoredRules) }.getOrThrow()
             repo.subscriptionMetas.value.filter { !it.isBuiltIn && "subscription:${it.id}" !in fields }.forEach { repo.removeSubscription(it.id).getOrThrow() }
             subs.forEach { (sub, url) -> if (sub != repo.subscriptions.value[sub.id]) repo.installRules(sub, url) }
             repo.subscriptionMetas.value.forEach { meta ->

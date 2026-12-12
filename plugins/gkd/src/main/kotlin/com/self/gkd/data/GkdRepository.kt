@@ -114,7 +114,10 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
                 mutableLoadError.value = "无法读取 GKD 设置，已暂停跳广告"
                 GkdSettings(enabled = false)
             } else GkdSettings()
-            val savedMetas = read<List<GkdSubscriptionMeta>>(metasFile).orEmpty()
+            val savedMetas = read<List<GkdSubscriptionMeta>>(metasFile) ?: run {
+                check(!hasStoredFile(metasFile)) { "订阅列表读取失败，已保留原文件，请从备份修复后重启" }
+                emptyList()
+            }
             val loaded = linkedMapOf<Long, GkdRawSubscription>()
             val defaultSplash = GkdSubscriptionParser.defaultBuiltInSplashSubscription()
             val metas = savedMetas.filter { it.id != CUSTOM_RULES_SUB_ID }.distinctBy { it.id }.mapNotNull { meta ->
@@ -122,7 +125,7 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
                 val sub = (if (meta.id == BUILTIN_SPLASH_SUB_ID) {
                     if (stored == null || stored.version < defaultSplash.version) persistSplash(defaultSplash)
                     else stored
-                } else stored) ?: return@mapNotNull null
+                } else stored) ?: error("订阅文件缺失或损坏，请从备份修复后重启")
                 loaded[sub.id] = sub
                 subscriptionMeta(sub, meta, meta.url, meta.updatedAt)
             }.toMutableList()
@@ -425,10 +428,13 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
     internal var cloudEdited: (() -> Unit)? = null
     internal fun <T> driveLock(task: () -> T): T = synchronized(lock) {
         loadAll()
-        check(isLoaded.value && loadError.value == null)
+        if (!isLoaded.value || loadError.value != null) throw com.self.toolbox.pluginapi.MigrationIssue("跳广告设置或订阅读取失败，请检查本机文件，修复后重启并重试")
         task()
     }
-    internal fun clockData() = read<kotlinx.serialization.json.JsonObject>(clocks)
+    internal fun clockData() = read<kotlinx.serialization.json.JsonObject>(clocks) ?: run {
+        if (hasStoredFile(clocks)) throw com.self.toolbox.pluginapi.MigrationIssue("规则变更记录损坏，请检查本机备份后重试")
+        null
+    }
     internal fun saveClocks(doc: kotlinx.serialization.json.JsonObject) = writeAtomically(clocks, doc)
     internal fun installRules(sub: GkdRawSubscription, url: String?) {
         requireValidCustomRules(sub)

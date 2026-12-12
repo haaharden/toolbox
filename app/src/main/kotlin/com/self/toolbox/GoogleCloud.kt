@@ -248,17 +248,26 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
             if (version != generation || expired || !selection.connected) return@withLock
             if (restore != null && (only !in selection.owned || selection.imports[only] == ImportMode.INCLUDE)) return@withLock
             state.update { it.copy(busy = "正在连接", pending = false, error = null) }
+            var retryable = false
             try {
                 val groups = adapters().filter { active(it.id) && (only == null || only == it.id) }
                 val blocked = mutableSetOf<String>()
                 if (selection.account != null) for (a in groups) {
                     if (a.id in selection.owned) continue
-                    try { replica(a).protect() } catch (_: Exception) {
+                    try { replica(a).protect() } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        val hint = when (e) {
+                            is MigrationIssue -> e.hint
+                            is CloudCorruption, is kotlinx.serialization.SerializationException -> "本机备份校验失败，请保留原文件并检查备份后重试"
+                            is java.io.IOException -> "本机备份读写失败，请检查可用空间和文件权限后重试"
+                            else -> "本机数据读取失败，请检查原文件后重试"
+                        }
                         blocked.add(a.id)
                         state.update { s -> s.copy(rows = s.rows.map { if (it.id == a.id)
-                            it.copy(error = "本机备份未写入，请检查原文件和可用空间后重试") else it }) }
+                            it.copy(error = hint) else it }) }
                     }
                 }
+                if (groups.all { it.id in blocked }) return@withLock
                 val drive = session(version)
                 for (a in groups) {
                     if (a.id in blocked) continue
@@ -271,8 +280,10 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                         null
                     } catch (e: Exception) {
                         if (e is LoginRequired || e is CancellationException) throw e
+                        if (e is java.io.IOException) retryable = true
                         when {
                             e is MigrationIssue -> e.hint
+                            a.id == "gkd" && e is IllegalArgumentException -> "订阅格式、版本或来源不一致，请核对规则后重试"
                             a.id == "reader" -> "书库或正文未通过校验。请检查 WebDAV 地址、权限和原书文件，补齐后重试。"
                             e is CloudCorruption -> "文件校验失败，已保留原数据"
                             else -> "同步未完成，请检查网络和可用空间后重试"
@@ -287,12 +298,13 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                 }
             } catch (e: Exception) {
                 if (version == generation) {
+                    retryable = e is java.io.IOException
                     expired = e is LoginRequired
                     state.update { it.copy(pending = true, error = if (expired) "授权失效或账号有变，请重新连接原账号" else "连接失败，联网后重试") }
                 }
             } finally {
                 state.update { s -> s.copy(busy = null, pending = s.pending || s.rows.any { it.enabled && it.error != null }) }
-                if (!expired && version == generation && state.value.pending) schedule(30000)
+                if (retryable && !expired && version == generation && state.value.pending) schedule(30000)
             }
         }
     }

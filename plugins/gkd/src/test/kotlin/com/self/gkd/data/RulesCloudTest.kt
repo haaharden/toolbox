@@ -16,6 +16,38 @@ class RulesCloudTest {
         override fun read(name: String): ByteArray = error("Unexpected read")
         override fun put(name: String, bytes: ByteArray) = error("Unexpected write")
     }
+    @Test fun classNamesAreAllowedOnlyInActivityListsAndCredentialsNeverReachClocks() {
+        fun rules(name: String, page: String) = """{id:123,name:'$name',version:1,apps:[{id:'com.example',groups:[{key:18,name:'关闭',enable:false,activityIds:['$page'],rules:'[text="跳过"]'}]}]}"""
+        val page = "com.example.auth.AuthorizationRequestUI"
+        val repo = GkdRepository(storage.newFolder())
+        repo.importSubscriptionJson(rules("公开规则", page)).getOrThrow()
+        val cloud = RulesCloud(repo) {}
+        assertTrue(cloud.snapshot().toString().contains(page))
+        val before = repo.clockData()
+        for (secret in listOf("Authorization: Bearer synthetic", "password=synthetic", "https://internal.example/?access_token=synthetic", "api_key=synthetic", page)) {
+            repo.importSubscriptionJson(rules(secret, page)).getOrThrow()
+            assertThrows(com.self.toolbox.pluginapi.MigrationIssue::class.java) { cloud.snapshot() }
+            assertTrue(before == repo.clockData())
+        }
+    }
+
+    @Test fun damagedSubscriptionsCannotBecomeCloudDeletions() {
+        for (name in listOf("subscriptions_meta.json", "subs/sub_123.json", "rule-clocks.json")) {
+            val dir = storage.newFolder()
+            val repo = GkdRepository(dir)
+            repo.importSubscriptionJson("""{id:123,name:'示例',version:1,globalGroups:[{key:1,name:'开屏',rules:'[text="跳过"]'}]}""").getOrThrow()
+            RulesCloud(repo) {}.snapshot()
+            val file = dir.resolve(name)
+            dir.resolve("$name.bak").delete()
+            file.writeText("broken")
+            val meta = dir.resolve("subscriptions_meta.json").readText()
+            val next = GkdRepository(dir)
+            assertThrows(com.self.toolbox.pluginapi.MigrationIssue::class.java) { RulesCloud(next) {}.snapshot() }
+            assertTrue(meta == dir.resolve("subscriptions_meta.json").readText())
+            assertEquals("broken", file.readText())
+        }
+    }
+
     @Test fun restoreRulesWithoutLogsOrAccessLinks() = runBlocking {
         val repo = GkdRepository(storage.newFolder())
         val uri = "https://example.com/rules.json?token=synthetic"
