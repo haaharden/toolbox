@@ -113,7 +113,11 @@ internal fun GkdScreens(
     }
     LaunchedEffect(homeRequested) {
         if (homeRequested) {
-            while (stack.size > 1) back()
+            // The host re-delivers the plugin shortcut when Android recreates the activity.
+            // Only an explicit editor exit can discard a draft or its current tab.
+            if (route != "import" && route != "custom") {
+                while (stack.size > 1) back()
+            }
             onHomeHandled()
         }
     }
