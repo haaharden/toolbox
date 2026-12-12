@@ -70,7 +70,7 @@ class DriveInteropTest {
             val meal = open(MealRepository::class.java, "photos")
             val rules = open(GkdRepository::class.java, "rules")
             val mealScope = Class.forName("com.self.phonetodo.sync.MealCloud").constructors.single().newInstance(
-                { meal }, { _: () -> Unit -> emptyList<Any>() }) as CloudScope
+                { meal }, { _: CloudFiles -> emptyList<Any>() }) as CloudScope
             val ruleScope = Class.forName("com.self.gkd.data.RulesCloud").constructors.single().newInstance(rules, {}) as CloudScope
             if (step == "edit") {
                 val bytes = ByteArrayOutputStream().apply {

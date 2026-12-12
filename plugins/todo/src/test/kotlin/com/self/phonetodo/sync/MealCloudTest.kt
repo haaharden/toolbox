@@ -1,6 +1,7 @@
 package com.self.phonetodo.sync
 
 import com.self.phonetodo.data.MealRepository
+import com.self.phonetodo.data.SettingsRepository
 import com.self.phonetodo.domain.MealEngine
 import com.self.phonetodo.model.*
 import com.self.toolbox.pluginapi.*
@@ -14,10 +15,30 @@ import javax.imageio.ImageIO
 
 class MealCloudTest {
     @get:Rule val storage = TemporaryFolder()
+    @Test fun todoOnlyConfigurationIsNotConsentForTheSerializedMealDefault() {
+        val folder = storage.newFolder()
+        val repo = MealRepository(storage.newFolder())
+        val settings = SettingsRepository(folder)
+        settings.update { it.copy(githubSyncEnabled = true, githubSyncRepo = "fixture/old") }
+        val manager = MealSyncManager(repo, SettingsRepository(folder))
+        assertFalse(manager.hasLegacySource())
+        val meal = repo.addCapturedMeal(MealType.LUNCH, byteArrayOf(1, 2, 3))
+        assertFalse(manager.hasLegacySource())
+        val original = repo.data.value
+        repo.driveReplace(original, original.copy(records = listOf(meal.copy(imageUploaded = true))))
+        assertTrue(manager.hasLegacySource())
+        repo.driveReplace(repo.data.value, original)
+        settings.update { it.copy(mealRepoConfigured = true) }
+        assertTrue(MealSyncManager(repo, SettingsRepository(folder)).hasLegacySource())
+        settings.update { it.copy(mealRepoConfigured = false, mealSyncRepo = "fixture/custom") }
+        assertTrue(MealSyncManager(repo, SettingsRepository(folder)).hasLegacySource())
+    }
     @Test fun migrateReadOnlyVerifyPhotoRetryAndRestoreOnCleanPhone() {
         val photos = mutableMapOf<String, ByteArray>()
         var uploads = 0
+        var mode = ImportMode.AUTO
         val files = object : CloudFiles {
+            override val importMode get() = mode
             override fun names() = photos.keys
             override fun read(name: String) = photos.getValue(name).also { check(cloudHash(it) == name.drop(2)) }
             override fun put(name: String, bytes: ByteArray) { uploads++; photos[name] = bytes }
@@ -42,12 +63,23 @@ class MealCloudTest {
                 """{"mealId":"abc","summary":"已有分析"}""" else MealEngine.encodeMetaPayloadJson(meta)
         }
         var broken = true
-        val a = MealCloud({ source }) { guard -> readOldPhotos(source, transport, "example/repo", "synthetic", guard) { if (broken) byteArrayOf() else jpeg } }
+        var reads = 0
+        val a = MealCloud({ source }) { guard ->
+            reads++
+            readOldPhotos(source, transport, "example/repo", "synthetic", guard::checkActive) { if (broken) byteArrayOf() else jpeg }
+        }
         val local = a.snapshot()
-        assertTrue(runCatching { a.reconcile(local, emptyList(), true, files, null) }.isFailure)
+        val error = runCatching { a.reconcile(local, emptyList(), true, files, null) }.exceptionOrNull()
+        assertTrue((error as MigrationIssue).hint.contains("照片缺失"))
         assertEquals(local, a.snapshot())
+        mode = ImportMode.LOCAL
+        assertEquals(local, a.reconcile(local, emptyList(), true, files, null))
+        assertEquals(1, reads)
         broken = false
-        val merged = a.reconcile(local, emptyList(), true, files, null)
+        mode = ImportMode.INCLUDE
+        val merged = a.reconcile(local, emptyList(), false, files, null)
+        assertEquals(2, reads)
+        mode = ImportMode.DONE
         a.apply(local, merged) {}
         assertEquals(1, uploads)
         assertFalse(merged.toString().contains("webhook"))
