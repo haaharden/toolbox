@@ -71,40 +71,25 @@ private class ReaderBridge(private val storage: ReaderStorage, private val cloud
             "write" -> if (p.getString("key") == "shelf") {
                 storage.saveShelf(p.getString("data"), p.optJSONObject("change")); cloud.edited()
             } else storage.write(p.getString("key"),p.getString("data"))
+            "inbox" -> {
+                storage.inboxOwner = if (value == true) requireNotNull(cloud.owner("reader")) { "请先完成阅读同步" } else ""
+                if (value == true) cloud.syncReader()
+                return storage.inboxId
+            }
             "cloudSync" -> cloud.syncReader()
             "cloudBook" -> return encode(cloud.book(value as String))
             "config" -> {
                 if (cloud.active("reader")) return JSONObject().put("provider", "drive").put("managed", true)
-                val old = storage.connection().apply { remove("password") }
-                if (old.has("paused") || old.optString("provider") == "drive") return JSONObject().put("provider", "local")
-                return old
+                return JSONObject().put("provider", "local")
             }
             "configure" -> {
-                val old = storage.connection(); val next = JSONObject().put("provider",p.getString("provider"))
-                when(next.getString("provider")) {
-                    "local" -> Unit
-                    "dav" -> {
-                        val url = p.getString("endpoint").toHttpUrl()
-                        require(url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null && (url.isHttps || url.host in listOf("127.0.0.1","localhost","::1"))) { "请使用 HTTPS 集合地址，本机测试可用 HTTP" }
-                        val user = p.optString("username")
-                        val saved = if(old.optString("endpoint") == url.toString() && old.optString("username") == user) old.optString("password") else ""
-                        next.put("endpoint",url.toString()).put("username",user).put("password",p.optString("password").ifEmpty { saved })
-                    }
-                    "drive" -> { withContext(Dispatchers.Main) { settings() }; return JSONObject.NULL }
-                    else -> error("未知同步源")
-                }
-                next.put("connection",java.util.UUID.randomUUID().toString())
-                check(!cloud.active("reader")) { "请先在全局云同步中关闭阅读" }
-                storage.saveConnection(next)
+                require(p.getString("provider") == "drive")
+                withContext(Dispatchers.Main) { settings() }
             }
             "request" -> {
                 val r = p.getJSONObject("request")
                 if (p.getString("channel") == "article") return network.article(r.getString("url"))
-                require(p.getString("channel") == "remote")
-                check(!cloud.active("reader")) { "同步源已切换" }
-                val source = storage.connection()
-                check(!source.has("paused")) { "旧书库已暂停" }
-                return network.remote(source, r)
+                error("不支持的请求")
             }
             else -> error("未知操作")
         }
@@ -176,7 +161,7 @@ class ReaderPlugin: ToolboxPlugin {
                 webViewClient=OfflineClient(context) { theme }
                 webChromeClient=object: WebChromeClient() {
                     override fun onShowFileChooser(webView: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                        choose?.onReceiveValue(null); choose=callback; picker.launch(arrayOf("application/epub+zip","text/plain","application/octet-stream")); return true
+                        choose?.onReceiveValue(null); choose=callback; picker.launch(arrayOf("application/epub+zip","text/plain","text/markdown","application/octet-stream")); return true
                     }
                 }
                 webView = this

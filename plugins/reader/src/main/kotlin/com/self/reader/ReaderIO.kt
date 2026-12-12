@@ -9,10 +9,8 @@ import com.self.toolbox.pluginapi.PluginStorageSandbox
 import okhttp3.Credentials
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -30,6 +28,12 @@ internal fun decode(value: String): ByteArray = Base64.decode(value, Base64.DEFA
 internal class ReaderStorage(private val space: PluginStorageSandbox) {
     val deletion = ReaderDeletion(space.filesDir)
     private val prefs = space.preferences("reader-connection-v1")
+    var inboxOwner: String
+        get() = prefs.getString("inbox-owner", null).orEmpty()
+        set(value) { check(prefs.edit().putString("inbox-owner",value).remove("inbox-id").commit()) }
+    var inboxId: String
+        get() = prefs.getString("inbox-id", null).orEmpty()
+        set(value) { check(prefs.edit().putString("inbox-id",value).commit()) }
     private fun secretKey(): SecretKey {
         val alias = "toolbox.reader.connection.v1"
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -96,24 +100,15 @@ internal class ReaderNetwork {
         when (c.getString("provider")) {
             "dav" -> {
                 val directory = c.getString("endpoint").trimEnd('/') + "/ToolboxReader-v1/"
-                val staged = path.matches(Regex("t-[a-f0-9]{64}-[a-f0-9-]{36}"))
-                require(path.isEmpty() || staged || path.matches(Regex("[br]-[a-f0-9]{64}")))
-                require(method in listOf("GET","PROPFIND","MKCOL","PUT","MOVE","DELETE"))
-                if (method in listOf("PUT","MOVE","DELETE")) require(staged)
-                if (method == "MOVE") {
-                    val dest = r.getJSONObject("headers").getString("Destination")
-                    require(dest.matches(Regex("[br]-[a-f0-9]{64}")))
-                    builder.header("Destination",directory+dest)
-                }
+                require(path.isEmpty() || path.matches(Regex("[br]-[a-f0-9]{64}")))
+                require(method in listOf("GET","PROPFIND"))
                 builder.url(directory + path)
                 builder.header("Authorization", Credentials.basic(c.optString("username"), c.optString("password"), Charsets.UTF_8))
             }
             else -> error("请先设置同步源")
         }
-        val headers = r.optJSONObject("headers") ?: JSONObject()
-        for (name in listOf("Depth","Overwrite","Content-Type")) if (headers.has(name)) builder.header(name,headers.getString(name))
-        val body = if (r.has("body")) decode(r.getString("body")).toRequestBody(headers.optString("Content-Type").toMediaTypeOrNull()) else null
-        return call(client, builder.method(method,body).build())
+        if (method == "PROPFIND") builder.header("Depth", "1")
+        return call(client, builder.method(method,null).build())
     }
     private fun call(client: OkHttpClient, req: Request): JSONObject = client.newCall(req).execute().use { response ->
         val bytes = ByteArrayOutputStream()

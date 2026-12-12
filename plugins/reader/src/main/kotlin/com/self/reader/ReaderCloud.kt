@@ -29,8 +29,12 @@ private class Shelf(doc: JsonObject) {
     fun accept(book: JsonObject, hash: String) {
         val id = book.value("id")
         require(book.getValue("v").jsonPrimitive.int == 1 && id.matches(Regex("[0-9a-f]{64}")))
-        require(book.value("kind") in listOf("epub", "txt", "article"))
+        require(book.value("kind") in listOf("epub", "txt", "article", "md"))
         for (key in listOf("title", "source", "device")) require(book.getValue(key).jsonPrimitive.isString)
+        book["tags"]?.jsonArray?.let { tags -> require(tags.size <= 12 && tags.all { it.jsonPrimitive.isString && it.jsonPrimitive.content.length <= 32 }) }
+        book["category"]?.let { require(it.jsonPrimitive.content in listOf("书籍","小说","文章")) }
+        book["documentId"]?.let { require(it.jsonPrimitive.content.matches(Regex("[a-zA-Z0-9_-]{1,96}"))) }
+        book["edition"]?.let { require(it.jsonPrimitive.long in 1..9007199254740991L) }
         val position = book.getValue("position")
         if (position != JsonNull) {
             for (k in listOf("spine", "anchor")) require(position.jsonObject.getValue(k).jsonPrimitive.isString)
@@ -108,6 +112,50 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
     override val id = "reader"
     override val title = "阅读"
     override val prefix = "ToolboxReader-v1-"
+    override fun attachmentDetails(data: JsonObject, files: Map<String,String>) = data.getValue("books").jsonObject.map { (hash, value) ->
+        val book = value.jsonObject
+        val category = book["category"]?.jsonPrimitive?.content ?: if (book.value("kind") == "article") "文章" else "书籍"
+        val code = listOf("书籍","小说","文章").indexOf(category)
+        require(code >= 0)
+        val file = requireNotNull(files.filterValues { it == "b-$hash" }.keys.minOrNull())
+        val content = listOf(book.value("title"), "版本 " + (book["edition"]?.jsonPrimitive?.content ?: "1"), book.value("source"),
+            "https://drive.google.com/file/d/$file/view").joinToString("\n")
+        CloudDetail(listOf("阅读",category),"reader.$code.$hash","来源 " + hash.take(12) + ".txt",content)
+    }
+    override fun receive(api: Handoff) {
+        if (storage.inboxOwner != api.owner || api.owner.isEmpty()) return
+        val id = api.sheet("reader.inbox", "阅读收件")
+        val docs = deliveries(api.readRows(id))
+        synchronized(storage) {
+            if (storage.inboxOwner != api.owner) return
+            storage.inboxId = id
+            val disk = storage.shelf()
+            val shelf = Shelf(disk)
+            val cached = disk.getValue("cached").jsonArray.toMutableSet()
+            for (doc in docs) {
+                val bytes = doc.text.toByteArray()
+                require(bytes.size <= 24*1024*1024)
+                val hash = cloudHash(bytes)
+                if (hash in disk.removed() || hash in shelf.books) continue
+                val prev = shelf.books.values.map { it.jsonObject }.filter { (it["documentId"]?.jsonPrimitive?.content ?: it.value("id")) == doc.documentId }
+                    .maxByOrNull { it["edition"]?.jsonPrimitive?.long ?: 1L }
+                val previousEdition = prev?.let { it["edition"]?.jsonPrimitive?.long ?: 1L }
+                if (previousEdition != null && previousEdition > doc.edition) continue
+                require(previousEdition != doc.edition) { "同版正文冲突" }
+                val entry = buildJsonObject {
+                    put("v",1); put("id",hash); put("kind","md"); put("device",disk.value("device"))
+                    put("documentId",doc.documentId); put("edition",doc.edition); put("category",doc.category)
+                    put("title",doc.title); put("source",doc.source); put("stamp",System.currentTimeMillis())
+                    put("position",prev?.get("position") ?: JsonNull); put("relocated",prev != null && prev["position"] != JsonNull)
+                }
+                storage.write("b-$hash",encode(bytes))
+                check(cloudHash(decode(storage.read("b-$hash") as String)) == hash)
+                shelf.accept(entry,cloudHash(entry.toString().toByteArray()))
+                cached.add(JsonPrimitive(hash))
+            }
+            if (shelf.data() != disk.project()) storage.write("shelf",encode(JsonObject(disk + shelf.data() + ("cached" to JsonArray(cached.toList()))).toString().toByteArray()))
+        }
+    }
     override fun legacyAuthorized() = storage.connection().optString("provider") == "drive"
     override fun snapshot() = storage.shelf().project()
     override fun describe(data: JsonObject) = "${data.getValue("books").jsonObject.size} 本书与阅读位置"
@@ -115,12 +163,23 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
         val shelf = Shelf(local)
         val names = files.names()
         val source = storage.connection()
-        val dav = if (source.optString("provider") == "dav" && source.optString("paused") != "done") {
+        if (first && files.importMode == ImportMode.INCLUDE) require(source.optString("provider") == "dav" && source.optString("paused") != "done")
+        val dav = if (first && files.importMode == ImportMode.INCLUDE && source.optString("provider") == "dav" && source.optString("paused") != "done") {
             pending = source.getString("connection")
             storage.saveConnection(source.put("paused", "pending"))
-            OldLibrary(source, files).also { it.mergeInto(shelf) }
+            OldLibrary(source, files).also { dav ->
+                val original = Shelf(buildJsonObject { putJsonObject("books") {}; putJsonObject("revisions") {} })
+                dav.mergeInto(original)
+                require(dav.titles.isNotEmpty()) { "未找到可读的原书库" }
+                for ((id,book) in original.books) {
+                    files.protect("b-$id",dav.read("b-$id"))
+                    shelf.accept(book.jsonObject,original.revisions.getValue(id).jsonPrimitive.content)
+                }
+                files.archive("webdav",original.data())
+            }
         } else null
         val disk = storage.shelf()
+        if (first || restore != null) files.archive("device",JsonObject(disk.filterKeys { it in setOf("removed","cached","seen") }))
         val seen = if (first) emptySet() else disk.getValue("seen").jsonArray.map { it.jsonPrimitive.content }.toSet()
         for (name in names) if (name.startsWith("r-") && name !in seen) {
             val book = Json.parseToJsonElement(files.read(name).decodeToString(throwOnInvalidSequence = true)).jsonObject
@@ -141,8 +200,8 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
         }
         for ((id, book) in shelf.books) {
             val body = "b-$id"
-            if (body !in names) publish(id, body, (storage.read(body) as? String)?.let(::decode) ?: requireNotNull(dav).read(body))
-            else if (dav != null && id in dav.titles) files.read(body)
+            if (body !in names) publish(id, body, (storage.read(body) as? String)?.let(::decode) ?: files.recover(body) ?: requireNotNull(dav).read(body))
+            else if (restore != null || first && (id in local.getValue("books").jsonObject || dav?.titles?.contains(id) == true)) files.protect(body, files.read(body))
             if ("r-" + shelf.revisions.getValue(id).jsonPrimitive.content !in names) {
                 val raw = book.toString().toByteArray()
                 val rev = cloudHash(raw)
@@ -150,7 +209,7 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
                 shelf.revisions[id] = JsonPrimitive(rev)
             }
         }
-        return JsonObject(shelf.data() + disk.filterKeys { it == "removed" } + ("seen" to JsonArray(files.names().filter { it.startsWith("r-") }.map(::JsonPrimitive))))
+        return JsonObject(shelf.data() + disk.filterKeys { it == "removed" } + ("seen" to JsonArray((names.filter { it.startsWith("r-") } + shelf.revisions.values.map { "r-" + it.jsonPrimitive.content }).distinct().map(::JsonPrimitive))))
     }
     override fun apply(before: JsonObject, result: JsonObject, checkActive: () -> Unit): JsonObject = synchronized(storage) {
         val current = storage.shelf()
