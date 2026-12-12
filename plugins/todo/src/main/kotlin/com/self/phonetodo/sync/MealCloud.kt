@@ -52,11 +52,10 @@ internal fun readOldPhotos(repo: MealRepository, transport: MealSyncManager.Meal
             require(name.substringBeforeLast(".jpg").removeSuffix(".analysis.json") + ".json" in paths)
     }
 }
-internal class MealCloud(stores: () -> Pair<MealRepository, MealSyncManager>) : CloudScope {
-    private val pair by lazy(stores)
+internal class MealCloud(store: () -> MealRepository, private val legacyPhotos: (() -> Unit) -> List<Photo>) : CloudScope {
+    private val repo by lazy(store)
     override val id = "meals"
     override val title = "饮食与照片"
-    private val repo get() = pair.first
     private fun encode(rows: List<Photo>) = buildJsonObject {
         put("version", 1); put("records", photoCodec.encodeToJsonElement(rows.sortedBy { it.id }))
     }
@@ -72,7 +71,7 @@ internal class MealCloud(stores: () -> Pair<MealRepository, MealSyncManager>) : 
     }
     override fun describe(data: JsonObject) = "${decode(data).count { it.deletedAt == null }} 条饮食记录与照片"
     override fun reconcile(local: JsonObject, heads: List<JsonObject>, first: Boolean, files: CloudFiles, restore: JsonObject?): JsonObject {
-        val legacy = if (first) pair.second.legacy(files::checkActive) else emptyList()
+        val legacy = if (first) legacyPhotos(files::checkActive) else emptyList()
         val rows = if (restore != null) decode(restore) else decode(local) + legacy + heads.flatMap(::decode)
         val names = files.names()
         return encode(rows.groupBy { it.id }.values.map { versions ->

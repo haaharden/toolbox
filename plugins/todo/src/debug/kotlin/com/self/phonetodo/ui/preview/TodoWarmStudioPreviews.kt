@@ -495,6 +495,8 @@ private fun RenderMealSettingsSheetPreview(mode: ThemeMode) {
         overlay = {
             MealSettingsSheet(
                 settings = settings,
+                driveManaged = false,
+                openCloud = {},
                 hasGithubToken = true,
                 savedWebhookUrl = "https://orca.local/webhook/health-coach",
                 onSetMealReminder = { _, _ -> },

@@ -47,7 +47,7 @@ internal fun SettingsSyncCard(
     var tokenSaved by remember(hasSavedGithubToken) { mutableStateOf(hasSavedGithubToken) }
     var syncBusy by remember { mutableStateOf(false) }
 
-    SettingsGroup(title = "GitHub 私有仓库同步（DeskTodo 互通）") {
+    SettingsGroup(title = "旧版 GitHub 同步") {
         Text(
             text = settings.lastSyncStatus,
             style = MaterialTheme.typography.bodySmall,
@@ -55,7 +55,7 @@ internal fun SettingsSyncCard(
             fontWeight = FontWeight.Medium,
         )
         Text(
-            text = "在 GitHub 建一个私有仓库并生成 Fine-grained Token（仅勾选该仓库 Contents 读写权限），手机和电脑填同一套即可自动双向同步。",
+            text = "仅供原有仓库使用。新设备请直接通过全局设置连接 Google Drive。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

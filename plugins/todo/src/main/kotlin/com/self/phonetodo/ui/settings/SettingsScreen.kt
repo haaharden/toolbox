@@ -363,7 +363,9 @@ fun SettingsScreen(
 
             Button(onClick = openCloud) { Text("全局云同步 · Google Drive") }
             Text("旧版 GitHub 仅用于兼容。迁入后会暂停写入原仓库。", style = MaterialTheme.typography.bodySmall)
-            SettingsSyncCard(
+            var showLegacy by remember { mutableStateOf(false) }
+            TextButton(onClick = { showLegacy = !showLegacy }) { Text(if (showLegacy) "收起旧版同步" else "管理旧版 GitHub 同步") }
+            if (showLegacy) SettingsSyncCard(
                 settings = settings,
                 hasSavedGithubToken = state.hasSavedGithubToken,
                 onGithubConnectAndSync = actions.onGithubConnectAndSync,

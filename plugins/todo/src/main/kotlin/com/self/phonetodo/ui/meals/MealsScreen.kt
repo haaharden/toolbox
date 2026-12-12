@@ -128,6 +128,7 @@ internal fun MealsScreenContent(
     isSyncing: Boolean,
     hasGithubToken: Boolean,
     lastSyncStatus: String,
+    driveEnabled: Boolean = false,
     bottomPadding: Dp = 104.dp,
     resolveImageFile: (MealRecord) -> File? = { null },
     onCaptureCamera: (MealType) -> Unit,
@@ -193,7 +194,8 @@ internal fun MealsScreenContent(
                 val recordedMainCount = MealType.MAIN_MEALS.count { !recordsByType[it].isNullOrEmpty() }
                 val summaryText = when {
                     isSyncing -> "正在同步饮食记录…"
-                    !hasGithubToken -> "未配 GitHub Token · 仅本地保存"
+                    driveEnabled -> "Google Drive · 三餐已记 $recordedMainCount/3"
+                    !hasGithubToken -> "仅本机 · 三餐已记 $recordedMainCount/3"
                     pendingCount > 0 -> "待上传 $pendingCount 条 · $recordedMainCount/3 餐"
                     lastSyncStatus.isNotBlank() && recordedMainCount == 0 -> lastSyncStatus
                     else -> "三餐已记 $recordedMainCount/3"
@@ -216,7 +218,8 @@ internal fun MealsScreenContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             val dotColor = when {
-                                !hasGithubToken -> studio.warning
+                                driveEnabled -> colors.primary
+                                !hasGithubToken -> colors.onSurfaceVariant
                                 pendingCount > 0 -> studio.terracotta
                                 else -> studio.success
                             }
@@ -287,7 +290,7 @@ internal fun MealsScreenContent(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "同步并拉取分析",
+                                contentDescription = "饮食同步",
                                 tint = if (isSyncing) colors.primary else colors.onSurfaceVariant,
                                 modifier = Modifier
                                     .size(17.dp)
@@ -529,7 +532,7 @@ private fun MealSlotCard(
                     }
                     if (records.isEmpty()) {
                         Text(
-                            text = if (isToday) "轻点一键拍照，自动压缩上传" else "当天未记录",
+                            text = if (isToday) "轻点拍照，自动压缩保存" else "当天未记录",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -825,11 +828,11 @@ private fun MealStatusBadge(
         record.syncStatus == MealSyncStatus.FAILED ->
             BadgeSpec(Icons.Rounded.CloudOff, "上传失败 · 点击重试", studio.danger, clickable = true)
         record.syncStatus == MealSyncStatus.PENDING_UPLOAD ->
-            BadgeSpec(Icons.Rounded.CloudUpload, "待上传", studio.warning, clickable = true)
+            BadgeSpec(Icons.Rounded.CloudUpload, "已保存", colors.onSurfaceVariant, clickable = true)
         record.analysis != null ->
             BadgeSpec(Icons.Rounded.CheckCircleOutline, "已分析", studio.success)
         else ->
-            BadgeSpec(Icons.Rounded.CloudDone, "已同步 · 等待分析", colors.onSurfaceVariant)
+            BadgeSpec(Icons.Rounded.CloudDone, "已同步", colors.onSurfaceVariant)
     }
 
     Surface(
@@ -1064,6 +1067,8 @@ internal fun MealSettingsSheet(
     settings: AppSettings,
     hasGithubToken: Boolean,
     savedWebhookUrl: String,
+    driveManaged: Boolean,
+    openCloud: () -> Unit,
     onSetMealReminder: (MealType, String?) -> Unit,
     onSaveSyncConfig: (repo: String, webhookUrl: String) -> Result<String>,
     onDismiss: () -> Unit,
@@ -1072,6 +1077,7 @@ internal fun MealSettingsSheet(
     val colors = MaterialTheme.colorScheme
     val studio = MaterialTheme.studioColors
 
+    var legacy by remember { mutableStateOf(false) }
     var repoInput by remember(settings.mealSyncRepo) { mutableStateOf(settings.mealSyncRepo) }
     var webhookInput by remember(savedWebhookUrl) { mutableStateOf(savedWebhookUrl) }
     var webhookVisible by remember { mutableStateOf(false) }
@@ -1181,61 +1187,68 @@ internal fun MealSettingsSheet(
 
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
 
-                Text(
-                    text = "GitHub 私有库与 health-coach 联动",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                )
-                Text(
-                    text = if (hasGithubToken) {
-                        "已复用「设置 → GitHub 同步」中加密保存的 PAT，照片与元数据会自动上传至下列私有库。"
-                    } else {
-                        "尚未配置 GitHub PAT，请先在右上角「设置 → GitHub 同步」中填入 Token。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (hasGithubToken) colors.onSurfaceVariant else studio.warning,
-                )
+                Button(onClick = { ctrl.closeWithAnimation { onDismiss(); openCloud() } }) { Text("全局云同步 · Google Drive") }
+                Text("在全局设置开启饮食与照片，换机可恢复照片和已有分析。不会自动调用分析服务。", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { legacy = !legacy }) { Text(if (legacy) "收起旧版配置" else "旧版 GitHub 与分析服务") }
+                if (legacy) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "旧版 GitHub 同步",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = if (driveManaged) {
+                            "已暂停向旧仓库写入。仅在首次迁移时读取旧记录和照片。"
+                        } else if (hasGithubToken) {
+                            "已复用「设置 → GitHub 同步」中加密保存的 PAT，照片与元数据会自动上传至下列私有库。"
+                        } else {
+                            "如需迁移已有记录，可在待办设置中重新连接旧仓库。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
 
-                OutlinedTextField(
-                    value = repoInput,
-                    onValueChange = {
-                        repoInput = it
-                        errorMessage = null
-                    },
-                    label = { Text("饮食同步私有库 (owner/repo)") },
-                    placeholder = { Text(MealEngine.DEFAULT_MEAL_SYNC_REPO) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = warmStudioTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = {
+                            repoInput = it
+                            errorMessage = null
+                        },
+                        label = { Text("饮食同步私有库 (owner/repo)") },
+                        placeholder = { Text(MealEngine.DEFAULT_MEAL_SYNC_REPO) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = warmStudioTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
-                OutlinedTextField(
-                    value = webhookInput,
-                    onValueChange = {
-                        webhookInput = it
-                        errorMessage = null
-                    },
-                    label = { Text("Orca health-coach Webhook（可选）") },
-                    placeholder = { Text("https://...（加密保存，传完照片自动唤醒分析）") },
-                    singleLine = true,
-                    visualTransformation = if (webhookVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submitSyncConfig(ctrl) }),
-                    trailingIcon = {
-                        IconButton(onClick = { webhookVisible = !webhookVisible }) {
-                            Icon(
-                                imageVector = if (webhookVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (webhookVisible) "隐藏地址" else "显示地址",
-                            )
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = warmStudioTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    OutlinedTextField(
+                        value = webhookInput,
+                        onValueChange = {
+                            webhookInput = it
+                            errorMessage = null
+                        },
+                        label = { Text("Orca health-coach Webhook（可选）") },
+                        placeholder = { Text("https://...（加密保存，传完照片自动唤醒分析）") },
+                        singleLine = true,
+                        visualTransformation = if (webhookVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitSyncConfig(ctrl) }),
+                        trailingIcon = {
+                            IconButton(onClick = { webhookVisible = !webhookVisible }) {
+                                Icon(
+                                    imageVector = if (webhookVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (webhookVisible) "隐藏地址" else "显示地址",
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = warmStudioTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         },
         footerContent = { ctrl ->
@@ -1247,7 +1260,7 @@ internal fun MealSettingsSheet(
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
-            Button(
+            if (legacy) Button(
                 enabled = !ctrl.isClosing,
                 onClick = { submitSyncConfig(ctrl) },
                 shape = RoundedCornerShape(14.dp),

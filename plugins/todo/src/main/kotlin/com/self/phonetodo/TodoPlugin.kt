@@ -202,7 +202,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     private val driveTodo get() = cloud?.owns("todo") == true || cloud?.owns("habits") == true
     override fun cloudScopes(app: Application, storage: com.self.toolbox.pluginapi.PluginStorageSandbox) = listOf(
         com.self.phonetodo.sync.TodoCloud(::stores, false), com.self.phonetodo.sync.TodoCloud(::stores, true),
-        com.self.phonetodo.sync.MealCloud { onActivate(app); mealRepository to mealSyncManager },
+        com.self.phonetodo.sync.MealCloud({ onActivate(app); mealRepository }) { mealSyncManager.legacy(it) },
     )
     private fun stores() = com.self.phonetodo.sync.TodoStores(requireTodoRepository(), journalRepository, thoughtRepository,
         rewardRepository, githubSyncManager::legacy)
@@ -474,7 +474,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
                 NotificationHelper.cancelMealReminderNotification(app, record.resolvedMealType())
             }
             reminderScheduler.syncAll(fireMissed = false)
-            if (triggerSync && record != null && settingsRepository.hasGithubToken()) {
+            if (triggerSync && record != null && cloud?.owns("meals") != true && settingsRepository.hasGithubToken()) {
                 triggerMealSyncAsync(record.dateKey)
             }
         }
@@ -872,6 +872,8 @@ private fun TodoPluginRoot(
     val todoData by plugin.todoRepository.data.collectAsState()
     val rewardData by plugin.rewardRepository.data.collectAsState()
     val thoughtData by plugin.thoughtRepository.data.collectAsState()
+    val drive = (host.application as? com.self.toolbox.pluginapi.CloudOwner)?.cloud
+    val driveMeals = drive?.owns("meals") == true
     val mealData by plugin.mealRepository.data.collectAsState()
     val recoveryNotice by plugin.todoRepository.recoveryNotice.collectAsState()
     val usageOverview by plugin.usageRepository.overview.collectAsState()
@@ -1029,11 +1031,7 @@ private fun TodoPluginRoot(
                         jpegBytes = bytes,
                         capturedAt = capturedAt,
                     )
-                    val msg = if (plugin.settingsRepository.hasGithubToken()) {
-                        "已保存${type.label}记录，正在后台上传"
-                    } else {
-                        "已本地保存${type.label}记录"
-                    }
+                    val msg = "已本地保存${type.label}记录"
                     Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                 }.onFailure { err ->
                     Toast.makeText(activity, err.message ?: "处理照片失败", Toast.LENGTH_SHORT).show()
@@ -1063,11 +1061,7 @@ private fun TodoPluginRoot(
                         jpegBytes = bytes,
                         capturedAt = capturedAt,
                     )
-                    val msg = if (plugin.settingsRepository.hasGithubToken()) {
-                        "已保存${type.label}记录，正在后台上传"
-                    } else {
-                        "已本地保存${type.label}记录"
-                    }
+                    val msg = "已本地保存${type.label}记录"
                     Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                 }.onFailure { err ->
                     Toast.makeText(activity, err.message ?: "读取相册照片失败", Toast.LENGTH_SHORT).show()
@@ -1114,7 +1108,7 @@ private fun TodoPluginRoot(
     }
 
     LaunchedEffect(currentTab, selectedMealDate) {
-        if (currentTab == MainTab.MEALS && plugin.settingsRepository.hasGithubToken()) {
+        if (currentTab == MainTab.MEALS && !driveMeals && plugin.settingsRepository.hasGithubToken()) {
             plugin.triggerMealSyncAsync(selectedMealDate)
         }
     }
@@ -1474,7 +1468,8 @@ private fun TodoPluginRoot(
                             selectedDateKey = selectedMealDate,
                             onSelectDateKey = { selectedMealDate = it },
                             isSyncing = isMealSyncing,
-                            hasGithubToken = plugin.settingsRepository.hasGithubToken(),
+                            hasGithubToken = !driveMeals && plugin.settingsRepository.hasGithubToken(),
+                            driveEnabled = drive?.active("meals") == true,
                             lastSyncStatus = lastMealSyncStatus,
                             bottomPadding = pageBottomPadding,
                             resolveImageFile = { plugin.mealRepository.imageFileFor(it) },
@@ -1489,7 +1484,8 @@ private fun TodoPluginRoot(
                             onSetMealReminder = ::setMealReminderTime,
                             onOpenSettings = { showMealSettingsSheet = true },
                             onSyncNow = { dateKey ->
-                                scope.launch {
+                                if (driveMeals || !plugin.settingsRepository.hasGithubToken()) host.openToolboxSettings()
+                                else scope.launch {
                                     val res = plugin.mealSyncManager.syncPendingAndRefresh(dateKey)
                                     val msg = res.getOrElse { it.message ?: "同步失败" }
                                     Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
@@ -2076,6 +2072,8 @@ private fun TodoPluginRoot(
                 settings = settings,
                 hasGithubToken = plugin.settingsRepository.hasGithubToken(),
                 savedWebhookUrl = mealWebhookCache,
+                driveManaged = driveMeals,
+                openCloud = host::openToolboxSettings,
                 onSetMealReminder = ::setMealReminderTime,
                 onSaveSyncConfig = { rawRepo, rawWebhook ->
                     val normalizedRepo = GithubSyncManager.normalizeRepo(rawRepo)
