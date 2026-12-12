@@ -26,13 +26,13 @@ import java.util.Date
     CloudPanel(state, login = { switch ->
         if (switch) account.launch(AccountManager.newChooseAccountIntent(null, null, arrayOf("com.google"), null, null, null, null))
         else cloud.login(null) { authorization.launch(it) }
-    }, cancel = cloud::cancel, choose = { cloud.choose(it) }, disconnect = { cloud.choose(null, true) }, retry = cloud::retry,
+    }, cancel = cloud::cancel, choose = { ids, imports -> cloud.choose(ids, requested = imports) }, disconnect = { cloud.choose(null, true) }, retry = cloud::retry,
         importSource = { id, mode -> cloud.choose(null, source = id to mode) })
 }
 
 private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(at))
 @Composable internal fun CloudPanel(state: CloudState, login: (Boolean) -> Unit, cancel: () -> Unit,
-    choose: (Set<String>) -> Unit, disconnect: () -> Unit, retry: (String?, String?) -> Unit,
+    choose: (Set<String>, Set<String>) -> Unit, disconnect: () -> Unit, retry: (String?, String?) -> Unit,
     importSource: (String, ImportMode) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
@@ -41,10 +41,12 @@ private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).
     val defaults = when {
         state.switching -> emptySet()
         state.legacy -> enabled
-        else -> state.rows.map { it.id }.toSet()
+        else -> enabled
     }
     var selected by remember(state.review, state.connected, state.switching, state.accountTag) { mutableStateOf(defaults) }
+    var tasksOpen by remember(state.accountTag) { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
+    var imports by remember(state.accountTag, review) { mutableStateOf(emptySet<String>()) }
     var preview by remember(state.accountTag) { mutableStateOf<Pair<CloudRow, Version>?>(null) }
     var stopping by remember(state.accountTag) { mutableStateOf<CloudRow?>(null) }
     var source by remember(state.accountTag) { mutableStateOf<Pair<CloudRow, ImportMode>?>(null) }
@@ -54,24 +56,35 @@ private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).
         Text(state.busy ?: when {
             !state.connected -> "同步待办、习惯与书架。饮食与照片仅在手机间同步。"
             review -> "选择同步内容，确认后开始合并"
-            state.legacy -> "已沿用阅读授权，仅同步阅读"
+            state.legacy -> "旧隐藏资料等待核对，确认范围后迁入"
             state.error != null -> "同步暂停"
             state.pending -> "有更改待同步"
             enabled.isEmpty() -> "已连接，尚未开启同步"
             else -> "已连接，自动同步已开启"
         }, style = type.bodyMedium, color = colors.onSurfaceVariant)
         state.error?.let { Text(it, style = type.bodyMedium, color = colors.error) }
-        if (state.sharedPaused) Text("待办与习惯共用 GitHub 文件，旧版写入已暂停。" +
-            (if (state.sharedCommitted) "已有分组迁入，关闭 Drive 也会保持暂停。" else "取消这两项的全部迁移可恢复原配置。") +
-            "未选内容仅留本机，可单独开启。",
-            style = type.bodySmall, color = colors.onSurfaceVariant)
         if (state.busy == "正在登录") TextButton(onClick = cancel) { Text("取消登录") }
         else if (!state.connected) Button(onClick = { login(false) }) { Text("连接 Google Drive") }
         else {
             if (review) Text((if (state.switching) "账号已变更。本机可能有上个账号的数据。" else "") +
-                "同意后会备份本机内容，核对旧来源，再与账号 ${state.accountTag} 合并并自动上传所选数据。旧版同步会暂停，原云端文件保留。",
+                "同意后会备份本机内容，核对对应隐藏区及勾选的旧来源，再与账号 ${state.accountTag} 合并并自动上传所选数据。普通私人目录可被其他已授权应用读取，未加密。备份需留出与原件相当的空间，旧资料只读保留。",
                 style = type.bodyMedium, color = colors.onSurfaceVariant)
+            val tasks = state.rows.filter { it.id == "todo" || it.id == "habits" }
+            val count = tasks.count { it.id in (if (review) selected else enabled) }
+            if (tasks.isNotEmpty()) {
+                HorizontalDivider()
+                TextButton(onClick = { tasksOpen = !tasksOpen }) {
+                    val status = when {
+                        tasks.any { it.error != null } -> "需要重试"
+                        count == 0 -> "未开启"
+                        count < tasks.size -> "部分开启"
+                        else -> "已开启"
+                    }
+                    Text("待办　$status　" + if (tasksOpen) "收起" else "管理范围")
+                }
+            }
             state.rows.forEach { row ->
+                if (row in tasks && !tasksOpen) return@forEach
                 HorizontalDivider(color = colors.outlineVariant)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f)) {
@@ -86,12 +99,20 @@ private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).
                         Text(if (review || !row.enabled) scope else if (row.migrating) "正在迁移，尚未切换" else if (row.success > 0) "上次成功 ${date(row.success)}" else "待首次同步",
                             style = type.bodySmall, color = colors.onSurfaceVariant)
                     }
-                    Switch(checked = if (review) row.id in selected else row.enabled, onCheckedChange = { on ->
+                    Switch(enabled = state.busy == null, checked = if (review) row.id in selected else row.enabled, onCheckedChange = { on ->
                         if (review) selected = if (on) selected + row.id else selected - row.id
                         else if (on) { selected = enabled + row.id; review = true }
                         else if (row.migrating) stopping = row
-                        else choose(enabled - row.id)
+                        else choose(enabled - row.id, emptySet())
                     })
+                }
+                if (review && row.id in selected && !row.enabled && row.mode != ImportMode.DONE) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(checked = row.id in imports, onCheckedChange = {
+                            imports = if (it) imports + row.id else imports - row.id
+                        })
+                        Text(if (row.id == "reader") "另从原 WebDAV 只读迁入" else "另从原 GitHub 私库只读迁入", style = type.bodySmall)
+                    }
                 }
                 if (row.enabled && !review && row.migrating) {
                     TextButton(onClick = { stopping = row }) { Text("取消迁移") }
@@ -110,7 +131,7 @@ private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).
                 }
             }
             if (review) {
-                Button(enabled = selected.isNotEmpty() && state.busy == null, onClick = { choose(selected); review = false }) { Text("同意并同步") }
+                Button(enabled = selected.isNotEmpty() && state.busy == null, onClick = { choose(selected, imports.intersect(selected)); review = false }) { Text("同意并同步") }
                 TextButton(onClick = { review = false }) { Text("暂不开启") }
             } else {
                 if (enabled.isEmpty() || state.legacy) Button(onClick = { selected = defaults; review = true }) { Text("选择同步内容") }
@@ -130,14 +151,14 @@ private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).
     stopping?.takeIf { row -> state.rows.any { it.id == row.id && it.migrating } }?.let { row ->
         AlertDialog(onDismissRequest = { stopping = null }, title = { Text("取消${row.title}迁移？") },
             text = { Text("保留本机、已上传的数据和旧来源配置。其他组仍在使用的旧文件会继续暂停。") },
-            confirmButton = { TextButton(onClick = { stopping = null; choose(enabled - row.id) }) { Text("确认取消迁移") } },
+            confirmButton = { TextButton(onClick = { stopping = null; choose(enabled - row.id, emptySet()) }) { Text("确认取消迁移") } },
             dismissButton = { TextButton(onClick = { stopping = null }) { Text("继续迁移") } })
     }
     source?.let { (row, mode) ->
         val local = mode == ImportMode.LOCAL
         AlertDialog(onDismissRequest = { source = null }, title = { Text(if (local) "仅合并本机与 Drive？" else "读取旧饮食库？") },
             text = { Text(if (local) "原仓库未读完，独有的照片与分析不会合并。原配置和文件会保留，稍后仍可补导入。"
-                else "使用待办设置中的 GitHub 凭据，只读访问饮食设置中的仓库。请先核对仓库地址。不会写入旧库或调用分析服务。") },
+                else "仅使用旧版保留的授权和仓库地址读取饮食资料。不会写入旧库或调用分析服务。") },
             confirmButton = { TextButton(onClick = { source = null; importSource(row.id, mode) }) {
                 Text(if (local) "确认仅合并" else "确认读取") } },
             dismissButton = { TextButton(onClick = { source = null }) { Text("返回") } })

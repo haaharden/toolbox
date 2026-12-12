@@ -30,6 +30,7 @@ private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine {
     val account: String? = null, val connected: Boolean = false, val legacy: Boolean = false,
     val enabled: Set<String> = emptySet(), val owned: Set<String> = emptySet(),
     val switching: Boolean = false, val hint: String? = null,
+    val format: Int = 1, val hidden: Set<String> = emptySet(),
     val verifiedOwnership: Boolean = false, val imports: Map<String, ImportMode> = emptyMap(),
 ) {
     fun login(owner: String, sealedHint: String?): Selection {
@@ -37,11 +38,13 @@ private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine {
         return copy(account = owner, connected = true, legacy = same && legacy,
             enabled = if (same) enabled else emptySet(), hint = sealedHint,
             switching = switching || (account != null && account != owner) || (legacy && account == null),
+            hidden = if (account == null || account == owner) hidden else emptySet(),
+            owned = if (format == 2 && account != owner) emptySet() else owned,
             imports = if (account == owner) imports else emptyMap())
     }
     fun select(ids: Set<String>) = copy(enabled = ids, verifiedOwnership = true, legacy = false, switching = false,
         imports = imports.filter { (id, mode) -> id in ids || (id in owned && mode != ImportMode.INCLUDE) })
-    fun completed(id: String) = copy(owned = owned + id, verifiedOwnership = true,
+    fun completed(id: String) = copy(hidden = hidden - id, owned = owned + id, verifiedOwnership = true,
         imports = if (imports[id] == ImportMode.INCLUDE) imports + (id to ImportMode.DONE) else imports)
     val sharedCommitted get() = "todo" in owned || "habits" in owned
     fun paused(id: String) = id in owned || id in enabled
@@ -49,7 +52,7 @@ private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine {
         val confirmed = if (verifiedOwnership) owned else if (legacy) setOf("reader") else emptySet()
         val candidates = (owned + enabled - confirmed).filter { it.matches(Regex("[a-z]+")) }
         if (candidates.isEmpty()) return this
-        val accounts = requireNotNull(root.listFiles()).filter { it.name.matches(Regex("[0-9a-f]{64}")) }
+        val accounts = if (format == 2) listOfNotNull(account?.let { File(root, "$it/v2") }) else requireNotNull(root.listFiles()).filter { it.name.matches(Regex("[0-9a-f]{64}")) }
         val saved = candidates.filter { id -> accounts.any { directory ->
             val file = File(directory, "$id.json")
             file.isFile && json(file.readBytes()).str("success").toLong() > 0L
@@ -96,7 +99,7 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
     private fun replica(scope: CloudScope): Replica {
         val account = requireNotNull(selection.account)
         verify(account.matches(Regex("[0-9a-f]{64}")) && scope.id.matches(Regex("[a-z]+")))
-        return Replica(File(root, account), scope)
+        return Replica(File(root, "$account/v2"), scope)
     }
     private fun refresh() {
         val rows = adapters().map { a ->
@@ -120,11 +123,13 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
             runCatching {
                 mutex.withLock {
                     initial.getOrThrow()
-                    recoverOwnership()
-                    if (!prefs.exists()) {
+                    if (selection.format != 2) {
                         val previous = adapters().filter { it.legacyAuthorized() }.map { it.id }.toSet()
-                        if (previous.isNotEmpty()) save(Selection(connected = true, legacy = true, enabled = previous, owned = previous, verifiedOwnership = true))
+                        val hidden = (selection.owned + selection.enabled + previous).intersect(setOf("todo","habits","meals","reader"))
+                        save(selection.copy(format = 2, hidden = hidden, legacy = hidden.isNotEmpty(), connected = false,
+                            enabled = emptySet(), owned = emptySet(), imports = emptyMap()))
                     }
+                    recoverOwnership()
                     refresh()
                 }
                 sync()
@@ -135,6 +140,7 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
         })
     }
     override fun owns(scope: String) = initial.isFailure || selection.paused(scope)
+    override fun owner(id: String) = selection.account?.takeIf { active(id) && id in selection.owned }
     override fun active(scope: String) = selection.connected && scope in selection.enabled
     override fun edited() {
         if (!selection.connected || selection.enabled.isEmpty()) return
@@ -155,7 +161,10 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
         worker.launch { mutex.withLock { refresh() }; sync() }
     }
     private suspend fun token(prompt: ((IntentSenderRequest) -> Unit)? = null, account: Account? = selected): String {
-        val request = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.appdata")))
+        val request = AuthorizationRequest.builder().setRequestedScopes(buildList {
+            add(Scope("https://www.googleapis.com/auth/drive.file"))
+            if (selection.hidden.isNotEmpty()) add(Scope("https://www.googleapis.com/auth/drive.appdata"))
+        })
         if (account != null) request.setAccount(account)
         var auth = client.authorize(request.build()).awaitResult()
         if (auth.hasResolution()) {
@@ -197,7 +206,7 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
         }
     }
     fun cancel() { loginJob?.cancel(); invalidate() }
-    fun choose(enabled: Set<String>?, disconnect: Boolean = false, source: Pair<String, ImportMode>? = null) {
+    fun choose(enabled: Set<String>?, disconnect: Boolean = false, source: Pair<String, ImportMode>? = null, requested: Set<String> = emptySet()) {
         invalidate()
         val version = generation
         worker.launch {
@@ -214,7 +223,12 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                     save(next.copy(imports = next.imports + source))
                 } else if (enabled != null && next.connected) {
                     require(adapters().map { it.id }.containsAll(enabled))
-                    save(next.select(enabled))
+                    require(enabled.containsAll(requested))
+                    val choice = next.select(enabled)
+                    val toStart = (enabled - next.enabled - next.owned).associateWith { id ->
+                        if (id in requested) ImportMode.INCLUDE else ImportMode.LOCAL
+                    }
+                    save(choice.copy(imports = choice.imports + toStart))
                 }
                 refresh()
             } } catch (_: Exception) {
@@ -286,7 +300,7 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                     state.update { it.copy(busy = "正在同步${a.title}") }
                     val store = replica(a)
                     val error = try {
-                        store.run(drive, restore, selection.imports[a.id] ?: ImportMode.AUTO)
+                        store.run(drive, restore, selection.imports[a.id] ?: ImportMode.LOCAL, a.id in selection.hidden)
                         val next = selection.completed(a.id)
                         if (next != selection) save(next)
                         null
@@ -295,7 +309,7 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                         if (e is java.io.IOException) retryable = true
                         when {
                             e is MigrationIssue -> e.hint
-                            a.id == "reader" -> "书库或正文未通过校验。请检查 WebDAV 地址、权限和原书文件，补齐后重试。"
+                            a.id == "reader" -> "书库或正文未通过校验。请核对原书、收件内容及读取权限，补齐后重试。"
                             e is CloudCorruption -> "文件校验失败，已保留原数据"
                             else -> "同步未完成，请检查网络和可用空间后重试"
                         }

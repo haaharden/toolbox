@@ -26,7 +26,7 @@ internal fun File.atomic(text: String) {
     var retired: Set<String> = emptySet(),
 )
 internal val CloudScope.namespace get() = prefix ?: "Toolbox-v1-$id-"
-internal class Replica(root: File, private val scope: CloudScope) {
+internal class Replica(private val root: File, private val scope: CloudScope) {
     private val checkpoint = File(root, "${scope.id}.json")
     private val versions = File(root, "${scope.id}-versions.json")
     private fun state() = if (checkpoint.exists()) wire.decodeFromString<Checkpoint>(checkpoint.readText()) else Checkpoint()
@@ -35,24 +35,74 @@ internal class Replica(root: File, private val scope: CloudScope) {
         return wire.decodeFromString<List<Version>>(versions.readText()).onEach { verify(cloudHash(it.json.toByteArray()) == it.digest) }
     }
     fun status() = state().success to history().map { it.copy(json = "") }
-    private fun backup(data: JsonObject) {
+    private fun backup(data: JsonObject, label: String = "") {
         val saved = history()
         val text = data.toString()
         val digest = cloudHash(text.toByteArray())
         if (saved.firstOrNull()?.digest == digest) return
-        val version = Version(System.currentTimeMillis(), digest, scope.describe(data), text)
+        val version = Version(System.currentTimeMillis(), digest, label + scope.describe(data), text)
         versions.atomic(wire.encodeToString((listOf(version) + saved).take(20)))
         verify(history().first().digest == digest)
     }
     fun protect() = backup(scope.snapshot())
-    fun run(drive: Drive, restore: String? = null, mode: ImportMode = ImportMode.AUTO) {
+    private fun preserve(source: String, name: String, bytes: ByteArray): File {
+        verify(name.matches(Regex("[br]-[a-f0-9]{64}")) && cloudHash(bytes) == name.drop(2))
+        val target = File(root, "${scope.id}-backup/$source/$name")
+        target.parentFile!!.mkdirs()
+        if (!target.exists()) {
+            val tmp = File(target.parentFile,UUID.randomUUID().toString())
+            try {
+                tmp.outputStream().use { it.write(bytes); it.fd.sync() }
+                Files.move(tmp.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE)
+            } finally { tmp.delete() }
+        }
+        verify(cloudHash(target.readBytes()) == name.drop(2))
+        return target
+    }
+    fun run(drive: Drive, restore: String? = null, mode: ImportMode = ImportMode.AUTO, hidden: Boolean = false) {
         val state = state()
         val first = state.success == 0L
         val previous = restore?.let { key -> Json.parseToJsonElement(history().first { it.digest == key }.json).jsonObject }
         val include = mode == ImportMode.INCLUDE && scope.optionalImport
+        val destination = drive.collection(scope.namespace, state.index)
+        if (!first && previous == null && scope.id == "reader") destination.handoff?.let(scope::receive)
         val local = scope.snapshot()
         if (first || include || previous != null) backup(local)
-        val files = object : CloudFiles by drive.collection(scope.namespace, state.index) {
+        val staging = first || include || previous != null
+        val staged = mutableMapOf<String,File>()
+        val inventory = sortedMapOf<String,Long>()
+        fun retain(source: String, name: String, bytes: ByteArray): File {
+            destination.checkActive()
+            return preserve(source,name,bytes).also { inventory["$source/$name"] = it.length() }
+        }
+        fun archiveSource(source: String, data: JsonObject) {
+            require(source in setOf("local","github","webdav","merged","device"))
+            val bytes = data.toString().toByteArray()
+            retain(source,"r-" + cloudHash(bytes),bytes)
+            if (source == "github" || source == "webdav") backup(data, if (source == "github") "旧 GitHub · " else "旧 WebDAV · ")
+        }
+        if (staging) archiveSource("local",local)
+        if (first && hidden) {
+            val old = drive.collection(scope.namespace,DriveIndex(),true)
+            val keys = old.names().sorted()
+            verify(keys.isNotEmpty())
+            keys.forEach { staged[it] = retain("hidden",it,old.read(it)) }
+        }
+        val files = object : CloudFiles by destination {
+            override fun names() = destination.names() + staged.keys
+            override fun read(name: String): ByteArray = (staged[name]?.readBytes() ?: destination.read(name)).also {
+                verify(cloudHash(it) == name.drop(2))
+            }
+            override fun put(name: String, bytes: ByteArray) {
+                if (staging) staged[name] = retain("local",name,bytes) else destination.put(name,bytes)
+            }
+            override fun archive(source: String, data: JsonObject) = archiveSource(source,data)
+            override fun protect(name: String, bytes: ByteArray) { retain("source",name,bytes) }
+            override fun recover(name: String): ByteArray? {
+                verify(name.matches(Regex("b-[a-f0-9]{64}")))
+                return listOf("local","hidden","source").map { File(root, "${scope.id}-backup/$it/$name") }
+                    .firstOrNull { it.isFile }?.readBytes()?.also { verify(cloudHash(it) == name.drop(2)) }
+            }
             override val importMode = mode
         }
         val names = files.names().filter { it.startsWith("r-") }
@@ -74,6 +124,17 @@ internal class Replica(root: File, private val scope: CloudScope) {
         files.checkActive()
         val reset = !first && epoch > state.epoch
         val result = scope.reconcile(if (reset) remote.first() else local, remote, first, files, previous)
+        if (staging) {
+            val merged = if (scope.prefix == null) result else JsonObject(result.filterKeys { it == "books" || it == "revisions" })
+            archiveSource("merged",merged)
+            backup(merged)
+            val text = wire.encodeToString(inventory.toMap())
+            val manifest = File(root, "${scope.id}-backup/manifest-" + cloudHash(text.toByteArray()) + ".json")
+            if (!manifest.exists()) manifest.atomic(text)
+            verify(manifest.readText() == text)
+            val namesToPublish = staged.keys.sorted()
+            namesToPublish.forEach { files.checkActive(); destination.put(it,files.read(it)) }
+        }
         val changed = result != local
         if (changed && !first && previous == null) backup(local)
         if (previous != null) {
@@ -85,7 +146,7 @@ internal class Replica(root: File, private val scope: CloudScope) {
             val node = Node(1, scope.id, epoch, heads, result)
             val bytes = wire.encodeToString(node).toByteArray()
             val key = "r-" + cloudHash(bytes)
-            files.put(key, bytes)
+            destination.put(key, bytes)
             state.nodes[key] = node
             parents.addAll(heads)
         }
@@ -99,6 +160,9 @@ internal class Replica(root: File, private val scope: CloudScope) {
         val saved = scope.apply(local, result, files::checkActive)
         verify(saved == scope.snapshot())
         files.checkActive()
+        if (first || dirty || changed || previous != null) (scope.details(saved) + scope.attachmentDetails(saved,state.index.files)).forEach {
+            drive.detail(state.index,it.path,it.key,it.title,it.content)
+        }
         state.fingerprint = cloudHash(saved.toString().toByteArray())
         state.epoch = epoch
         state.success = System.currentTimeMillis()
@@ -106,5 +170,9 @@ internal class Replica(root: File, private val scope: CloudScope) {
         files.checkActive()
         checkpoint.atomic(wire.encodeToString(state))
         scope.committed()
+        if (!first && previous == null) {
+            scope.exchange(files)
+            checkpoint.atomic(wire.encodeToString(state))
+        }
     }
 }
