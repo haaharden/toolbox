@@ -55,9 +55,9 @@ object MealImageProcessor {
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: error("无法打开所选图片")
+        // Bounds-only decoding returns null even on success. Check the stream before decoding.
+        val input = resolver.openInputStream(uri) ?: error("无法打开所选图片")
+        input.use { stream -> BitmapFactory.decodeStream(stream, null, bounds) }
         require(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法解析所选图片" }
 
         val decodeOpts = BitmapFactory.Options().apply {
