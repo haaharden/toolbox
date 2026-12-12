@@ -1,7 +1,6 @@
 package com.self.toolbox
 
 import android.accounts.Account
-import android.accounts.AccountManager
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
@@ -30,6 +29,7 @@ private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine {
 @Serializable private data class Selection(
     val account: String? = null, val connected: Boolean = false, val legacy: Boolean = false,
     val enabled: Set<String> = emptySet(), val owned: Set<String> = emptySet(),
+    val switching: Boolean = false, val hint: String? = null,
 )
 internal data class CloudRow(val id: String, val title: String, val enabled: Boolean,
     val success: Long = 0L, val history: List<Version> = emptyList(), val error: String? = null)
@@ -40,12 +40,13 @@ internal data class CloudState(val connected: Boolean = false, val legacy: Boole
 internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
     private val root = File(app.noBackupFilesDir, "drive")
     private val prefs = File(root, "settings.json")
-    @Volatile private var selection = if (prefs.exists()) wire.decodeFromString<Selection>(prefs.readText()) else Selection()
+    private val initial = runCatching { if (prefs.exists()) wire.decodeFromString<Selection>(prefs.readText()) else Selection() }
+    @Volatile private var selection = initial.getOrDefault(Selection())
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val http = Drive.client()
     private val client by lazy { Identity.getAuthorizationClient(app) }
-    private var selected: Account? = null
+    @Volatile private var selected: Account? = null
     private var debounce: Job? = null
     private var loginJob: Job? = null
     @Volatile private var generation = 0L
@@ -64,15 +65,17 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
     }
     private fun refresh() {
         val rows = adapters().map { a ->
-            val status = if (selection.account != null) replica(a).status() else 0L to emptyList()
-            CloudRow(a.id, a.title, active(a.id), status.first, status.second)
+            val status = runCatching { if (selection.account != null && active(a.id)) replica(a).status() else 0L to emptyList() }
+            val (time, history) = status.getOrDefault(0L to emptyList())
+            CloudRow(a.id, a.title, active(a.id), time, history, if (status.isFailure) "同步记录损坏，已保留本机内容" else null)
         }
-        state.value = CloudState(selection.connected, selection.legacy, rows = rows)
+        state.value = CloudState(selection.connected, selection.legacy, switching = selection.switching, rows = rows)
     }
     fun start() {
         worker.launch {
             runCatching {
                 mutex.withLock {
+                    initial.getOrThrow()
                     if (!prefs.exists()) {
                         val previous = adapters().filter { it.legacyAuthorized() }.map { it.id }.toSet()
                         if (previous.isNotEmpty()) save(Selection(connected = true, legacy = true, enabled = previous, owned = previous))
@@ -135,8 +138,10 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                     val owner = drive(token(prompt, account), version).identify()
                     ensureActive()
                     if (generation != version) return@withLock
-                    val switching = selection.account != null && selection.account != owner
-                    save(Selection(owner, true, owned = selection.owned))
+                    val switching = selection.switching || (selection.account != null && selection.account != owner)
+                    val hint = account?.let(AccountHint::seal)
+                    if (generation != version) throw CancellationException()
+                    save(Selection(owner, true, owned = selection.owned, switching = switching, hint = hint))
                     selected = account
                     expired = false
                     refresh()
@@ -148,22 +153,30 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
     fun cancel() { loginJob?.cancel(); invalidate() }
     fun choose(enabled: Set<String>?, disconnect: Boolean = false) {
         invalidate()
+        val version = generation
         worker.launch {
-            mutex.withLock {
+            try { mutex.withLock {
+                if (version != generation) return@launch
                 val next = selection
                 if (disconnect) {
+                    save(next.copy(connected = false, legacy = false, enabled = emptySet(), hint = null))
                     selected = null
-                    save(next.copy(connected = false, legacy = false, enabled = emptySet()))
                 } else if (enabled != null && next.connected) {
-                    save(next.copy(enabled = enabled, owned = next.owned + enabled, legacy = false))
+                    require(adapters().map { it.id }.containsAll(enabled))
+                    save(next.copy(enabled = enabled, owned = next.owned + enabled, legacy = false, switching = false))
                 }
                 refresh()
+            } } catch (_: Exception) {
+                state.update { it.copy(error = "设置未保存，请重试") }
+                return@launch
             }
             sync()
         }
     }
     private suspend fun session(version: Long): Drive {
-        val d = drive(token(), version)
+        val hint = selection.hint
+        val chosen = selected ?: hint?.let { runCatching { AccountHint.open(it) }.getOrElse { throw LoginRequired() } }
+        val d = drive(token(account = chosen), version)
         val account = d.identify(selection.account)
         if (generation != version) throw CancellationException()
         if (selection.account == null) save(selection.copy(account = account))
@@ -196,7 +209,7 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                         if (e is CloudCorruption) "文件校验失败，已保留原数据" else "同步未完成，请检查网络、旧来源和附件后重试"
                     }
                     if (generation != version) return@withLock
-                    val (success, history) = store.status()
+                    val (success, history) = runCatching { store.status() }.getOrDefault(0L to emptyList())
                     state.update { s -> s.copy(pending = s.pending || error != null, rows = s.rows.map {
                         if (it.id == a.id) it.copy(success = success, history = history, error = error) else it
                     }) }
@@ -207,7 +220,7 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                     state.update { it.copy(pending = true, error = if (expired) "授权失效或账号有变，请重新连接原账号" else "连接失败，联网后重试") }
                 }
             } finally {
-                state.update { it.copy(busy = null) }
+                state.update { s -> s.copy(busy = null, pending = s.pending || s.rows.any { it.enabled && it.error != null }) }
                 if (!expired && version == generation && state.value.pending) schedule(30000)
             }
         }

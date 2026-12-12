@@ -28,7 +28,7 @@ internal class RulesCloud(private val repo: GkdRepository, private val stop: () 
     override val id = "gkd"
     override val title = "跳广告"
     private fun projection(settings: GkdSettings) = buildJsonObject {
-        put("enabled", settings.enabled); put("toast", settings.showSkipToast); put("pause", settings.pauseDuringZaiAgent)
+        put("enabled", settings.enabled || settings.reviewRestoredRules); put("toast", settings.showSkipToast); put("pause", settings.pauseDuringZaiAgent)
         put("auto", settings.autoUpdateSubscriptions)
         portable(settings.customRulesJson5)
         put("custom", settings.customRulesJson5)
@@ -114,7 +114,8 @@ internal class RulesCloud(private val repo: GkdRepository, private val stop: () 
             repo.subscriptionMetas.value.forEach { meta ->
                 fields["active:${meta.id}"]?.let { repo.setSubscriptionEnabled(meta.id, it.jsonPrimitive.boolean).getOrThrow() }
             }
-            repo.updateSettings { settings }.getOrThrow()
+            // Keep the portable preference, but never arm the local engine on restore or on the next boot.
+            repo.updateSettings { settings.copy(enabled = false, reviewRestoredRules = settings.enabled) }.getOrThrow()
         }
         if (before != result) repo.saveClocks(result)
         result

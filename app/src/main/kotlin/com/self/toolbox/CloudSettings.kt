@@ -10,7 +10,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.text.DateFormat
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.Date
 
 @Composable internal fun CloudSettings(cloud: GoogleCloud) {
@@ -27,21 +28,24 @@ import java.util.Date
     }, cancel = cloud::cancel, choose = { cloud.choose(it) }, disconnect = { cloud.choose(null, true) }, retry = cloud::retry)
 }
 
-private fun date(at: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(at))
+private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(at))
 @Composable internal fun CloudPanel(state: CloudState, login: (Boolean) -> Unit, cancel: () -> Unit,
     choose: (Set<String>) -> Unit, disconnect: () -> Unit, retry: (String?, String?) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val enabled = state.rows.filter { it.enabled }.map { it.id }.toSet()
     var review by remember(state.review, state.connected) { mutableStateOf(state.review) }
-    var selected by remember(state.review, state.connected) { mutableStateOf(state.rows.map { it.id }.toSet()) }
+    val defaults = if (state.switching) emptySet() else state.rows.map { it.id }.toSet()
+    var selected by remember(state.review, state.connected, state.switching) { mutableStateOf(defaults) }
     var history by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<Pair<CloudRow, Version>?>(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Google Drive", style = type.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(state.busy ?: when {
-            !state.connected -> "在手机和电脑间同步。仅访问 Toolbox 的应用数据。"
+            !state.connected -> "同步待办、习惯与书架。饮食和跳广告仅在手机间同步。"
+            review -> "选择同步内容，确认后开始合并"
             state.legacy -> "已沿用阅读授权，仅同步阅读"
+            state.error != null -> "同步暂停"
             state.pending -> "有更改待同步"
             enabled.isEmpty() -> "已连接，尚未开启同步"
             else -> "已连接，自动同步已开启"
@@ -61,9 +65,10 @@ private fun date(at: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, Da
                         val scope = when (row.id) {
                             "todo" -> "分类、备忘、规划、想法和流水"
                             "habits" -> "打卡、日记、主题与提醒时间"
-                            "meals" -> "手机间同步记录、照片和已有分析"
+                            "meals" -> "记录、照片与已有分析"
                             "reader" -> "书架和进度，打开时下载正文"
-                            else -> "手机间同步规则、订阅和排除设置"
+                            "gkd" -> "规则和排除设置，恢复后需手动开启"
+                            else -> row.title
                         }
                         Text(if (review || !row.enabled) scope else if (row.success > 0) "上次成功 ${date(row.success)}" else "待首次同步",
                             style = type.bodySmall, color = colors.onSurfaceVariant)
@@ -83,13 +88,13 @@ private fun date(at: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, Da
                 Button(enabled = selected.isNotEmpty() && state.busy == null, onClick = { choose(selected); review = false }) { Text("同意并同步") }
                 TextButton(onClick = { review = false }) { Text("暂不开启") }
             } else {
-                if (enabled.isEmpty() || state.legacy) Button(onClick = { selected = state.rows.map { it.id }.toSet(); review = true }) { Text("选择同步内容") }
+                if (enabled.isEmpty() || state.legacy) Button(onClick = { selected = defaults; review = true }) { Text("选择同步内容") }
                 else Button(enabled = state.busy == null, onClick = { retry(null, null) }) { Text(if (state.pending) "重试" else "立即同步") }
                 TextButton(onClick = { history = !history }) { Text(if (history) "收起历史" else "历史与恢复") }
                 if (history) {
                     Text("本机每项保留最近 20 份备份，开启后可恢复。", style = type.bodySmall)
                     state.rows.filter { it.enabled }.forEach { row -> row.history.forEach { version ->
-                        TextButton(onClick = { preview = row to version }) { Text("${row.title}　${date(version.time)}　预览") }
+                        TextButton(onClick = { preview = row to version }) { Text("预览${row.title} · ${date(version.time)}") }
                     } }
                 }
                 TextButton(onClick = { login(true) }) { Text("重新登录或换号") }

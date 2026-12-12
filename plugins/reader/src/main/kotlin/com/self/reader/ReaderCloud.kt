@@ -3,6 +3,9 @@ package com.self.reader
 import com.self.toolbox.pluginapi.*
 import kotlinx.serialization.json.*
 import java.util.UUID
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import android.util.Xml
 
 private fun JsonObject.value(key: String) = getValue(key).jsonPrimitive.content
 private fun ReaderStorage.shelf(): JsonObject {
@@ -45,7 +48,38 @@ internal fun ReaderStorage.saveShelf(encoded: String) = synchronized(this) {
     current.books.forEach { (key, book) -> updated.accept(book.jsonObject, current.revisions.getValue(key).jsonPrimitive.content) }
     write("shelf", encode(JsonObject(incoming + updated.data()).toString().toByteArray()))
 }
+private class OldLibrary(val connection: JSONObject, val files: CloudFiles) {
+    private val network = ReaderNetwork()
+    fun read(path: String): ByteArray {
+        files.checkActive()
+        val req = JSONObject().put("connection", connection.getString("connection")).put("url", path)
+        if (path.isEmpty()) req.put("method", "PROPFIND").put("headers", JSONObject().put("Depth", "1"))
+        val response = network.remote(connection, req)
+        files.checkActive()
+        check(response.getInt("status") == if (path.isEmpty()) 207 else 200)
+        val bytes = decode(response.getString("body"))
+        check(path.isEmpty() || cloudHash(bytes) == path.drop(2))
+        return bytes
+    }
+    fun mergeInto(shelf: Shelf) {
+        val xml = read("").decodeToString(throwOnInvalidSequence = true)
+        require(!xml.contains("<!DOCTYPE", ignoreCase = true))
+        val parser = Xml.newPullParser()
+        parser.setInput(xml.reader())
+        parser.nextTag()
+        require(parser.name == "multistatus")
+        while (parser.next() != XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType != XmlPullParser.START_TAG || parser.name != "href") continue
+            val name = android.net.Uri.decode(parser.nextText().substringAfterLast('/'))
+            if (name.matches(Regex("r-[0-9a-f]{64}"))) {
+                val book = Json.parseToJsonElement(read(name).decodeToString(throwOnInvalidSequence = true)).jsonObject
+                shelf.accept(book, name.drop(2))
+            }
+        }
+    }
+}
 internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
+    private var pending: String? = null
     override val id = "reader"
     override val title = "阅读"
     override val prefix = "ToolboxReader-v1-"
@@ -55,6 +89,12 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
     override fun reconcile(local: JsonObject, heads: List<JsonObject>, first: Boolean, files: CloudFiles, restore: JsonObject?): JsonObject {
         val shelf = Shelf(local)
         val names = files.names()
+        val source = storage.connection()
+        val dav = if (source.optString("provider") == "dav" && source.optString("paused") != "done") {
+            pending = source.getString("connection")
+            storage.saveConnection(source.put("paused", "pending"))
+            OldLibrary(source, files).also { it.mergeInto(shelf) }
+        } else null
         val seen = if (first) emptySet() else storage.shelf().getValue("seen").jsonArray.map { it.jsonPrimitive.content }.toSet()
         for (name in names) if (name.startsWith("r-") && name !in seen) {
             val book = Json.parseToJsonElement(files.read(name).decodeToString(throwOnInvalidSequence = true)).jsonObject
@@ -67,7 +107,7 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
         }
         for ((id, book) in shelf.books) {
             val body = "b-$id"
-            if (body !in names) files.put(body, decode(requireNotNull(storage.read(body) as? String)))
+            if (body !in names) files.put(body, (storage.read(body) as? String)?.let(::decode) ?: requireNotNull(dav).read(body))
             if ("r-" + shelf.revisions.getValue(id).jsonPrimitive.content !in names) {
                 val raw = book.toString().toByteArray()
                 val rev = cloudHash(raw)
@@ -83,6 +123,13 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
         val updated = JsonObject(current + result + ("synced" to JsonPrimitive(System.currentTimeMillis())))
         checkActive()
         storage.write("shelf", encode(updated.toString().toByteArray()))
+        pending?.let { expected ->
+            checkActive()
+            val c = storage.connection()
+            check(c.getString("connection") == expected)
+            storage.saveConnection(c.put("paused", "done"))
+            pending = null
+        }
         updated.project()
     }
 }

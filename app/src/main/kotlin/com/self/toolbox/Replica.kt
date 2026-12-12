@@ -23,6 +23,7 @@ internal fun File.atomic(text: String) {
 @Serializable private data class Checkpoint(
     val index: DriveIndex = DriveIndex(), val nodes: MutableMap<String, Node> = mutableMapOf(),
     var epoch: String = "", var fingerprint: String = "", var success: Long = 0,
+    var retired: Set<String> = emptySet(),
 )
 internal val CloudScope.namespace get() = prefix ?: "Toolbox-v1-$id-"
 internal class Replica(root: File, private val scope: CloudScope) {
@@ -49,10 +50,11 @@ internal class Replica(root: File, private val scope: CloudScope) {
         val previous = restore?.let { key -> Json.parseToJsonElement(history().first { it.digest == key }.json).jsonObject }
         val files = drive.collection(scope.namespace, state.index)
         val names = files.names().filter { it.startsWith("r-") }
-        val parents = mutableSetOf<String>()
+        val parents = state.retired.toMutableSet()
         var epoch = ""
         if (scope.prefix == null) {
             for (key in names) {
+                if (key in state.retired) continue
                 val node = state.nodes.getOrPut(key) { wire.decodeFromString<Node>(files.read(key).decodeToString(throwOnInvalidSequence = true)) }
                 verify(node.v == 1 && node.scope == scope.id && (node.epoch.isEmpty() || node.epoch.matches(Regex("[0-9]{12}-[a-f0-9]{32}"))))
                 node.parents.forEach { verify(it.matches(Regex("r-[a-f0-9]{64}"))); parents.add(it) }
@@ -81,7 +83,10 @@ internal class Replica(root: File, private val scope: CloudScope) {
             val key = "r-" + cloudHash(bytes)
             files.put(key, bytes)
             state.nodes[key] = node
+            parents.addAll(heads)
         }
+        state.nodes.keys.removeAll(parents)
+        state.retired = parents
         files.checkActive()
         val saved = scope.apply(local, result, files::checkActive)
         files.checkActive()

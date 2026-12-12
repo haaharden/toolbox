@@ -170,7 +170,7 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
         persistSettings(next, custom)
     }
 
-    fun setEnabled(enabled: Boolean) = updateSettings { it.copy(enabled = enabled) }
+    fun setEnabled(enabled: Boolean) = updateSettings { it.copy(enabled = enabled, reviewRestoredRules = false) }
 
     fun setCategoryEnabled(subId: Long, key: Int, enabled: Boolean) = updateSettings {
         it.copy(groupOverrides = it.groupOverrides + (GkdOverrideKeys.categoryKey(subId, key) to enabled))

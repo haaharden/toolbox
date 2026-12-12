@@ -246,7 +246,7 @@ class GkdPlugin : ToolboxPlugin {
         val lastFailureMs = lastAutoUpdateFailureMs
         if (lastFailureMs != 0L && SystemClock.elapsedRealtime() - lastFailureMs < AUTO_UPDATE_RETRY_MS) return false
         val settings = repository.settings.value
-        return settings.autoUpdateSubscriptions &&
+        return !settings.reviewRestoredRules && settings.autoUpdateSubscriptions &&
             System.currentTimeMillis() - settings.lastAutoUpdateMs >= AUTO_UPDATE_INTERVAL_MS &&
             repository.subscriptionMetas.value.any { !it.isBuiltIn && !it.url.isNullOrBlank() }
     }
@@ -261,6 +261,7 @@ class GkdPlugin : ToolboxPlugin {
         val engineStatus by currentRuntime.engine.status.collectAsState()
         if (!loaded) return PluginSummary(statusText = subtitle)
         val status = when {
+            settings.reviewRestoredRules -> "规则已恢复，请核对后再开启"
             !settings.enabled -> "自动跳过已暂停"
             !connected -> "请开启 Zai 手机操控"
             engineStatus.compiledRuleCount == 0 -> "尚未启用规则"

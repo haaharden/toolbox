@@ -177,6 +177,7 @@ data class GkdSettings(
     val excludedAppIds: Set<String> = emptySet(),
     val groupOverrides: Map<String, Boolean> = emptyMap(),
     val customRulesJson5: String = "",
+    val reviewRestoredRules: Boolean = false,
 )
 
 object GkdGroupPolicy {

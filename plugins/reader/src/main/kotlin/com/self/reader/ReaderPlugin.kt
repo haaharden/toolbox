@@ -74,7 +74,7 @@ private class ReaderBridge(private val storage: ReaderStorage, private val cloud
             "config" -> {
                 if (cloud.active("reader")) return JSONObject().put("provider", "drive").put("managed", true)
                 val old = storage.connection().apply { remove("password") }
-                if (old.optString("provider") == "drive") return JSONObject().put("provider", "local")
+                if (old.has("paused") || old.optString("provider") == "drive") return JSONObject().put("provider", "local")
                 return old
             }
             "configure" -> {
@@ -100,7 +100,9 @@ private class ReaderBridge(private val storage: ReaderStorage, private val cloud
                 if (p.getString("channel") == "article") return network.article(r.getString("url"))
                 require(p.getString("channel") == "remote")
                 check(!cloud.active("reader")) { "同步源已切换" }
-                return network.remote(storage.connection(), r)
+                val source = storage.connection()
+                check(!source.has("paused")) { "旧书库已暂停" }
+                return network.remote(source, r)
             }
             else -> error("未知操作")
         }
