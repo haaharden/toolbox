@@ -164,6 +164,7 @@ data class GkdTriggerLog(
     val isGlobal: Boolean = false,
     val action: String = "click",
     val matchedText: String = "",
+    val outcome: String = "",
 )
 
 @Serializable
@@ -191,6 +192,10 @@ object GkdGroupPolicy {
         overrides: Map<String, Boolean>,
     ): Boolean {
         overrides[GkdOverrideKeys.groupKey(sub.id, appId, group.key)]?.let { return it }
+        if (sub.id == BUILTIN_SPLASH_SUB_ID && (
+            overrides[GkdOverrideKeys.groupKey(sub.id, null, 0)] == false ||
+                overrides[GkdOverrideKeys.globalAppKey(sub.id, 0, appId)] == false
+            )) return false
         val category = findCategory(sub, group.name)
         category?.let { overrides[GkdOverrideKeys.categoryKey(sub.id, it.key)] }?.let { return it }
         category?.enable?.let { return it }

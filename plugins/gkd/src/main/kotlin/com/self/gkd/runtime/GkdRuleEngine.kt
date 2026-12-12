@@ -27,6 +27,7 @@ import com.self.gkd.engine.GkdSelectorParser
 import com.self.gkd.engine.GkdSubscriptionParser
 import com.self.gkd.engine.NodeAdapter
 import com.self.gkd.engine.QueryResult
+import com.self.gkd.model.BUILTIN_SPLASH_SUB_ID
 import com.self.gkd.model.CUSTOM_RULES_SUB_ID
 import com.self.gkd.model.GkdGlobalGroupAppRule
 import com.self.gkd.model.GkdGroupPolicy
@@ -73,6 +74,7 @@ data class GkdEngineStatus(
     val lastSkipSummary: String = "",
     val querySummary: String = "",
     val actionOutcome: String = "",
+    val checks: Map<String, String> = emptyMap(),
 )
 
 data class RuleValidationReport(
@@ -126,6 +128,10 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
         private val pending = mutableMapOf<GkdRuleIdentity, PendingAction>()
         private val due = mutableMapOf<GkdRuleIdentity, Long>()
         private var verification: Verification? = null
+        private var attempted: AccessibilityNodeInfo? = null
+        private var activityHint: AccessibilityTriggerEvent? = null
+        private var pageRetryUntil = 0L
+        private var lastScan = 0L
         private val registeredActivities = lru<Pair<String, String>, Boolean>(512)
         private val appKinds = lru<String, AppKind>(256)
         private val appLabels = lru<String, String>(256)
@@ -241,25 +247,33 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                 val transition = windowTransitions.poll() ?: break
                 when (transition.type) {
                     CONNECTION_CHANGED -> {
+                        activityHint = null
                         moveForeground(GkdForeground())
                         reconcileWindow(activeRoot)
                     }
                     AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                        val pkg = foreground.packageName
-                        if (activeRoot != null && transition.packageName == pkg &&
-                            transition.windowId >= 0 && transition.windowId == foreground.currentWindowId &&
-                            isRegisteredActivity(pkg, transition.className)
-                        ) {
-                            moveForeground(foreground.confirmActivity(pkg, transition.windowId, transition.className, transition.uptimeMs))
-                        }
+                        if (transition.windowId >= 0 &&
+                            isRegisteredActivity(transition.packageName, transition.className)
+                        ) activityHint = transition
                     }
                 }
                 clearTasks()
                 processedWindow = transition
             }
+            val observed = SystemClock.uptimeMillis()
+            // An activity event can precede its root. Only bind a short-lived hint to that exact window.
+            activityHint?.let { hint ->
+                if (currentService == null) activityHint = null
+                else if (activeRoot != null && hint.packageName == foreground.packageName && hint.windowId == foreground.currentWindowId) {
+                    moveForeground(foreground.confirmActivity(hint.packageName, hint.windowId, hint.className, hint.uptimeMs))
+                    if (supportedPage(hint.packageName, foreground.activityId)) pageRetryUntil = observed + 6000
+                    activityHint = null
+                } else if (observed - hint.uptimeMs !in 0..2000) activityHint = null
+            }
             if (currentService == null || activeRoot == null || latestWindow.get() !== processedWindow) {
                 clearTasks()
-                return Long.MAX_VALUE
+                if (activeRoot == null && protectedApp(event.packageName)) diagnose(event.packageName, "系统没有提供当前窗口，请重新打开应用")
+                return if (activityHint != null) observed + RECHECK_MS else Long.MAX_VALUE
             }
             val pkg = foreground.packageName
             if (pkg.isBlank() || (event.packageName.isNotBlank() && event.packageName != pkg &&
@@ -275,8 +289,21 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             val candidates = routedRules.getOrPut(pkg) { routeRules(pkg, settings) }
             val now = SystemClock.uptimeMillis()
             verifyAction(activeRoot, pkg, now)
+            val guarded = protectedApp(pkg)
+            if (guarded && !supportedPage(pkg, foreground.activityId)) {
+                clearTasks()
+                if (foreground.activityId.isBlank() && pkg !in status.value.checks) diagnose(pkg, "页面尚未确认，请重新进入广告所在页面")
+                return nextDeadline()
+            }
+            // Coalesce content storms. A silent redraw is covered only during short page-entry bursts.
+            if (guarded && event.type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && now - lastScan < 180) {
+                for (rule in candidates) due.putIfAbsent(rule.identity(pkg), lastScan + 180)
+                return nextDeadline()
+            }
+            if (guarded) lastScan = now
+            val inspection by lazy(LazyThreadSafetyMode.NONE) { inspectAd(activeRoot, pkg, foreground.activityId) }
             if (event.type != TIMER) due.clear()
-            var diagnosis = "无适用规则"
+            var diagnosis = "当前没有启用的适用规则"
             val version by lazy(LazyThreadSafetyMode.NONE) { installedVersion(pkg) }
             val ordered = if (candidates.size > 1 && candidates.any { it.timing.priorityTime > 0 }) {
                 candidates.sortedBy { !state.isPriority(it.identity(pkg), it.timing, foreground, now) }
@@ -300,23 +327,41 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                     continue
                 }
                 val root = activeRoot
-                val query = queryTarget(root, rule, pkg)
-                diagnosis = if (query == QueryResult.Incomplete) "节点读取不完整" else "未找到目标"
                 val until = rule.timing.automaticUntil(foreground)
-                if (deadline(now, RECHECK_MS) < until) due[identity] = deadline(now, RECHECK_MS)
-                val target = (query as? QueryResult.Matched)?.node as? AccessibilityNodeAdapter
-                if (target == null) {
+                val interval = if (guarded) 550L else RECHECK_MS
+                if (now + interval < until || guarded && now + interval < pageRetryUntil) due[identity] = now + interval
+                val control = if (guarded) inspection.control else null
+                if (guarded && control == null) {
+                    diagnosis = inspection.reason
                     pending.remove(identity)
                     continue
                 }
+                val query = safeQuery(root, rule, pkg, control)
+                val target = (query as? QueryResult.Matched)?.node as? AccessibilityNodeAdapter
+                if (target == null) {
+                    if (query == QueryResult.Incomplete) diagnosis = "节点读取不完整"
+                    else if (!guarded) diagnosis = "未找到目标"
+                    pending.remove(identity)
+                    continue
+                }
+                if (guarded && attempted == target.rawNode) {
+                    diagnosis = "已尝试过此按钮，不会重复点击"
+                    continue
+                }
                 diagnosis = "已找到目标，动作尚未发出"
-                if (rule.actionDelay > 0) {
+                val delay = maxOf(rule.actionDelay, when {
+                    pkg == WECHAT && control?.kind == AdKind.START -> 800L
+                    pkg == WECHAT -> 400L
+                    pkg == MUSIC -> 150L
+                    else -> 0L
+                })
+                if (delay > 0) {
                     val actionNow = SystemClock.uptimeMillis()
                     val windowId = root.rawNode.windowId
                     val existing = pending[identity]?.takeIf {
                         it.node.sameNode(target) && it.windowId == windowId && it.windowEvent === processedWindow
                     }
-                    val scheduled = existing ?: PendingAction(target, windowId, processedWindow, deadline(actionNow, rule.actionDelay))
+                    val scheduled = existing ?: PendingAction(target, windowId, processedWindow, deadline(actionNow, delay))
                     if (actionNow < scheduled.dueAt) {
                         pending[identity] = scheduled
                         due[identity] = scheduled.dueAt
@@ -329,25 +374,36 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                     (!hasVersionFilters || rule.matchesVersion(pkg, installedVersion(pkg)))
                 if (execute(currentService, root, target, rule, inputs, pkg, ::stillEligible)) {
                     state.recordTrigger(identity, rule.timing, SystemClock.uptimeMillis())
-                    recordTrigger(rule, pkg, activity, settings.showSkipToast)
+                    val logId = recordTrigger(rule, pkg, activity, settings.showSkipToast)
                     if (rule.action != RuleAction.NONE) {
-                        val label = "$pkg · ${rule.ruleName ?: rule.group.name}"
+                        val label = "${rule.appName ?: appLabels[pkg] ?: pkg} · ${rule.ruleName ?: rule.group.name}"
                         publish { it.copy(actionOutcome = "$label · 动作已发出，关闭结果未确认", querySummary = "") }
                         val checkAt = deadline(SystemClock.uptimeMillis(), RECHECK_MS)
-                        verification = Verification(rule, label, root.rawNode.windowId, checkAt)
+                        verification = Verification(logId, label, root.rawNode.windowId, target, control?.panel as? AccessibilityNodeAdapter, checkAt)
+                        if (guarded) {
+                            attempted = target.rawNode
+                            pending.clear()
+                            diagnose(pkg, "已发出操作，尚未确认关闭")
+                        }
                         // A trigger can satisfy another rule’s preKeys inside the active recheck window.
                         for (candidate in candidates) {
                             if (checkAt < candidate.timing.automaticUntil(foreground)) due[candidate.identity(pkg)] = checkAt
                         }
                         return nextDeadline()
                     }
+                } else if (guarded) {
+                    diagnosis = "窗口或按钮已变化，未能发出操作"
                 }
             }
-            if (event.type != TIMER || diagnosis != "无适用规则") publish { it.copy(querySummary = "$pkg · $diagnosis") }
+            if (guarded && verification == null && (event.type != TIMER || diagnosis != "当前没有启用的适用规则")) diagnose(pkg, diagnosis)
+            else if (!guarded && event.type != TIMER) publish { it.copy(querySummary = "$pkg · $diagnosis") }
             return nextDeadline()
         }
 
-        private fun nextDeadline() = minOf(due.values.minOrNull() ?: Long.MAX_VALUE, verification?.dueAt ?: Long.MAX_VALUE)
+        private fun diagnose(pkg: String, result: String) = publish { it.copy(checks = it.checks + (pkg to result), querySummary = result) }
+
+        private fun nextDeadline() = minOf(due.values.minOrNull() ?: Long.MAX_VALUE, verification?.dueAt ?: Long.MAX_VALUE,
+            if (activityHint != null) SystemClock.uptimeMillis() + RECHECK_MS else Long.MAX_VALUE)
 
         private fun clearTasks() {
             pending.clear()
@@ -355,18 +411,46 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             verification = null
         }
 
-        private fun verifyAction(root: AccessibilityNodeAdapter, pkg: String, now: Long) {
+        private suspend fun verifyAction(root: AccessibilityNodeAdapter, pkg: String, now: Long) {
             val check = verification ?: return
             if (now < check.dueAt) return
             verification = null
-            if (root.rawNode.windowId != check.windowId || !root.rawNode.refresh()) return
-            val outcome = when (queryTarget(root, check.rule, pkg)) {
-                is QueryResult.Matched -> "动作已发出，目标仍在"
-                QueryResult.NotMatched -> "复查时规则已不匹配，关闭结果未确认"
-                QueryResult.Incomplete -> "节点读取不完整，关闭结果未确认"
+            if (root.rawNode.windowId != check.windowId || !root.rawNode.refresh() || !activeApplication(root.rawNode)) return
+            fun remains(node: AccessibilityNodeAdapter) = node.rawNode.refresh() && node.rawNode.isVisibleToUser
+            val outcome = when {
+                remains(check.target) -> "操作已发出，按钮仍在"
+                check.panel == null -> "按钮已消失，未确认广告关闭"
+                remains(check.panel) -> "按钮已消失，广告区域仍在"
+                root.childCount == 0 || latestWindow.get() !== processedWindow -> "操作已发出，未确认关闭"
+                else -> {
+                    val result = inspectAd(root, pkg, foreground.activityId)
+                    when {
+                        result.control != null -> "复查时仍有广告控件"
+                        root.isIncomplete || latestWindow.get() !== processedWindow || !result.clear ->
+                            "操作已发出，未确认关闭"
+                        else -> {
+                            attempted = null
+                            "复查时广告区域已消失"
+                        }
+                    }
+                }
             }
             publish { it.copy(actionOutcome = "${check.label} · $outcome") }
+            if (protectedApp(pkg)) diagnose(pkg, outcome)
+            withContext(Dispatchers.IO) { repository.updateOutcome(check.logId, outcome) }
         }
+
+        private fun safeQuery(root: AccessibilityNodeAdapter, rule: CompiledRule, pkg: String, control: AdControl?): QueryResult {
+            if (!protectedApp(pkg)) return queryTarget(root, rule, pkg)
+            if (control == null) return QueryResult.NotMatched
+            val hit = if (rule.subId == BUILTIN_SPLASH_SUB_ID && !rule.isGlobal) QueryResult.Matched(control.node)
+                else queryTarget(root, rule, pkg)
+            return if (hit is QueryResult.Matched && !control.accepts(rule, hit.node)) QueryResult.NotMatched else hit
+        }
+
+        private fun activeApplication(node: AccessibilityNodeInfo): Boolean = node.window?.let {
+            it.id == node.windowId && it.isActive && it.isFocused && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+        } == true
 
         private fun routeRules(pkg: String, settings: GkdSettings): List<CompiledRule> {
             val appRules = index.byAppId[pkg].orEmpty()
@@ -390,6 +474,8 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             state.onForegroundChanged(foreground, next)
             if (next.packageName != foreground.packageName) versions.remove(next.packageName)
             foreground = next
+            attempted = null
+            pageRetryUntil = 0
             clearTasks()
             publish { it.copy(currentPackage = next.packageName, currentActivity = next.activityId) }
         }
@@ -411,7 +497,9 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
         )
 
         private fun mayRun(settings: GkdSettings, pkg: String): Boolean =
-            settings.enabled && app.getSystemService(android.os.PowerManager::class.java).isInteractive && pkg != app.packageName && pkg !in settings.excludedAppIds &&
+            settings.enabled && pkg != app.packageName && pkg !in settings.excludedAppIds &&
+                app.getSystemService(android.os.PowerManager::class.java).isInteractive &&
+                !app.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked &&
                 (!settings.pauseDuringZaiAgent || HostComponentBridge.getOrNull()?.zaiAgentServiceInstance == null)
 
         private fun installedVersion(pkg: String): InstalledVersion? {
@@ -444,7 +532,8 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             fun activeWindow(): Boolean {
                 if (!stillCurrent()) return false
                 val currentRoot = readRoot(service) ?: return false
-                return currentRoot.rawNode.windowId == windowId && currentRoot.packageName == pkg && stillCurrent()
+                return currentRoot.rawNode.windowId == windowId && currentRoot.packageName == pkg &&
+                    activeApplication(currentRoot.rawNode) && stillCurrent()
             }
             fun confirmTarget(): AccessibilityNodeInfo? {
                 if (!stillCurrent()) return null
@@ -452,7 +541,8 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                 val freshRoot = service.rootInActiveWindow ?: return null
                 if (freshRoot.windowId != windowId || !freshRoot.refresh() || freshRoot.packageName?.toString() != pkg) return null
                 val fresh = AccessibilityNodeAdapter(freshRoot, refreshNodes = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
-                val confirmed = selectTarget(fresh, rule, pkg) as? AccessibilityNodeAdapter ?: return null
+                val control = if (protectedApp(pkg)) inspectAd(fresh, pkg, foreground.activityId).control else null
+                val confirmed = (safeQuery(fresh, rule, pkg, control) as? QueryResult.Matched)?.node as? AccessibilityNodeAdapter ?: return null
                 val node = confirmed.rawNode
                 return node.takeIf { windowId == it.windowId && confirmed.sameNode(target) && stillCurrent() }
             }
@@ -475,6 +565,7 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                     if (clickable) {
                         if (!activeWindow()) return false
                         if (node.performAction(nodeAction)) return true
+                        if (protectedApp(pkg)) return false
                         node = confirmTarget()?.takeIf(::isActionable) ?: return false
                     }
                 }
@@ -509,7 +600,7 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             return DisplayMetrics().also(display::getRealMetrics)
         }
 
-        private suspend fun recordTrigger(rule: CompiledRule, pkg: String, activity: String, showToast: Boolean) {
+        private suspend fun recordTrigger(rule: CompiledRule, pkg: String, activity: String, showToast: Boolean): String {
             val appName = rule.appName ?: appLabels.getOrPut(pkg) {
                 runCatching {
                     val pm = app.packageManager
@@ -530,6 +621,7 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
                 ruleName = rule.ruleName,
                 isGlobal = rule.isGlobal,
                 action = rule.action.value,
+                outcome = if (rule.action == RuleAction.NONE) "仅匹配，未发出操作" else "操作已发出，未确认关闭",
             )
             val summary = "$appName · ${rule.ruleName ?: rule.group.name}"
             publish { it.copy(lastSkipSummary = summary) }
@@ -541,6 +633,7 @@ class GkdRuleEngine(private val app: Application, private val repository: GkdRep
             } catch (failure: Exception) {
                 Log.w(OWNER, "GKD trigger log could not be saved", failure)
             }
+            return log.id
         }
 
         private fun publish(transform: (GkdEngineStatus) -> GkdEngineStatus) {
@@ -575,7 +668,10 @@ private data class AccessibilityTriggerEvent(
     val uptimeMs: Long,
     val windowId: Int = -1,
 )
-private data class Verification(val rule: CompiledRule, val label: String, val windowId: Int, val dueAt: Long)
+private data class Verification(
+    val logId: String, val label: String, val windowId: Int,
+    val target: AccessibilityNodeAdapter, val panel: AccessibilityNodeAdapter?, val dueAt: Long,
+)
 private data class PendingAction(
     val node: AccessibilityNodeAdapter,
     val windowId: Int,

@@ -397,11 +397,11 @@ class GkdEngineUnitTests {
     }
 
     @Test
-    fun builtInSplashV3RequiresCountdownOrExplicitAdLabelByDefault() {
+    fun builtInSplashV4RequiresCountdownOrExplicitAdLabelByDefault() {
         val subscription = GkdSubscriptionParser.defaultBuiltInSplashSubscription()
         assertEquals(BUILTIN_SPLASH_SUB_ID, subscription.id)
-        assertEquals("内置通用开屏跳过", subscription.name)
-        assertEquals(3, subscription.version)
+        assertEquals("内置跳广告", subscription.name)
+        assertEquals(4, subscription.version)
         assertEquals("Toolbox", subscription.author)
         assertEquals(listOf(0, 1), subscription.globalGroups.map { it.key })
         val (group, optIn) = subscription.globalGroups

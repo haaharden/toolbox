@@ -14,6 +14,7 @@ interface NodeAdapter {
     val selected: Boolean get() = false
     val isIncomplete: Boolean get() = false
     val focusable: Boolean
+    val inputFocused: Boolean get() = false
     val checkable: Boolean
     val checked: Boolean
     val editable: Boolean

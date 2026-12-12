@@ -41,6 +41,7 @@ internal class AccessibilityNodeAdapter private constructor(
     override val scrollable: Boolean by snapshot(false) { rawNode.isScrollable }
     override val selected: Boolean by snapshot(false) { rawNode.isSelected }
     override val focusable: Boolean by snapshot(false) { rawNode.isFocusable }
+    override val inputFocused: Boolean by snapshot(false) { rawNode.isFocused }
     override val checkable: Boolean by snapshot(false) { rawNode.isCheckable }
     @Suppress("DEPRECATION")
     override val checked: Boolean by snapshot(false) { rawNode.isChecked }

@@ -108,7 +108,7 @@ class GkdRuntimeUnitTests {
         val older = current.copy(version = 1, globalGroups = emptyList())
         File(directory, "subs/sub_-2.json").writeText(Json.encodeToString(older))
         val reloaded = GkdRepository(directory)
-        assertEquals(3, reloaded.subscriptionMetas.value.single().version)
+        assertEquals(4, reloaded.subscriptionMetas.value.single().version)
         assertFalse(reloaded.subscriptionMetas.value.single().enabled)
         assertEquals(current, reloaded.subscriptions.value[BUILTIN_SPLASH_SUB_ID])
         assertEquals(current, GkdRepository(directory).subscriptions.value[BUILTIN_SPLASH_SUB_ID])
@@ -126,7 +126,7 @@ class GkdRuntimeUnitTests {
         val repository = GkdRepository(directory)
         assertNotNull(repository.loadError.value)
         assertEquals(older, Json.decodeFromString<GkdRawSubscription>(file.readText()))
-        assertEquals(3, repository.subscriptionMetas.value.single().version)
+        assertEquals(4, repository.subscriptionMetas.value.single().version)
         assertEquals(safe, repository.subscriptions.value[BUILTIN_SPLASH_SUB_ID])
         val rules = compileRules(repository.ruleInputs.value).globalRules.filter { it.subId == BUILTIN_SPLASH_SUB_ID }
         assertEquals(setOf(0), rules.map { it.group.key }.toSet())
@@ -320,6 +320,29 @@ class GkdRuntimeUnitTests {
         val repository = GkdRepository(storage.newFolder())
         assertTrue(repository.addOrUpdateSubscriptionFromUrl("file:///tmp/sub.json5").isFailure)
         assertEquals("已更新 0 个订阅，0 个已是最新", repository.refreshAllRemoteSubscriptions().getOrThrow())
+    }
+
+    @Test fun remotePreviewRequiresConfirmationAndProtectsSourceAgainstPasteOrFailedDownload() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/rules") { exchange ->
+            val body = subscription(1).toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val repo = GkdRepository(storage.newFolder())
+            val base = "http://127.0.0.1:${server.address.port}"
+            val preview = repo.previewImport("$base/rules", true)
+            assertEquals(1, repo.subscriptionMetas.value.size)
+            repo.confirmImport(preview).getOrThrow()
+            assertTrue(runCatching { repo.previewImport("$base/missing", true) }.isFailure)
+            assertTrue(runCatching { repo.previewImport(subscription(2), false) }.isFailure)
+            assertEquals(1, repo.subscriptions.value.getValue(preview.sub.id).version)
+            assertEquals("$base/rules", repo.subscriptionMetas.value.first { it.id == preview.sub.id }.url)
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test fun remoteRefreshUpdatesDisabledSubscriptionsAndLeavesCurrentVersionsAlone() = runBlocking {
@@ -776,7 +799,7 @@ class GkdRuntimeUnitTests {
             rule,
         ).mapIndexed { index, raw -> raw.copy(key = index) }
         val builtIn = repository.subscriptions.value.getValue(BUILTIN_SPLASH_SUB_ID)
-        val subscription = builtIn.copy(globalGroups = listOf(GkdRawGroup(0, "Positions", rules = rules)))
+        val subscription = builtIn.copy(apps = emptyList(), globalGroups = listOf(GkdRawGroup(0, "Positions", rules = rules)))
         val inputs = repository.ruleInputs.value.copy(subscriptions = mapOf(subscription.id to subscription))
         val report = GkdRuleEngine.validateSubscription(subscription)
         assertEquals(1, report.validRuleCount)

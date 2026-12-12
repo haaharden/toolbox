@@ -57,6 +57,16 @@ internal data class GkdRuleInputs(
     val subscriptions: Map<Long, GkdRawSubscription>,
 )
 
+internal data class ImportPreview(
+    val sub: GkdRawSubscription,
+    val report: RuleValidationReport,
+    val url: String?,
+    val localRules: String?,
+    val previous: GkdRawSubscription?,
+    val previousMeta: GkdSubscriptionMeta?,
+    val previousRules: String,
+)
+
 class GkdRepository private constructor(private val dataDir: File, deferLoad: Boolean) {
     internal constructor(dataDir: File) : this(dataDir, deferLoad = false)
     constructor(context: Context, deferLoad: Boolean = false) : this(File(context.filesDir, "gkd-data"), deferLoad)
@@ -218,6 +228,43 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
         if (next != mutableSettings.value) persistSettings(next, custom)
     }
 
+    internal suspend fun previewImport(text: String, remote: Boolean, editCustom: Boolean = false): ImportPreview =
+        withContext(Dispatchers.IO) {
+            ensureLoaded()
+            checkInputSize(text)
+            val url = text.trim().takeIf { remote }
+            val sub = when {
+                url != null -> downloadSubscription(url)
+                editCustom -> requireNotNull(parseCustomRules(text).getOrThrow())
+                else -> GkdSubscriptionParser.parsePasted(text).getOrThrow()
+            }
+            val local = text.takeIf { url == null && sub.id == CUSTOM_RULES_SUB_ID }
+            require(sub.id != BUILTIN_SPLASH_SUB_ID && (sub.id != CUSTOM_RULES_SUB_ID || local != null)) {
+                "这个编号留给内置规则使用，请换一份订阅"
+            }
+            val report = requireValidCustomRules(sub)
+            val current = ruleInputs.value
+            val old = current.subscriptions[sub.id]
+            val meta = current.metas.firstOrNull { it.id == sub.id }
+            require(old != sub) { "已保存相同的规则，无需重复添加" }
+            require(old == null || old.version <= sub.version || local != null) { "已安装的版本更新，请检查订阅来源" }
+            require(meta?.url == null || meta.url == url) { "订阅编号已被其他网址使用，请检查来源" }
+            ImportPreview(sub, report, url, local, old, meta, current.settings.customRulesJson5)
+        }
+
+    internal fun confirmImport(preview: ImportPreview): Result<Unit> = mutate {
+        val current = ruleInputs.value
+        val id = preview.sub.id
+        check(current.subscriptions[id] == preview.previous && current.metas.firstOrNull { it.id == id } == preview.previousMeta &&
+            (preview.localRules == null || current.settings.customRulesJson5 == preview.previousRules)) {
+            "已有规则刚刚发生变化，请重新预览"
+        }
+        if (preview.localRules != null) {
+            persistSettings(current.settings.copy(customRulesJson5 = preview.localRules), preview.sub)
+        } else saveSubscription(preview.sub, preview.url)
+        Unit
+    }
+
     suspend fun addOrUpdateSubscriptionFromUrl(url: String): Result<GkdSubscriptionMeta> = withContext(Dispatchers.IO) {
         ensureLoaded()
         val parsed = runCatching { downloadSubscription(url) }
@@ -327,6 +374,12 @@ class GkdRepository private constructor(private val dataDir: File, deferLoad: Bo
         val key = dateKey(log.timestampMs)
         val dailyCounts = keepRecentDates(old.dailyCounts + (key to increment(old.dailyCounts[key] ?: 0)))
         persistStats(SavedStats(entries, increment(old.totalSkipCount), dailyCounts))
+    }
+
+    internal fun updateOutcome(id: String, outcome: String): Result<Unit> = mutate {
+        val stats = mutableStats.value
+        if (stats.entries.none { it.id == id }) return@mutate
+        persistStats(stats.copy(entries = stats.entries.map { if (it.id == id) it.copy(outcome = outcome) else it }))
     }
 
     fun clearTriggerLogs(): Result<Unit> = mutate {

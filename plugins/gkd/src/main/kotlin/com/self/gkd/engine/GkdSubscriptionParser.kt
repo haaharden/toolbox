@@ -27,6 +27,15 @@ object GkdSubscriptionParser {
         normalizeSubscription(parseSubscription(readJson(rawText).objectValue("subscription")))
     }
 
+    internal fun parsePasted(rawText: String): Result<GkdRawSubscription> = runCatching {
+        val root = readJson(rawText)
+        val id = (root as? JsonObject)?.value("id") as? JsonPrimitive
+        if (root is JsonObject && id?.isString == false) {
+            require(id.longOrNull != CUSTOM_RULES_SUB_ID) { "请使用独立的订阅编号" }
+            normalizeSubscription(parseSubscription(root))
+        } else parseCustomRules(rawText).getOrThrow()
+    }
+
     fun parseCustomRules(rawText: String): Result<GkdRawSubscription> = runCatching {
         val root = readJson(rawText)
         val rootId = (root as? JsonObject)?.value("id") as? JsonPrimitive
@@ -67,11 +76,25 @@ object GkdSubscriptionParser {
     }
 
     fun defaultBuiltInSplashSubscription(): GkdRawSubscription {
-        val exclusions = listOf("""[text*="跳过此步" || text*="跳过引导" || text*="跳过登录" || text*="跳过验证" || text*="跳过备份"]""")
+        val exclusions = listOf(
+            """[visibleToUser=true][text*="跳过此步" || text*="跳过引导" || text*="登录" || text*="验证" || text*="备份" || text*="授权" || text*="权限" || text*="同意" || text*="支付" || text*="付款" || text*="激励" || text*="奖励" || text*="反馈" || text*="举报"]""",
+        )
         return GkdRawSubscription(
             id = BUILTIN_SPLASH_SUB_ID,
-            name = "内置通用开屏跳过",
-            version = 3,
+            name = "内置跳广告",
+            version = 4,
+            apps = listOf(
+                GkdRawApp("com.kugou.android", "酷狗音乐", listOf(
+                    protectedGroup(10, "开屏广告", "启动或返回酷狗时，识别广告内的跳过按钮", listOf(
+                        ".app.splash.SplashActivity", ".app.splash.foresplash.ForeNoBgSplashActivity", ".app.MediaActivity",
+                    )),
+                    protectedGroup(11, "播放器广告", "有广告标识和独立关闭按钮的卡片", listOf(".app.MediaActivity")),
+                )),
+                GkdRawApp("com.tencent.mm", "微信小程序", listOf(
+                    protectedGroup(10, "小程序开屏", "广告与跳过同栏，或全屏广告图片上的倒计时", miniPages, 800),
+                    protectedGroup(12, "小程序插屏与弹窗", "广告卡片上方的独立关闭图标", miniPages, 400),
+                )),
+            ),
             author = "Toolbox",
             globalGroups = listOf(
                 GkdRawGroup(
@@ -94,7 +117,8 @@ object GkdSubscriptionParser {
                         ),
                         GkdRawRule(
                             key = 1,
-                            matches = listOf("""[text*="关闭广告"][text.length<=6][visibleToUser=true]"""),
+                            matches = listOf("""[text="关闭广告"][visibleToUser=true]"""),
+                            excludeMatches = exclusions,
                         ),
                     ),
                 ),
@@ -106,11 +130,24 @@ object GkdSubscriptionParser {
                     actionMaximum = 1,
                     resetMatch = "app",
                     fastQuery = true,
-                    rules = listOf(GkdRawRule(matches = listOf("""[text="跳过"][visibleToUser=true]"""))),
+                    rules = listOf(GkdRawRule(matches = listOf("""[text="跳过"][visibleToUser=true]"""), excludeMatches = exclusions)),
                 ),
             ),
         )
     }
+
+    private val miniPages = listOf(".plugin.appbrand.ui.AppBrandUI", ".plugin.appbrand.launching.AppBrandLaunchProxyUI")
+
+    // The runtime additionally validates the complete ad layout and the exact activity before acting.
+    private fun protectedGroup(key: Int, name: String, desc: String, pages: List<String>, delay: Long = 150) =
+        GkdRawGroup(
+            key, name, desc, activityIds = pages, forcedTime = 6000, actionDelay = delay,
+            rules = listOf(GkdRawRule(key = 0, matches = listOf(when (key) {
+                10 -> """[text*="跳过" || text*="跳過" || desc*="跳过" || desc="GdtCountDownView"]"""
+                11 -> """[text="广告" || desc="关闭广告" || text="关闭广告"]"""
+                else -> """[text="广告" || text="廣告"]"""
+            }))),
+        )
 
     private fun readJson(rawText: String): JsonElement = Json.parseToJsonElement(Json5Parser.toStrictJson(rawText))
 
