@@ -10,7 +10,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,11 +20,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.runtime.*
@@ -73,11 +73,20 @@ private class GoogleAuthorization(private val activity: ComponentActivity) {
     }
 }
 private class ReaderBridge(private val storage: ReaderStorage, private val auth: GoogleAuthorization,
-    private val scope: CoroutineScope, private val view: WebView) {
+    private val scope: CoroutineScope, private val view: WebView,
+    private val switchPlugin: () -> Unit, private val setBackEnabled: (Boolean) -> Unit,
+    private val setPaper: (String) -> Unit) {
     private val network = ReaderNetwork()
     @JavascriptInterface fun call(id: Int, method: String, payload: String) {
         scope.launch {
-            val result = runCatching { withContext(Dispatchers.IO) { handle(method, JSONTokener(payload).nextValue()) } }
+            // Apply navigation state in delivery order, even while a book is being decoded.
+            val result = runCatching {
+                when (method) {
+                    "backEnabled" -> setBackEnabled(payload == "true").let { JSONObject.NULL }
+                    "paper" -> setPaper(JSONTokener(payload).nextValue() as String).let { JSONObject.NULL }
+                    else -> withContext(Dispatchers.IO) { handle(method, JSONTokener(payload).nextValue()) }
+                }
+            }
             val value = result.getOrNull() ?: result.exceptionOrNull()?.localizedMessage ?: "操作失败，请重试"
             val json = jsonValue(value)
             // Split large offline books before crossing the WebView process boundary.
@@ -92,6 +101,7 @@ private class ReaderBridge(private val storage: ReaderStorage, private val auth:
     private suspend fun handle(method: String, value: Any): Any {
         val p = value as? JSONObject ?: JSONObject()
         when(method) {
+            "switchPlugin" -> withContext(Dispatchers.Main) { switchPlugin() }
             "read" -> return storage.read(value as String)
             "write" -> storage.write(p.getString("key"),p.getString("data"))
             "config" -> return storage.connection().apply { remove("password") }
@@ -161,22 +171,54 @@ class ReaderPlugin: ToolboxPlugin {
         val mode by host.themeMode.collectAsState()
         val dark = mode == ToolboxThemeMode.DARK || mode == ToolboxThemeMode.AMOLED || (mode == ToolboxThemeMode.SYSTEM && isSystemInDarkTheme())
         val theme by rememberUpdatedState(if(dark)"dark" else "light")
-        val background = if (dark) Color(0xFF151513) else Color(0xFFF8F7F3)
-        val foreground = if (dark) Color(0xFFF3F1EC) else Color(0xFF1A1918)
-        Column(Modifier.fillMaxSize().background(background).safeDrawingPadding()) {
-        TextButton(onClick = host::openPluginSwitcher, colors = ButtonDefaults.textButtonColors(contentColor = foreground)) { Text("切换插件") }
-        AndroidView(modifier=Modifier.fillMaxWidth().weight(1f),factory={ context -> WebView(context).apply {
-            settings.javaScriptEnabled=true; settings.allowFileAccess=false; settings.allowContentAccess=false
-            settings.javaScriptCanOpenWindowsAutomatically=false; settings.setSupportMultipleWindows(false)
-            webViewClient=OfflineClient(context) { theme }
-            webChromeClient=object: WebChromeClient() {
-                override fun onShowFileChooser(webView: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                    choose?.onReceiveValue(null); choose=callback; picker.launch(arrayOf("application/epub+zip","text/plain","application/octet-stream")); return true
-                }
+        var paper by remember { mutableStateOf("auto") }
+        val background = when (paper) {
+            "dark" -> Color(0xFF191919)
+            "light" -> Color.White
+            "sepia" -> Color(0xFFF3EAD7)
+            else -> if (dark) Color(0xFF181818) else Color(0xFFF8F7F3)
+        }
+        DisposableEffect(activity, paper, dark) {
+            val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            fun applyIcons(light: Boolean) {
+                bars.isAppearanceLightStatusBars = light
+                bars.isAppearanceLightNavigationBars = light
             }
-            addJavascriptInterface(ReaderBridge(ReaderStorage(host.storageFor(this@ReaderPlugin.id)),auth,scope,this),"ReaderHost")
-            loadUrl(ORIGIN+"index.html")
-        } },update={ it.evaluateJavascript("document.documentElement.className='$theme'",null) },onRelease={ choose?.onReceiveValue(null);choose=null;it.removeJavascriptInterface("ReaderHost");it.stopLoading();it.destroy() })
+            applyIcons(if (paper == "auto") !dark else paper != "dark")
+            onDispose { applyIcons(!dark) }
+        }
+        var webView by remember { mutableStateOf<WebView?>(null) }
+        var backEnabled by remember { mutableStateOf(false) }
+        val fontScale = LocalDensity.current.fontScale
+        BackHandler(enabled = backEnabled) {
+            webView?.evaluateJavascript("window.dispatchEvent(new Event('readerback'))", null)
+        }
+        Column(Modifier.fillMaxSize().background(background).safeDrawingPadding()) {
+            // The switcher shares the shelf header so the reading viewport can use all safe insets.
+            AndroidView(modifier=Modifier.fillMaxWidth().weight(1f),factory={ context -> WebView(context).apply {
+                settings.javaScriptEnabled=true; settings.allowFileAccess=false; settings.allowContentAccess=false
+                settings.javaScriptCanOpenWindowsAutomatically=false; settings.setSupportMultipleWindows(false)
+                webViewClient=OfflineClient(context) { theme }
+                webChromeClient=object: WebChromeClient() {
+                    override fun onShowFileChooser(webView: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                        choose?.onReceiveValue(null); choose=callback; picker.launch(arrayOf("application/epub+zip","text/plain","application/octet-stream")); return true
+                    }
+                }
+                webView = this
+                addJavascriptInterface(ReaderBridge(ReaderStorage(host.storageFor(this@ReaderPlugin.id)), auth, scope,
+                    this, host::openPluginSwitcher, { backEnabled = it }, { paper = it }), "ReaderHost")
+                loadUrl(ORIGIN+"index.html")
+            } }, update={
+                it.settings.textZoom = (fontScale * 100).toInt()
+                it.evaluateJavascript("document.documentElement.className='$theme'", null)
+            }, onRelease={
+                choose?.onReceiveValue(null)
+                choose = null
+                webView = null
+                it.removeJavascriptInterface("ReaderHost")
+                it.stopLoading()
+                it.destroy()
+            })
         }
     }
 }

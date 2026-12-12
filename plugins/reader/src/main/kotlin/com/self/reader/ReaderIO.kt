@@ -52,7 +52,7 @@ internal class ReaderStorage(private val space: PluginStorageSandbox) {
         check(prefs.edit().putString("encrypted", encode(cipher.iv) + "." + encode(encrypted)).commit()) { "保存凭据失败" }
     }
     private fun file(key: String): AtomicFile {
-        require(key == "shelf" || key.matches(Regex("b-[0-9a-f]{64}"))) { "无效的书库文件" }
+        require(key == "shelf" || key.matches(Regex("[bm]-[0-9a-f]{64}"))) { "无效的书库文件" }
         return AtomicFile(File(space.filesDir, key))
     }
     @Synchronized fun read(key: String): Any = try { encode(file(key).readFully()) } catch (_: java.io.FileNotFoundException) { JSONObject.NULL }
