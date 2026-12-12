@@ -240,6 +240,16 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
         session(generation).collection(scope.namespace, DriveIndex()).read(key)
     }
     override suspend fun sync() = run(null, null)
+    override suspend fun syncReader() {
+        val version = generation
+        check(active("reader") && !expired) { "请在全局云同步中重新连接阅读" }
+        run("reader", null)
+        val result = state.value
+        val row = result.rows.firstOrNull { it.id == "reader" && it.enabled }
+        check(version == generation && result.error == null && row != null && row.error == null && row.success > 0) {
+            result.error ?: row?.error ?: "书架同步未完成，请重试"
+        }
+    }
     fun retry(id: String? = null, restore: String? = null) { worker.launch { run(id, restore) } }
     private suspend fun run(only: String?, restore: String?): Unit = withContext(Dispatchers.IO) {
         val version = generation

@@ -35,6 +35,7 @@ interface CloudAccess {
     fun active(scope: String): Boolean
     fun edited()
     suspend fun sync()
+    suspend fun syncReader()
     suspend fun book(key: String): ByteArray
 }
 

@@ -17,6 +17,11 @@ private fun ReaderStorage.shelf(): JsonObject {
         require(it.getValue("v").jsonPrimitive.int == 1)
     }
 }
+private fun JsonObject.removed() = get("removed")?.jsonArray.orEmpty().map { it.jsonPrimitive.content }.toSet()
+internal fun ReaderStorage.openShelf(): Any = synchronized(this) {
+    deletion.recover(shelf().removed())
+    read("shelf")
+}
 private fun JsonObject.project() = JsonObject(filterKeys { it == "books" || it == "revisions" })
 private class Shelf(doc: JsonObject) {
     val books = doc.getValue("books").jsonObject.toMutableMap()
@@ -41,12 +46,19 @@ private class Shelf(doc: JsonObject) {
     }
     fun data() = buildJsonObject { put("books", JsonObject(books)); put("revisions", JsonObject(revisions)) }
 }
-internal fun ReaderStorage.saveShelf(encoded: String) = synchronized(this) {
+internal fun ReaderStorage.saveShelf(encoded: String, change: JSONObject?) = synchronized(this) {
     val incoming = Json.parseToJsonElement(decode(encoded).decodeToString()).jsonObject
-    val current = Shelf(shelf())
+    val disk = shelf()
+    val current = Shelf(disk)
     val updated = Shelf(incoming)
-    current.books.forEach { (key, book) -> updated.accept(book.jsonObject, current.revisions.getValue(key).jsonPrimitive.content) }
-    write("shelf", encode(JsonObject(incoming + updated.data()).toString().toByteArray()))
+    val before = change?.let { Json.parseToJsonElement(it.toString()).jsonObject.getValue("before").jsonArray.map { v -> v.jsonPrimitive.content }.toSet() }
+    check((before ?: incoming.removed()) == disk.removed()) { "书架已更新，请同步后重试" }
+    val remove = change?.optString("remove")?.takeIf { it.isNotEmpty() }
+    if (remove != null) check(remove in incoming.removed() && remove !in updated.books && remove in current.books &&
+        current.revisions.getValue(remove).jsonPrimitive.content == change.getString("revision")) { "书架已更新，请同步后重试" }
+    current.books.forEach { (key, book) -> if (key != remove) updated.accept(book.jsonObject, current.revisions.getValue(key).jsonPrimitive.content) }
+    val save = { write("shelf", encode(JsonObject(incoming + updated.data()).toString().toByteArray())) }
+    if (remove != null) deletion.remove(remove, disk.removed(), save) else save()
 }
 private class OldLibrary(val connection: JSONObject, val files: CloudFiles) {
     private val network = ReaderNetwork()
@@ -108,7 +120,8 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
             storage.saveConnection(source.put("paused", "pending"))
             OldLibrary(source, files).also { it.mergeInto(shelf) }
         } else null
-        val seen = if (first) emptySet() else storage.shelf().getValue("seen").jsonArray.map { it.jsonPrimitive.content }.toSet()
+        val disk = storage.shelf()
+        val seen = if (first) emptySet() else disk.getValue("seen").jsonArray.map { it.jsonPrimitive.content }.toSet()
         for (name in names) if (name.startsWith("r-") && name !in seen) {
             val book = Json.parseToJsonElement(files.read(name).decodeToString(throwOnInvalidSequence = true)).jsonObject
             shelf.accept(book, name.drop(2))
@@ -118,22 +131,30 @@ internal class ReaderCloud(private val storage: ReaderStorage) : CloudScope {
             val next = JsonObject(entry.jsonObject + ("stamp" to JsonPrimitive(stamp)) + ("device" to JsonPrimitive(UUID.randomUUID().toString())))
             shelf.accept(next, cloudHash(next.toString().toByteArray()))
         }
+        for (id in disk.removed()) {
+            shelf.books.remove(id)
+            shelf.revisions.remove(id)
+        }
+        fun publish(id: String, key: String, bytes: ByteArray) {
+            check(id !in storage.shelf().removed()) { "书架已更新，请重试" }
+            files.put(key, bytes)
+        }
         for ((id, book) in shelf.books) {
             val body = "b-$id"
-            if (body !in names) files.put(body, (storage.read(body) as? String)?.let(::decode) ?: requireNotNull(dav).read(body))
+            if (body !in names) publish(id, body, (storage.read(body) as? String)?.let(::decode) ?: requireNotNull(dav).read(body))
             else if (dav != null && id in dav.titles) files.read(body)
             if ("r-" + shelf.revisions.getValue(id).jsonPrimitive.content !in names) {
                 val raw = book.toString().toByteArray()
                 val rev = cloudHash(raw)
-                files.put("r-$rev", raw)
+                publish(id, "r-$rev", raw)
                 shelf.revisions[id] = JsonPrimitive(rev)
             }
         }
-        return JsonObject(shelf.data() + ("seen" to JsonArray(files.names().filter { it.startsWith("r-") }.map(::JsonPrimitive))))
+        return JsonObject(shelf.data() + disk.filterKeys { it == "removed" } + ("seen" to JsonArray(files.names().filter { it.startsWith("r-") }.map(::JsonPrimitive))))
     }
     override fun apply(before: JsonObject, result: JsonObject, checkActive: () -> Unit): JsonObject = synchronized(storage) {
         val current = storage.shelf()
-        check(current.project() == before)
+        check(current.project() == before && current.removed() == result.removed())
         val updated = JsonObject(current + result + ("synced" to JsonPrimitive(System.currentTimeMillis())))
         checkActive()
         storage.write("shelf", encode(updated.toString().toByteArray()))

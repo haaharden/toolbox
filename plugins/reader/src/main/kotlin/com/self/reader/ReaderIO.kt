@@ -28,6 +28,7 @@ private const val LIMIT = 25 * 1024 * 1024
 internal fun encode(data: ByteArray): String = Base64.encodeToString(data, Base64.NO_WRAP)
 internal fun decode(value: String): ByteArray = Base64.decode(value, Base64.DEFAULT)
 internal class ReaderStorage(private val space: PluginStorageSandbox) {
+    val deletion = ReaderDeletion(space.filesDir)
     private val prefs = space.preferences("reader-connection-v1")
     private fun secretKey(): SecretKey {
         val alias = "toolbox.reader.connection.v1"
@@ -59,7 +60,9 @@ internal class ReaderStorage(private val space: PluginStorageSandbox) {
     @Synchronized fun write(key: String, data: String) {
         require(data.length <= LIMIT * 4L / 3 + 4) { "文件过大" }
         val file = file(key); val output = file.startWrite()
-        try { output.write(decode(data)); file.finishWrite(output) } catch (e: Exception) { file.failWrite(output); throw e }
+        val bytes = decode(data)
+        try { output.write(bytes); file.finishWrite(output) } catch (e: Exception) { file.failWrite(output); throw e }
+        if (key == "shelf") check(file.readFully().contentEquals(bytes)) { "书架未保存，请检查可用空间" }
     }
 }
 internal class ReaderNetwork {

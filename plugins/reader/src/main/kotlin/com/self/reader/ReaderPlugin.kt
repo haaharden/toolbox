@@ -14,10 +14,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import com.self.toolbox.coreui.ToolboxSwitcherButton
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -37,7 +39,7 @@ import java.io.ByteArrayInputStream
 private const val ORIGIN = "https://reader.toolbox.invalid/"
 private class ReaderBridge(private val storage: ReaderStorage, private val cloud: CloudAccess, private val settings: () -> Unit,
     private val scope: CoroutineScope, private val view: WebView,
-    private val switchPlugin: () -> Unit, private val setBackEnabled: (Boolean) -> Unit,
+    private val showSwitcher: (Boolean) -> Unit, private val setBackEnabled: (Boolean) -> Unit,
     private val setPaper: (String) -> Unit) {
     private val network = ReaderNetwork()
     @JavascriptInterface fun call(id: Int, method: String, payload: String) {
@@ -45,6 +47,7 @@ private class ReaderBridge(private val storage: ReaderStorage, private val cloud
             // Apply navigation state in delivery order, even while a book is being decoded.
             val result = runCatching {
                 when (method) {
+                    "showSwitcher" -> showSwitcher(payload == "true").let { JSONObject.NULL }
                     "backEnabled" -> setBackEnabled(payload == "true").let { JSONObject.NULL }
                     "paper" -> setPaper(JSONTokener(payload).nextValue() as String).let { JSONObject.NULL }
                     else -> withContext(Dispatchers.IO) { handle(method, JSONTokener(payload).nextValue()) }
@@ -64,12 +67,11 @@ private class ReaderBridge(private val storage: ReaderStorage, private val cloud
     private suspend fun handle(method: String, value: Any): Any {
         val p = value as? JSONObject ?: JSONObject()
         when(method) {
-            "switchPlugin" -> withContext(Dispatchers.Main) { switchPlugin() }
-            "read" -> return storage.read(value as String)
+            "read" -> return if (value == "shelf") storage.openShelf() else storage.read(value as String)
             "write" -> if (p.getString("key") == "shelf") {
-                storage.saveShelf(p.getString("data")); cloud.edited()
+                storage.saveShelf(p.getString("data"), p.optJSONObject("change")); cloud.edited()
             } else storage.write(p.getString("key"),p.getString("data"))
-            "cloudSync" -> cloud.sync()
+            "cloudSync" -> cloud.syncReader()
             "cloudBook" -> return encode(cloud.book(value as String))
             "config" -> {
                 if (cloud.active("reader")) return JSONObject().put("provider", "drive").put("managed", true)
@@ -160,14 +162,15 @@ class ReaderPlugin: ToolboxPlugin {
             onDispose { applyIcons(!dark) }
         }
         var webView by remember { mutableStateOf<WebView?>(null) }
+        var showSwitcher by remember { mutableStateOf(true) }
         var backEnabled by remember { mutableStateOf(false) }
         val fontScale = LocalDensity.current.fontScale
         BackHandler(enabled = backEnabled) {
             webView?.evaluateJavascript("window.dispatchEvent(new Event('readerback'))", null)
         }
-        Column(Modifier.fillMaxSize().background(background).safeDrawingPadding()) {
+        Box(Modifier.fillMaxSize().background(background).safeDrawingPadding()) {
             // The switcher shares the shelf header so the reading viewport can use all safe insets.
-            AndroidView(modifier=Modifier.fillMaxWidth().weight(1f),factory={ context -> WebView(context).apply {
+            AndroidView(modifier=Modifier.fillMaxSize(),factory={ context -> WebView(context).apply {
                 settings.javaScriptEnabled=true; settings.allowFileAccess=false; settings.allowContentAccess=false
                 settings.javaScriptCanOpenWindowsAutomatically=false; settings.setSupportMultipleWindows(false)
                 webViewClient=OfflineClient(context) { theme }
@@ -178,7 +181,7 @@ class ReaderPlugin: ToolboxPlugin {
                 }
                 webView = this
                 addJavascriptInterface(ReaderBridge(library(host.storageFor(this@ReaderPlugin.id)), cloud, host::openToolboxSettings, scope,
-                    this, host::openPluginSwitcher, { backEnabled = it }, { paper = it }), "ReaderHost")
+                    this, { showSwitcher = it }, { backEnabled = it }, { paper = it }), "ReaderHost")
                 loadUrl(ORIGIN+"index.html")
             } }, update={
                 it.settings.textZoom = (fontScale * 100).toInt()
@@ -191,6 +194,7 @@ class ReaderPlugin: ToolboxPlugin {
                 it.stopLoading()
                 it.destroy()
             })
+            if (showSwitcher) ToolboxSwitcherButton(host::openPluginSwitcher, Modifier.padding(start = 14.dp, top = 14.dp))
         }
     }
 }
