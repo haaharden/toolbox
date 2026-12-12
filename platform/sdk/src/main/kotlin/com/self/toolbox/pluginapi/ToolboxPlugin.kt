@@ -71,6 +71,7 @@ interface ToolboxHostContext {
  * and lazily activated on first use — zero host code changes needed to add new plugins.
  */
 interface ToolboxPlugin {
+    fun cloudScopes(app: Application, storage: PluginStorageSandbox): List<CloudScope> = emptyList()
     val id: String
     val displayName: String
     val subtitle: String
