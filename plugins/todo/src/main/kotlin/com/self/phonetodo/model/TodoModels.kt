@@ -224,11 +224,16 @@ private object TodoFocusOrderSerializer : NullableIntegralIntSerializer() {
 }
 
 @Serializable
+data class Completion(val id: String, val todoId: String, val text: String, val time: Long,
+    val zone: String, val revision: Long, val revokedAt: Long? = null)
+
+@Serializable
 data class TodoData(
     val version: Int = DATA_VERSION,
     val categories: List<Category> = emptyList(),
     val inboxCollapsed: Boolean = false,
     val todos: List<Todo> = emptyList(),
+    val completions: List<Completion> = emptyList(),
     val habits: List<Habit> = emptyList(),
     val memos: List<Memo> = emptyList(),
     val memoLastTidiedAt: Long? = null,

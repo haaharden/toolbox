@@ -471,7 +471,18 @@ class TodoRepository internal constructor(private val dataDir: File, private val
             } else {
                 null
             }
-            val nextData = current.copy(todos = updatedTodos)
+            val events = current.completions.toMutableList()
+            for ((before, after) in current.todos.zip(updatedTodos)) {
+                if (before == after) continue
+                if (!before.done && (after.done || before.id == todoId || before == advancedTodo || before == completedParent)) {
+                    events += com.self.phonetodo.model.Completion(before.id + ":" + after.updatedAt,before.id,before.text,now,
+                        java.time.ZoneId.systemDefault().id,after.updatedAt)
+                } else if (before.done && !after.done && target.done) {
+                    val event = events.filter { it.todoId == before.id && it.revokedAt == null }.maxByOrNull { it.revision }
+                    if (event != null) events[events.indexOf(event)] = event.copy(revokedAt = now)
+                }
+            }
+            val nextData = current.copy(todos = updatedTodos, completions = events)
             val toggle = TodoToggleResult(
                 previous = target,
                 advancedNextAt = advancedNext,
@@ -551,7 +562,9 @@ class TodoRepository internal constructor(private val dataDir: File, private val
             val current = _data.value
             val byId = current.todos.associateBy { it.id }
             if (changes.values.any { (_, after) -> byId[after.id] != after }) return false
-            current.copy(todos = current.todos.map { todo ->
+            current.copy(completions = current.completions.map { event ->
+                if (changes[event.todoId]?.second?.updatedAt == event.revision && event.revokedAt == null) event.copy(revokedAt = now) else event
+            }, todos = current.todos.map { todo ->
                 changes[todo.id]?.first?.copy(updatedAt = monotonicTs(now, todo.effectiveTs())) ?: todo
             }).also {
                 if (rewards == null || awardIds.isEmpty()) store.write(it) else rewards.commitWith(store, it, emptyList(), now, awardIds)

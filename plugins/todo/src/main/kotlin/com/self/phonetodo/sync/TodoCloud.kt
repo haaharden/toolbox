@@ -62,12 +62,38 @@ class TodoCloud(stores: () -> TodoStores, private val habits: Boolean) : CloudSc
             require(if (habits) todo["habits"] is JsonArray else "habits" !in todo && todo["todos"] is JsonArray)
         }
         val legacy = try {
-            if (first) plugin.legacy(habits) else null
+            if (first && files.importMode == com.self.toolbox.pluginapi.ImportMode.INCLUDE) plugin.legacy(habits) else null
         } catch (_: Exception) {
-            throw com.self.toolbox.pluginapi.MigrationIssue("无法读取旧 GitHub 仓库，请在待办设置核对仓库、令牌和读取权限后重试")
+            throw com.self.toolbox.pluginapi.MigrationIssue("无法读取旧 GitHub 仓库，请核对旧授权或取消迁移后仅同步本机资料")
         }
         files.checkActive()
+        if (legacy != null) files.archive("github",mergeProjection(habits,legacy,emptyList(),0L))
         return mergeProjection(habits, restore ?: local, if (restore != null) emptyList() else listOfNotNull(legacy) + heads, System.currentTimeMillis())
+    }
+    override fun details(data: JsonObject): List<com.self.toolbox.pluginapi.CloudDetail> {
+        fun canonical(v: JsonElement): String = when(v) {
+            is JsonObject -> v.keys.sorted().joinToString(",","{","}") { JsonPrimitive(it).toString() + ":" + canonical(v.getValue(it)) }
+            is JsonArray -> v.joinToString(",","[","]",transform=::canonical)
+            else -> v.toString()
+        }
+        fun rows(key: String, field: String) = data.getValue(key).jsonObject.getValue(field).jsonArray.map { it.jsonObject }
+            .filter { it["deletedAt"] == null || it["deletedAt"] == JsonNull }
+        fun file(folder: String, key: String, title: String, entries: List<JsonObject>) = com.self.toolbox.pluginapi.CloudDetail(listOf(folder),key,"$title.txt",
+            "仅含已同步的有效明细。旧记录可能缺少时区、撤销或历史，空缺不代表零。时间戳为 Unix 毫秒。\n" + entries.joinToString("\n",transform=::canonical) + "\n")
+        if (!habits) return listOf(file("待办","todo.current","当前任务",rows("todos","todos")),
+            file("待办","todo.events","逐次完成",rows("todos","completions")),
+            file("待办","todo.ideas","想法",rows("thoughts","thoughts")),file("待办","todo.points","积分流水",rows("rewards","ledger")))
+        val items = rows("todos","habits")
+        val days = items.flatMap { h ->
+            val done = h.getValue("completedDates").jsonArray.map { it.jsonPrimitive.content }.toSet()
+            val stamps = h.getValue("checkUpdatedAt").jsonObject
+            (done + stamps.keys).sorted().map { day -> buildJsonObject {
+                put("id",h.getValue("id")); put("name",h.getValue("name")); put("day",day)
+                put("done",day in done); put("updatedAt",stamps[day] ?: JsonNull)
+            } }
+        }
+        return listOf(file("习惯","habit.current","习惯清单",items),file("习惯","habit.days","逐日打卡",days),
+            file("反思","journal.entries","日记原文",rows("journals","entries")),file("反思","journal.topics","反思主题",rows("journals","reflectionTopics")))
     }
     override fun apply(before: JsonObject, result: JsonObject, checkActive: () -> Unit): JsonObject = with(plugin) {
         val todos = todoRepository.data.value

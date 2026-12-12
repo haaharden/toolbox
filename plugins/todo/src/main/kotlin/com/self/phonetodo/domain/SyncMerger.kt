@@ -80,6 +80,9 @@ object SyncMerger {
             inboxCollapsed = left.inboxCollapsed || right.inboxCollapsed,
             todos = mergeSyncRecords(left.todos, right.todos, Todo::id, Todo::deletedAt, cutoff, todoOrder)
                 .sortedWith(compareByDescending(Todo::createdAt).thenBy(Todo::id)),
+            completions = (left.completions + right.completions).groupBy { it.id }.toSortedMap().values.map { entries ->
+                entries.maxWith(compareBy({ it.revokedAt ?: 0 }, { it.time }, { it.zone }, { it.text }))
+            },
             habits = habits,
             memos = mergeSyncRecords(left.memos, right.memos, Memo::id, Memo::deletedAt, cutoff, memoOrder)
                 .sortedWith(compareByDescending(Memo::createdAt).thenBy(Memo::id)),
