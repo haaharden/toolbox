@@ -1,10 +1,10 @@
 # Toolbox
 
-Toolbox 是一个单 APK 的 Android 效率工具台，包含 Zai 助手、待办和 GKD 跳广告模块。
+Toolbox 是一个单 APK 的 Android 效率工具台，包含 Zai 助手、待办和阅读。
 
 ## 全局云同步
 
-在「全局设置 → 云同步 → 连接 Google Drive」登录并确认同步范围。支持待办与积分、习惯与反思、饮食与照片、阅读、跳广告。换机时用同一账号连接并选择需要恢复的内容。照片与跳广告目前只在手机间同步，恢复规则后请先核对再手动开启。无需配置开发者文件或 GitHub 令牌。
+在「全局设置 → 云同步 → 连接 Google Drive」登录并确认同步范围。支持待办与积分、习惯与反思、饮食与照片、阅读。换机时用同一账号连接并选择需要恢复的内容。饮食与照片仅在手机间同步。无需配置开发者文件或 GitHub 令牌。
 
 参阅[迁移、恢复和插件接入](docs/drive.md)与[跨端协议和样本](plugins/todo/contract/drive/sync-contract.md)。
 
@@ -12,7 +12,7 @@ Toolbox 是一个单 APK 的 Android 效率工具台，包含 Zai 助手、待�
 
 - `app/` 提供导航、全局设置和 APK 更新界面。
 - `platform/sdk/` 提供 `ToolboxPlugin`、服务注册表和 `PluginActionBus`。`platform/ui/` 提供共用 Compose 界面。`platform/shell-components/` 承载 Android 系统组件，以及无障碍和 Shizuku 桥接。
-- `plugins/{todo,zai,gkd}/` 是普通 Gradle Android libraries，由 Debug 和 Release APK 静态链接。`build-logic/` 为它们提供共用构建配置。
+- `plugins/{todo,zai,reader}/` 是普通 Gradle Android libraries，由 Debug 和 Release APK 静态链接。`build-logic/` 为它们提供共用构建配置。
 
 宿主通过 `ServiceLoader` 发现模块，启动时只注册启用模块的轻量服务工厂。打开模块、收到匹配的 Intent 或调用模块服务和动作时才按需激活。Zai 的 `assets/pi/host.js` 随 APK 发布。
 

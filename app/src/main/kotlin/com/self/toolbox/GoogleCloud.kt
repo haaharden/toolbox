@@ -88,7 +88,9 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
     }
     private fun recoverOwnership() {
         verify(selection.account?.matches(Regex("[a-f0-9]{64}")) != false)
-        val recovered = selection.recover(root)
+        val ids = setOf("todo", "habits", "meals", "reader")
+        val recovered = selection.copy(enabled = selection.enabled.intersect(ids), owned = selection.owned.intersect(ids),
+            imports = selection.imports.filterKeys { it in ids }).recover(root)
         if (recovered != selection) save(recovered)
     }
     private fun replica(scope: CloudScope): Replica {
@@ -293,7 +295,6 @@ internal class GoogleCloud(private val app: ToolboxApplication) : CloudAccess {
                         if (e is java.io.IOException) retryable = true
                         when {
                             e is MigrationIssue -> e.hint
-                            a.id == "gkd" && e is IllegalArgumentException -> "订阅格式、版本或来源不一致，请核对规则后重试"
                             a.id == "reader" -> "书库或正文未通过校验。请检查 WebDAV 地址、权限和原书文件，补齐后重试。"
                             e is CloudCorruption -> "文件校验失败，已保留原数据"
                             else -> "同步未完成，请检查网络和可用空间后重试"

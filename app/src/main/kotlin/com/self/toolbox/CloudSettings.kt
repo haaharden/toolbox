@@ -52,7 +52,7 @@ private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).
         Text("Google Drive", style = type.titleMedium, fontWeight = FontWeight.SemiBold)
         if (state.connected) Text("账号标识  " + (state.accountTag ?: "联网后核对"), style = type.labelLarge)
         Text(state.busy ?: when {
-            !state.connected -> "同步待办、习惯与书架。饮食和跳广告仅在手机间同步。"
+            !state.connected -> "同步待办、习惯与书架。饮食与照片仅在手机间同步。"
             review -> "选择同步内容，确认后开始合并"
             state.legacy -> "已沿用阅读授权，仅同步阅读"
             state.error != null -> "同步暂停"
@@ -81,7 +81,6 @@ private fun date(at: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).
                             "habits" -> "打卡、日记、主题与提醒时间"
                             "meals" -> "记录、照片与已有分析"
                             "reader" -> "书架和进度，打开时下载正文"
-                            "gkd" -> "规则和排除设置，恢复后需手动开启"
                             else -> row.title
                         }
                         Text(if (review || !row.enabled) scope else if (row.migrating) "正在迁移，尚未切换" else if (row.success > 0) "上次成功 ${date(row.success)}" else "待首次同步",

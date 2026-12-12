@@ -150,7 +150,7 @@ fun ToolboxUpdateCenterScreen(
                                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 )
                                 Text(
-                                    text = "已内置 Todo · Zai · GKD，更新应用即同步升级全部插件",
+                                    text = "更新应用时，所有内置插件会一起升级",
                                     style = type.bodySmall,
                                     color = colors.onSurfaceVariant,
                                 )

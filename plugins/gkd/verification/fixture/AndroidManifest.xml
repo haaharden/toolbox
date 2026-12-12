@@ -1,7 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.kugou.android">
-    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="32" />
-    <application android:label="GKD sample" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".app.MediaActivity" android:exported="true" />
-        <activity android:name=".app.SensitiveActivity" android:exported="true" />
-    </application>
-</manifest>

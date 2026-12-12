@@ -5,7 +5,6 @@ import com.self.phonetodo.sync.TodoCloud
 import com.self.phonetodo.sync.TodoStores
 import com.self.toolbox.pluginapi.CloudFiles
 import com.self.toolbox.pluginapi.CloudScope
-import com.self.gkd.data.GkdRepository
 import com.self.phonetodo.model.MealType
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -68,42 +67,24 @@ class DriveInteropTest {
                 .newInstance(File(phone, dir).apply { mkdirs() })
             // Internal constructors let tests exercise the real storage without an Android Context.
             val meal = open(MealRepository::class.java, "photos")
-            val rules = open(GkdRepository::class.java, "rules")
             val mealScope = Class.forName("com.self.phonetodo.sync.MealCloud").constructors.single().newInstance(
                 { meal }, { _: CloudFiles -> emptyList<Any>() }) as CloudScope
-            val ruleScope = Class.forName("com.self.gkd.data.RulesCloud").constructors.single().newInstance(rules, {}) as CloudScope
-            val subscription = System.getenv("GKD_PUBLIC_V89")?.let(::File)
             if (step == "edit") {
-                if (subscription != null) {
-                    check(com.self.toolbox.pluginapi.cloudHash(subscription.readBytes()) == "f6151dd60c671d3bd77505f62f9abd5d6694388e89277f5a5374d035cb8c5a4e")
-                    rules.importSubscriptionJson(subscription.readText()).getOrThrow()
-                }
                 val bytes = ByteArrayOutputStream().apply {
                     ImageIO.write(BufferedImage(17, 13, BufferedImage.TYPE_INT_RGB), "jpg", this)
                 }.toByteArray()
                 meal.addCapturedMeal(MealType.DINNER, bytes, note = "换机晚餐")
-                rules.saveCustomRules("""{key:1,name:'合成规则',rules:'[text="跳过"]'}""").getOrThrow()
-                rules.toggleExcludedApp("org.example.notes").getOrThrow()
             } else {
                 assertTrue(meal.data.value.records.isEmpty())
-                assertTrue(rules.settings.value.customRulesJson5.isEmpty())
             }
-            for (adapter in listOf(mealScope, ruleScope)) {
-                val replica = Replica(File(phone, "cloud"), adapter)
-                replica.protect()
-                replica.run(drive)
-                replica.run(drive)
-            }
+            val replica = Replica(File(phone, "cloud"), mealScope)
+            replica.protect()
+            replica.run(drive)
+            replica.run(drive)
             val fresh = open(MealRepository::class.java, "photos")
             val row = fresh.data.value.records.single()
             assertEquals("换机晚餐", row.note)
             assertEquals(17, ImageIO.read(fresh.imageFileFor(row)).width)
-            val reopened = open(GkdRepository::class.java, "rules")
-            if (subscription != null) assertTrue(reopened.subscriptionMetas.value.any { it.version == 89 && it.enabled })
-            val restored = reopened.settings.value
-            assertTrue(restored.customRulesJson5.contains("合成规则"))
-            assertTrue("org.example.notes" in restored.excludedAppIds)
-            if (step == "verify") assertFalse(restored.enabled)
         }
         val todo = Replica(File(root, "cloud"), TodoCloud({ data }, false))
         val habits = Replica(File(root, "cloud"), TodoCloud({ data }, true))
