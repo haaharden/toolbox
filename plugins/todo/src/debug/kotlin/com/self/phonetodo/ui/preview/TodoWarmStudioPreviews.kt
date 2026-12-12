@@ -25,7 +25,6 @@ import com.self.phonetodo.model.JournalEntry
 import com.self.phonetodo.model.MealAnalysis
 import com.self.phonetodo.model.MealData
 import com.self.phonetodo.model.MealRecord
-import com.self.phonetodo.model.MealSyncStatus
 import com.self.phonetodo.model.Plan
 import com.self.phonetodo.model.PlanMilestone
 import com.self.phonetodo.model.PlanScope
@@ -332,14 +331,7 @@ private fun sampleMealData(): MealData = MealData(
             mealType = "breakfast",
             capturedAt = Instant.parse("2026-12-09T00:12:00Z").toEpochMilli(),
             fileStem = "breakfast-0812-m_bf01",
-            imagePath = "meals/$SAMPLE_TODAY/breakfast-0812-m_bf01.jpg",
-            metaPath = "meals/$SAMPLE_TODAY/breakfast-0812-m_bf01.json",
-            analysisPath = "meals/$SAMPLE_TODAY/breakfast-0812-m_bf01.analysis.json",
             note = "少油，配了温水",
-            syncStatus = MealSyncStatus.UPLOADED,
-            imageUploaded = true,
-            metaUploaded = true,
-            webhookNotified = true,
             analysis = MealAnalysis(
                 version = 1,
                 mealId = "m_bf01",
@@ -359,14 +351,7 @@ private fun sampleMealData(): MealData = MealData(
             mealType = "lunch",
             capturedAt = Instant.parse("2026-12-09T04:20:00Z").toEpochMilli(),
             fileStem = "lunch-1220-m_ln02",
-            imagePath = "meals/$SAMPLE_TODAY/lunch-1220-m_ln02.jpg",
-            metaPath = "meals/$SAMPLE_TODAY/lunch-1220-m_ln02.json",
-            analysisPath = "meals/$SAMPLE_TODAY/lunch-1220-m_ln02.analysis.json",
             note = "",
-            syncStatus = MealSyncStatus.UPLOADED,
-            imageUploaded = true,
-            metaUploaded = true,
-            webhookNotified = true,
             analysis = null,
         ),
     ),
@@ -471,8 +456,6 @@ private fun RenderMealsPreview(mode: ThemeMode) {
             selectedDateKey = SAMPLE_TODAY,
             onSelectDateKey = {},
             isSyncing = false,
-            hasGithubToken = true,
-            lastSyncStatus = "饮食记录已是最新",
             bottomPadding = 92.dp,
             resolveImageFile = { null },
             onCaptureCamera = {},
@@ -495,12 +478,8 @@ private fun RenderMealSettingsSheetPreview(mode: ThemeMode) {
         overlay = {
             MealSettingsSheet(
                 settings = settings,
-                driveManaged = false,
                 openCloud = {},
-                hasGithubToken = true,
-                savedWebhookUrl = "https://orca.local/webhook/health-coach",
                 onSetMealReminder = { _, _ -> },
-                onSaveSyncConfig = { _, _ -> Result.success("已保存") },
                 onDismiss = {},
             )
         },
@@ -512,8 +491,6 @@ private fun RenderMealSettingsSheetPreview(mode: ThemeMode) {
             selectedDateKey = SAMPLE_TODAY,
             onSelectDateKey = {},
             isSyncing = false,
-            hasGithubToken = true,
-            lastSyncStatus = "饮食记录已是最新",
             bottomPadding = 92.dp,
             resolveImageFile = { null },
             onCaptureCamera = {},

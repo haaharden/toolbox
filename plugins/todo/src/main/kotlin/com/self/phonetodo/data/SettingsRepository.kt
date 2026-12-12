@@ -28,7 +28,6 @@ class SettingsRepository internal constructor(private val dataDir: File) {
     private val lock = Any()
     private val store = DurableJsonFile(File(dataDir.apply { mkdirs() }, "settings.json"), json, AppSettings.serializer())
     private val githubTokenFile = File(dataDir, "github_token.enc")
-    private val mealWebhookFile = File(dataDir, "meal_webhook_url.enc")
 
     private val _settings = MutableStateFlow(store.load() ?: AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -168,21 +167,6 @@ class SettingsRepository internal constructor(private val dataDir: File) {
         return gen.generateKey()
     }
 
-    private fun encryptSecretToFile(target: File, rawValue: String) {
-        val trimmed = rawValue.trim()
-        if (trimmed.isEmpty()) {
-            target.delete()
-            return
-        }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val iv = cipher.iv
-        val enc = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
-        val payload = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
-            Base64.encodeToString(enc, Base64.NO_WRAP)
-        replaceDurably(target, payload.toByteArray(Charsets.UTF_8))
-    }
-
     private fun decryptSecretFromFile(target: File): String {
         if (!target.exists()) return ""
         return runCatching {
@@ -196,42 +180,10 @@ class SettingsRepository internal constructor(private val dataDir: File) {
         }.getOrElse { "" }
     }
 
-    fun saveGithubToken(token: String) {
-        synchronized(lock) {
-            encryptSecretToFile(githubTokenFile, token)
-        }
-    }
-
     fun loadGithubToken(): String = synchronized(lock) {
         decryptSecretFromFile(githubTokenFile)
     }
 
     fun hasGithubToken(): Boolean = loadGithubToken().isNotBlank()
 
-    fun clearGithubToken() {
-        synchronized(lock) {
-            githubTokenFile.delete()
-        }
-    }
-
-    fun saveMealWebhookUrl(url: String) {
-        synchronized(lock) {
-            val trimmed = url.trim()
-            encryptSecretToFile(mealWebhookFile, trimmed)
-            // Keep plaintext settings.json clean of secret webhook tokens.
-            if (_settings.value.mealWebhookUrl.isNotEmpty()) {
-                val cleaned = _settings.value.copy(mealWebhookUrl = "")
-                store.write(cleaned)
-                _settings.value = cleaned
-            }
-        }
-    }
-
-    fun loadMealWebhookUrl(): String = synchronized(lock) {
-        decryptSecretFromFile(mealWebhookFile).ifBlank {
-            _settings.value.mealWebhookUrl.trim()
-        }
-    }
-
-    fun hasMealWebhookUrl(): Boolean = loadMealWebhookUrl().isNotBlank()
 }

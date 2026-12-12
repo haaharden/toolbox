@@ -115,87 +115,6 @@ class SyncContractGoldenTests {
         )
     }
 
-    @Test fun ergonomicUploadPreservesUnknownFieldsAndKeepsVersions() {
-        val todo = TodoRepository(directory.newFolder()).also { it.addTodo("Local", priority = "p1", nextStep = "Start") }
-        val journal = JournalRepository(directory.newFolder()).also { it.addEntry("2026-12-05", "Local", "Body") }
-        val todoPath = GithubSyncManager.SYNC_FILE_PATH
-        val journalPath = GithubSyncManager.JOURNALS_SYNC_FILE_PATH
-        val transport = TestSyncTransport(mapOf(
-            todoPath to """{"todos":[{"id":"desktop","text":"Cloud","priority":"p0","focusOrder":2,"futureTodo":true}],
-                "stageFocus":{"updatedAt":1,"guardrails":["One thing"],"futureFocus":{"mode":1}}}""",
-            journalPath to """{"entries":[{"id":"desktop","dateKey":"2026-12-05","energyLevel":-3000000000,
-                "tomorrowOneThing":"Walk","futureJournal":[1,2]}]}""",
-        ))
-        assertTrue(GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal).uploaded)
-        fun saved(path: String) = json.parseToJsonElement(transport.files.getValue(path).rawText).jsonObject
-        val todoDoc = saved(todoPath)
-        assertEquals(JsonPrimitive(6), todoDoc["version"])
-        val (localTodo, cloudTodo) = todoDoc.getValue("todos").jsonArray.map { it.jsonObject }
-        assertEquals(JsonPrimitive("p1"), localTodo["priority"])
-        assertEquals(JsonPrimitive("Start"), localTodo["nextStep"])
-        assertEquals(JsonPrimitive("p0"), cloudTodo["priority"])
-        assertEquals(JsonPrimitive(2), cloudTodo["focusOrder"])
-        assertEquals(JsonPrimitive(true), cloudTodo["futureTodo"])
-        val focus = todoDoc.getValue("stageFocus").jsonObject
-        assertEquals(json.parseToJsonElement("""["One thing"]"""), focus["guardrails"])
-        assertEquals(json.parseToJsonElement("""{"mode":1}"""), focus["futureFocus"])
-        val journalDoc = saved(journalPath)
-        assertEquals(JsonPrimitive(1), journalDoc["version"])
-        val cloudEntry = journalDoc.getValue("entries").jsonArray.last().jsonObject
-        assertEquals(JsonPrimitive(1), cloudEntry["energyLevel"])
-        assertEquals(JsonPrimitive("Walk"), cloudEntry["tomorrowOneThing"])
-        assertEquals(json.parseToJsonElement("[1,2]"), cloudEntry["futureJournal"])
-        assertFalse(GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal).uploaded)
-    }
-
-    @Test fun cloudErgonomicFieldsAcceptIntegralJsonNumbersAndEmitCanonicalIntegers() {
-        val todo = TodoRepository(directory.newFolder()).also { it.addTodo("Local") }
-        val journal = JournalRepository(directory.newFolder()).also { it.addEntry("2026-12-05", "Local", "Body") }
-        val todoPath = GithubSyncManager.SYNC_FILE_PATH
-        val journalPath = GithubSyncManager.JOURNALS_SYNC_FILE_PATH
-        val transport = TestSyncTransport(mapOf(
-            todoPath to """{"todos":[{"id":"decimal","text":"First","focusOrder":1.0},
-                {"id":"exponent","text":"Second","focusOrder":2e0}]}""",
-            journalPath to """{"entries":[{"id":"within","dateKey":"2026-12-05","energyLevel":4.0},
-                {"id":"above","dateKey":"2026-12-05","energyLevel":8.0},
-                {"id":"below","dateKey":"2026-12-05","energyLevel":-3.0}]}""",
-        ))
-
-        val report = GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal)
-
-        assertTrue(report.skippedFiles.isEmpty())
-        assertEquals(setOf(todoPath, journalPath), transport.writes.toSet())
-        fun fields(path: String, collection: String, field: String) =
-            json.parseToJsonElement(transport.files.getValue(path).rawText).jsonObject.getValue(collection).jsonArray
-                .map { it.jsonObject }.associate { it.getValue("id").jsonPrimitive.content to it.getValue(field) }
-        val focus = fields(todoPath, "todos", "focusOrder")
-        assertEquals(JsonPrimitive(1), focus["decimal"])
-        assertEquals(JsonPrimitive(2), focus["exponent"])
-        val energy = fields(journalPath, "entries", "energyLevel")
-        assertEquals(JsonPrimitive(4), energy["within"])
-        assertEquals(JsonPrimitive(5), energy["above"])
-        assertEquals(JsonPrimitive(1), energy["below"])
-    }
-
-    @Test fun cloudErgonomicFieldsRejectFractionsAndInvalidIntegralValues() {
-        val todoPath = GithubSyncManager.SYNC_FILE_PATH
-        val journalPath = GithubSyncManager.JOURNALS_SYNC_FILE_PATH
-        for ((focus, energy) in listOf("1.5" to "2.5", "4.0" to "9007199254740992.0", "\"1.0\"" to "\"2.0\"")) {
-            val todo = TodoRepository(directory.newFolder())
-            val journal = JournalRepository(directory.newFolder())
-            val todoDoc = """{"todos":[{"id":"t","text":"Focus","focusOrder":$focus}]}"""
-            val journalDoc = """{"entries":[{"id":"j","dateKey":"2026-12-05","energyLevel":$energy}]}"""
-            val transport = TestSyncTransport(mapOf(todoPath to todoDoc, journalPath to journalDoc))
-
-            val report = GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal)
-
-            assertEquals(setOf(todoPath, journalPath), report.skippedFiles.toSet())
-            assertEquals(GithubSyncManager.RemoteFile("initial", todoDoc), transport.files[todoPath])
-            assertEquals(GithubSyncManager.RemoteFile("initial", journalDoc), transport.files[journalPath])
-            assertTrue(transport.writes.isEmpty())
-        }
-    }
-
     @Test fun rewardLedgerCap() {
         val fixture = fixture("reward-ledger-cap")
         val series = fixture.document<JsonObject>("ledgerSeries")
@@ -318,7 +237,8 @@ class SyncContractGoldenTests {
                 val result = todoRepo.toggleTodoDone(fixture.getValue(entry).jsonPrimitive.content, now)!!
                 assertEquals(entry, fixture.timestamp("expectedNextAt"), result.advancedNextAt)
                 assertEquals(entry, "parent", result.advancedTodo?.id)
-                assertEquals(entry, expected, todoRepo.data.value)
+                assertEquals(entry, expected, todoRepo.data.value.copy(completions = emptyList()))
+                assertTrue(todoRepo.data.value.completions.any { it.todoId == "parent" && it.revokedAt == null })
                 assertTrue(todoRepo.undoTodoToggle(result, now + 1))
                 val restored = todoRepo.data.value.todos.zip(initial.todos).map { (actual, prior) ->
                     actual.copy(updatedAt = prior.updatedAt)
@@ -409,30 +329,6 @@ class SyncContractGoldenTests {
         assertTrue(todoRepo.data.value.inboxCollapsed)
     }
 
-    @Test fun undecodableFilesStayInCloudAndOtherFilesStillSync() {
-        val malformed = mapOf(
-            "sync-data.json" to "{broken",
-            "thoughts.json" to " ",
-            "journals.json" to """{"entries":[12]}""",
-            "rewards.json" to """{"ledger":{}}""",
-        )
-        for ((badPath, content) in malformed) {
-            val local = directory.newFolder()
-            val todo = TodoRepository(local).also { it.addTodo("Local Todo") }
-            val thoughts = ThoughtRepository(local).also { it.addThought("Local Thought", "Body") }
-            val journal = JournalRepository(local).also { it.addEntry("2026-12-05", "Local Journal", "Body", null) }
-            val rewards = RewardRepository(local)
-            val transport = TestSyncTransport(mapOf(badPath to content))
-
-            val report = GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, rewards, thoughts, journal)
-
-            assertTrue(badPath, report.uploaded)
-            assertEquals(listOf(badPath), report.skippedFiles)
-            assertEquals(malformed.keys - badPath, transport.writes.toSet())
-            assertEquals(GithubSyncManager.RemoteFile("initial", content), transport.files[badPath])
-        }
-    }
-
     @Test fun largeCloudFileUsesGitBlobWithUncachedRequests() {
         val cloud = "{\"todos\":[],\"desktopExtension\":\"测试\"}"
         val encoded = Base64.getEncoder().encodeToString(cloud.toByteArray(Charsets.UTF_8))
@@ -483,160 +379,6 @@ class SyncContractGoldenTests {
             "habits":[{"id":"h","checkUpdatedAt":{"2026-12-05":20}}]
         }""")
         assertEquals(expected, GithubSyncManager.preserveRemoteFields(merged, remote))
-    }
-
-    @Test fun changesDuringAllThreeUploadsAreReportedAsPending() {
-        val todoRepo = TodoRepository(directory.newFolder())
-        todoRepo.addTodo("Before sync")
-        var uploads = 0
-        var file: GithubSyncManager.RemoteFile? = null
-        val transport = object : GithubSyncManager.SyncTransport {
-            override fun verifyPrivateRepo(repo: String, token: String) = Unit
-            override fun fetchRemoteFile(repo: String, token: String, path: String) = file
-            override fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?) {
-                assertEquals(file?.sha, sha)
-                file = GithubSyncManager.RemoteFile("sha-${++uploads}", content)
-                todoRepo.addTodo("During upload $uploads")
-            }
-        }
-        val report = GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport)
-        assertEquals(3, uploads)
-        assertTrue(report.uploaded)
-        assertEquals(listOf(GithubSyncManager.SYNC_FILE_PATH), report.pendingFiles)
-    }
-
-    @Test fun putFailureStillAppliesPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.PUT)
-
-    @Test fun exhaustedShaConflictsApplyLatestPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.CONFLICTS)
-
-    @Test fun failedRetryGetStillAppliesLastPulledReminderRemoval() = checkPulledReminderOnUploadFailure(PullFailure.RETRY_GET)
-
-    private enum class PullFailure { PUT, CONFLICTS, RETRY_GET }
-
-    private fun checkPulledReminderOnUploadFailure(failure: PullFailure) {
-        val todoRepo = TodoRepository(directory.newFolder())
-        val now = System.currentTimeMillis()
-        val reminder = Reminder("2026-12-05", "09:00", "UTC", nextAt = now - 10_000L)
-        val stale = Todo("stale", "Stale reminder", createdAt = now - 20_000L, reminder = reminder)
-        val local = Todo("local", "Local changes still need upload", createdAt = now)
-        val remote = stale.copy(reminder = null, updatedAt = now)
-        todoRepo.updateData { it.copy(todos = listOf(local, stale)) }
-        val triggerSync = mutableListOf<Boolean>()
-        todoRepo.onDataMutated = { _, trigger -> triggerSync.add(trigger) }
-        var gets = 0
-        var puts = 0
-        val transport = object : GithubSyncManager.SyncTransport {
-            override fun verifyPrivateRepo(repo: String, token: String) = Unit
-
-            override fun fetchRemoteFile(repo: String, token: String, path: String): GithubSyncManager.RemoteFile {
-                gets++
-                if (failure == PullFailure.RETRY_GET && gets == 2) throw IOException("GET 503")
-                val pulled = if (failure == PullFailure.CONFLICTS && gets < 3) {
-                    stale.copy(text = "Earlier remote edit", updatedAt = now - 1L)
-                } else remote
-                val content = json.encodeToString(TodoData.serializer(), TodoData(todos = listOf(pulled)))
-                return GithubSyncManager.RemoteFile("sha-$gets", content)
-            }
-
-            override fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?) {
-                puts++
-                assertEquals("sha-$gets", sha)
-                if (failure == PullFailure.PUT) throw IOException("PUT failed")
-                throw GithubSyncManager.ShaConflictException("PUT 409")
-            }
-        }
-        val result = runCatching { GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport) }
-        when (failure) {
-            PullFailure.PUT -> {
-                assertEquals("PUT failed", result.exceptionOrNull()?.message)
-                assertEquals(1, gets)
-                assertEquals(1, puts)
-            }
-            PullFailure.CONFLICTS -> {
-                val report = result.getOrThrow()
-                assertFalse(report.uploaded)
-                assertEquals(listOf(GithubSyncManager.SYNC_FILE_PATH), report.pendingFiles)
-                assertEquals(3, gets)
-                assertEquals(3, puts)
-            }
-            PullFailure.RETRY_GET -> {
-                assertEquals("GET 503", result.exceptionOrNull()?.message)
-                assertEquals(2, gets)
-                assertEquals(1, puts)
-            }
-        }
-        assertEquals(listOf(local, remote), todoRepo.data.value.todos)
-        assertEquals(listOf(false), triggerSync)
-        assertNull(todoRepo.advanceReminderAfterFired(stale.id, reminder.nextAt!!))
-    }
-
-    @Test fun malformedJournalContentPreservesRemoteBytesAndSha() {
-        val path = GithubSyncManager.JOURNALS_SYNC_FILE_PATH
-        val malformed = listOf(
-            """{"entries":[{"id":"j","dateKey":"2026-12-05","createdAt":"1000"}]}""",
-            """{"entries":[],"desktopExtension":{"items":[true,broken]}}""",
-            """{"entries":[{"id":"j","dateKey":"2026-12-05","createdAt":1000}],"notes":"one
-two"}""",
-        )
-        for (content in malformed) {
-            val local = directory.newFolder()
-            val todo = TodoRepository(local).also { it.addTodo("Local Todo") }
-            val journal = JournalRepository(local).also { it.addEntry("2026-12-05", "Local Journal", "Body") }
-            val prior = journal.data.value
-            val transport = TestSyncTransport(mapOf(path to content))
-
-            val report = GithubSyncManager.syncFiles("owner/repo", "token", todo, transport, journalRepository = journal)
-
-            assertEquals(listOf(path), report.skippedFiles)
-            assertEquals(listOf(GithubSyncManager.SYNC_FILE_PATH), transport.writes)
-            assertEquals(GithubSyncManager.RemoteFile("initial", content), transport.files[path])
-            assertEquals(prior, journal.data.value)
-        }
-    }
-
-    @Test fun uploadedOrderConvergesWithoutDroppingUnknownFields() {
-        val fixture = fixture("stable-ordering")
-        val todoRepo = TodoRepository(directory.newFolder())
-        todoRepo.updateData { fixture.document<TodoData>("left") }
-        val remote = fixture.document<JsonObject>("right")
-        val extended = JsonObject(remote + mapOf(
-            "desktopField" to json.parseToJsonElement("""{"prefs":[1,2]}"""),
-            "stageFocus" to json.parseToJsonElement("""{"desktopState":{"pinned":true}}"""),
-            "todos" to json.parseToJsonElement("""[
-                {"id":"a","text":"A","createdAt":20,"desktopColor":"blue"},
-                {"id":"c","text":"C","createdAt":10,"desktopColor":"red"},
-                {"id":"b","text":"B","createdAt":20,"desktopColor":"green"}
-            ]"""),
-        ))
-        val path = GithubSyncManager.SYNC_FILE_PATH
-        val transport = TestSyncTransport(mapOf(path to extended.toString()))
-        assertTrue(GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport).uploaded)
-        val saved = json.parseToJsonElement(transport.files.getValue(path).rawText).jsonObject
-        assertEquals(extended["desktopField"], saved["desktopField"])
-        assertEquals(extended["stageFocus"]?.jsonObject?.get("desktopState"), saved["stageFocus"]?.jsonObject?.get("desktopState"))
-        assertEquals(JsonPrimitive(false), saved["inboxCollapsed"])
-        assertEquals(listOf("a", "b", "c"), saved.getValue("todos").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content })
-        assertEquals(listOf("blue", "green", "red"), saved.getValue("todos").jsonArray.map { it.jsonObject.getValue("desktopColor").jsonPrimitive.content })
-        assertEquals(fixture.document<TodoData>("expected"), todoRepo.data.value)
-        assertFalse(GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport).uploaded)
-        assertEquals(listOf(path), transport.writes)
-    }
-
-    @Test fun expiredHabitCancellationIsAppliedBeforeDiscardingItsLog() {
-        val todoRepo = TodoRepository(directory.newFolder())
-        val old = System.currentTimeMillis() - 91 * 86_400_000L
-        val day = "2026-01-01"
-        val habit = Habit("habit", "Habit", createdAt = old - 10, completedDates = listOf(day))
-        todoRepo.updateData { it.copy(habits = listOf(habit)) }
-        val remote = TodoData(habits = listOf(habit.copy(completedDates = emptyList(), checkUpdatedAt = mapOf(day to old))))
-        val path = GithubSyncManager.SYNC_FILE_PATH
-        val transport = TestSyncTransport(mapOf(path to json.encodeToString(TodoData.serializer(), remote)))
-
-        assertTrue(GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport).uploaded)
-        val expected = habit.copy(completedDates = emptyList())
-        assertEquals(expected, todoRepo.data.value.habits.single())
-        assertEquals(expected, json.decodeFromString<TodoData>(transport.files.getValue(path).rawText).habits.single())
-        assertFalse(GithubSyncManager.syncFiles("owner/repo", "token", todoRepo, transport).uploaded)
     }
 
     @Test fun movingToTodayClearsOverdueOneTimeReminderAndMovesFutureReminder() = withTimeZone("UTC") {
@@ -725,18 +467,4 @@ two"}""",
         }
     }
 
-    private class TestSyncTransport(initial: Map<String, String>) : GithubSyncManager.SyncTransport {
-        val files = initial.mapValues { GithubSyncManager.RemoteFile("initial", it.value) }.toMutableMap()
-        val writes = mutableListOf<String>()
-
-        override fun verifyPrivateRepo(repo: String, token: String) = Unit
-
-        override fun fetchRemoteFile(repo: String, token: String, path: String): GithubSyncManager.RemoteFile? = files[path]
-
-        override fun putRemoteFile(repo: String, token: String, path: String, content: String, sha: String?) {
-            assertEquals(files[path]?.sha, sha)
-            writes.add(path)
-            files[path] = GithubSyncManager.RemoteFile("upload-${writes.size}", content)
-        }
-    }
 }

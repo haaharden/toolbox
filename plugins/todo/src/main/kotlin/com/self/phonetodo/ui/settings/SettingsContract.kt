@@ -23,7 +23,6 @@ import com.self.phonetodo.model.TodoData
 data class SettingsUiState(
     val settings: AppSettings,
     val todoData: TodoData,
-    val hasSavedGithubToken: Boolean,
     val isMonitorRunning: Boolean,
 )
 
@@ -32,9 +31,6 @@ data class SettingsActions(
     val onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     val onToggleKeepAlive: (Boolean) -> Unit,
     val onPreviewUnlockBanner: () -> Unit,
-    val onGithubConnectAndSync: suspend (repo: String, token: String) -> Result<String>,
-    val onGithubSyncNow: suspend () -> Result<String>,
-    val onGithubDisconnect: () -> Unit,
     val onSendTestNotification: (strong: Boolean) -> Unit,
     val onScheduleDelayedStrongTest: () -> Unit,
     val onOpenImport: () -> Unit,

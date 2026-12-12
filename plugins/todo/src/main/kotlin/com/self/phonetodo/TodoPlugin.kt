@@ -204,7 +204,6 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         com.self.phonetodo.sync.TodoCloud(::stores, false), com.self.phonetodo.sync.TodoCloud(::stores, true),
         com.self.phonetodo.sync.MealCloud({
             onActivate(app)
-            mealSyncManager.awaitOldWriter()
             mealRepository
         }) { mealSyncManager.legacy(it) },
     )
@@ -313,12 +312,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     lateinit var mealSyncManager: MealSyncManager
         private set
 
-    private val debounceLock = Any()
-    private var syncDebounceJob: Job? = null
     private var reminderSyncJob: Job? = null
-    private var mealSyncJob: Job? = null
-    @Volatile
-    private var lastMealResumeSyncAt: Long = 0L
 
     private var hasOverlayPermState by mutableStateOf(false)
     private var requestedTabState by mutableStateOf<MainTab?>(null)
@@ -408,7 +402,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         todoRepository = TodoRepository(app, rewardRepository)
         thoughtRepository = ThoughtRepository(app)
         journalRepository = JournalRepository(app)
-        mealRepository = MealRepository(app)
+        mealRepository = MealRepository(app).also { it.activeOwner = { cloud?.owner("meals") } }
         usageRepository = UsageRepository(app)
         reminderScheduler = ReminderScheduler(app, todoRepository, journalRepository, settingsRepository, mealRepository) { runtime.active }
         unlockBannerController = UnlockBannerController(
@@ -417,11 +411,7 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             settingsRepository = settingsRepository,
         )
         githubSyncManager = GithubSyncManager(
-            todoRepository = todoRepository,
-            settingsRepository = settingsRepository,
-            rewardRepository = rewardRepository,
-            thoughtRepository = thoughtRepository,
-            journalRepository = journalRepository, runtime = runtime,
+            settingsRepository = settingsRepository, runtime = runtime,
         )
         mealSyncManager = MealSyncManager(
             mealRepository = mealRepository,
@@ -429,32 +419,21 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             runtime = runtime,
         )
 
-        githubSyncManager.managed = { driveTodo }
-        mealSyncManager.managed = { cloud?.owns("meals") == true }
         todoRepository.onDataMutated = changed@{ _, triggerSync ->
             if (!runtime.active) return@changed
             reminderScheduler.syncAll(fireMissed = false)
             refreshWidgetAsync()
             if (triggerSync) cloud?.edited()
-            if (triggerSync && !driveTodo && settingsRepository.settings.value.githubSyncEnabled) {
-                scheduleDebouncedSync()
-            }
         }
         rewardRepository.onDataMutated = changed@{ _, triggerSync ->
             if (!runtime.active) return@changed
 
             if (triggerSync) cloud?.edited()
-            if (triggerSync && !driveTodo && settingsRepository.settings.value.githubSyncEnabled) {
-                scheduleDebouncedSync()
-            }
         }
         thoughtRepository.onDataMutated = changed@{ _, triggerSync ->
             if (!runtime.active) return@changed
 
             if (triggerSync) cloud?.edited()
-            if (triggerSync && !driveTodo && settingsRepository.settings.value.githubSyncEnabled) {
-                scheduleDebouncedSync()
-            }
         }
         var lastKnownReflectionTime = journalRepository.data.value.reflectionReminderTime
         journalRepository.onDataMutated = changed@{ updatedJournal, triggerSync ->
@@ -467,9 +446,6 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             reminderScheduler.syncAll(fireMissed = false)
 
             if (triggerSync) cloud?.edited()
-            if (triggerSync && !driveTodo && settingsRepository.settings.value.githubSyncEnabled) {
-                scheduleDebouncedSync()
-            }
         }
         mealRepository.onDataMutated = changed@{ record, triggerSync ->
             if (record != null) cloud?.edited()
@@ -478,9 +454,6 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
                 NotificationHelper.cancelMealReminderNotification(app, record.resolvedMealType())
             }
             reminderScheduler.syncAll(fireMissed = false)
-            if (triggerSync && record != null && cloud?.owns("meals") != true && settingsRepository.hasGithubToken()) {
-                triggerMealSyncAsync(record.dateKey)
-            }
         }
 
 
@@ -513,10 +486,6 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
             }
         } else {
             runtime.disable(cancelNetwork = {
-                synchronized(debounceLock) {
-                    syncDebounceJob?.cancel(); syncDebounceJob = null
-                    mealSyncJob?.cancel(); mealSyncJob = null
-                }
                 reminderSyncJob?.cancel()
                 reminderSyncJob = null
                 if (::githubSyncManager.isInitialized) githubSyncManager.cancelNetwork()
@@ -543,33 +512,8 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         resumeTickState++
         usageRepository.refresh()
         syncIfStale(minIntervalMs = 10_000L)
-        syncMealsOnResumeIfNeeded()
         settleYesterdayPhoneRewards(force = false)
         ensureMonitorServiceRunning(activity)
-    }
-
-    fun triggerMealSyncAsync(dateKey: String = PlannerEngine.todayDayKey()) {
-        synchronized(debounceLock) {
-            if (!runtime.active) return
-            mealSyncJob?.cancel()
-            mealSyncJob = pluginScope.launch {
-                mealSyncManager.syncPendingAndRefresh(dateKey)
-            }
-        }
-    }
-
-    private fun syncMealsOnResumeIfNeeded() {
-        if (!runtime.active || !::mealRepository.isInitialized || cloud?.owns("meals") == true ||
-            !mealSyncManager.hasLegacySource() || !settingsRepository.hasGithubToken()) return
-        val now = System.currentTimeMillis()
-        if (now - lastMealResumeSyncAt < 10_000L) return
-        val today = PlannerEngine.todayDayKey(now)
-        val hasPending = mealRepository.hasPendingUploads()
-        val hasUnanalyzedToday = mealRepository.data.value.recordsForDate(today).any { it.analysis == null }
-        if (hasPending || hasUnanalyzedToday) {
-            lastMealResumeSyncAt = now
-            triggerMealSyncAsync(today)
-        }
     }
 
     private fun ensureMonitorServiceRunning(activity: ComponentActivity) {
@@ -690,15 +634,19 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
         // Fire due local daily reminders (reflection, habits, 3 meals) immediately & synchronously
         // while inside the alarm broadcast — never block on network I/O when screen is off!
         reminderScheduler.syncAll(fireMissed = true)
-        if (settingsRepository.settings.value.githubSyncEnabled) {
-            syncIfStale(minIntervalMs = 10_000L)
-        }
+        if (driveTodo) syncIfStale(minIntervalMs = 10_000L)
     }
 
+    private var lastDotCheck = 0L
     override fun onPeriodicTick() {
         if (!activatedFlag || !enabledFlag) return
         usageRepository.refresh()
         syncReminders(fireMissed = true)
+        if (cloud?.active("meals") == true && mealRepository.data.value.dotOwner != null &&
+            System.currentTimeMillis() - lastDotCheck > 15 * 60_000L) {
+            lastDotCheck = System.currentTimeMillis()
+            pluginScope.launch { cloud?.sync() }
+        }
         settleYesterdayPhoneRewards(force = false)
     }
 
@@ -725,44 +673,16 @@ class TodoPlugin : ToolboxPlugin, PhoneTodoRuntimeHost {
     override fun activePendingTodos(): List<Todo> =
         if (runtime.active) todoRepository.data.value.activeTodos().filter { !it.done } else emptyList()
 
-    fun scheduleDebouncedSync(): Unit = synchronized(debounceLock) {
-        if (!runtime.active) return
-        syncDebounceJob?.cancel()
-        syncDebounceJob = pluginScope.launch {
-            delay(3_000L)
-            githubSyncManager.syncNow()
-        }
-    }
-
     @Synchronized
     private fun syncIfStale(minIntervalMs: Long, onlyIfMissed: Boolean = false) {
         if (!activatedFlag || !enabledFlag) return
-        val settings = settingsRepository.settings.value
         if (driveTodo) {
             if (reminderSyncJob?.isActive != true) reminderSyncJob = pluginScope.launch {
                 try { cloud?.sync() } finally { if (runtime.active) reminderScheduler.syncAll(fireMissed = true) }
             }
             return
         }
-        if (!settings.githubSyncEnabled) {
-            reminderScheduler.syncAll(fireMissed = true)
-            return
-        }
-        reminderScheduler.syncAll(fireMissed = false)
-        if (reminderSyncJob?.isActive == true) return
-
-        val now = System.currentTimeMillis()
-        if (!reminderScheduler.hasDueDaily(now) && !ReminderCalculator.needsPullBeforeMissedReminders(
-                todoRepository.data.value.todos, now, settings.lastSyncAt, minIntervalMs, onlyIfMissed,
-            )
-        ) return
-        reminderSyncJob = pluginScope.launch {
-            try {
-                githubSyncManager.syncNow()
-            } finally {
-                if (runtime.active && kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true) reminderScheduler.syncAll(fireMissed = true)
-            }
-        }
+        reminderScheduler.syncAll(fireMissed = true)
     }
 
     fun refreshWidgetAsync() {
@@ -878,14 +798,11 @@ private fun TodoPluginRoot(
     val rewardData by plugin.rewardRepository.data.collectAsState()
     val thoughtData by plugin.thoughtRepository.data.collectAsState()
     val drive = (host.application as? com.self.toolbox.pluginapi.CloudOwner)?.cloud
-    val driveMeals = drive?.owns("meals") == true
     val mealData by plugin.mealRepository.data.collectAsState()
     val recoveryNotice by plugin.todoRepository.recoveryNotice.collectAsState()
     val usageOverview by plugin.usageRepository.overview.collectAsState()
     val settings by plugin.settingsRepository.settings.collectAsState()
-    val isSyncing by plugin.githubSyncManager.syncing.collectAsState()
-    val isMealSyncing by plugin.mealSyncManager.syncing.collectAsState()
-    val lastMealSyncStatus by plugin.mealSyncManager.lastStatus.collectAsState()
+    var isMealSyncing by remember { mutableStateOf(false) }
     val isMonitorRunning = HostComponentBridge.getOrNull()?.todoServiceRunning?.collectAsState()?.value ?: false
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -898,10 +815,6 @@ private fun TodoPluginRoot(
     var pendingCaptureMealKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCaptureFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCaptureDateKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var mealWebhookCache by remember { mutableStateOf(plugin.settingsRepository.loadMealWebhookUrl()) }
-    val useOldMeals = remember(currentTab, settings, mealData, driveMeals, mealWebhookCache) {
-        currentTab == MainTab.MEALS && !driveMeals && plugin.mealSyncManager.hasLegacySource() && plugin.settingsRepository.hasGithubToken()
-    }
     var reflectionResetTodayTick by remember { mutableIntStateOf(0) }
     var measuredDockHeightDp by remember { mutableStateOf(80.dp) }
     val reflectionDrafts = remember { mutableStateMapOf<String, String>() }
@@ -1115,11 +1028,6 @@ private fun TodoPluginRoot(
         }
     }
 
-    LaunchedEffect(currentTab, selectedMealDate) {
-        if (currentTab == MainTab.MEALS && useOldMeals) {
-            plugin.triggerMealSyncAsync(selectedMealDate)
-        }
-    }
 
     LaunchedEffect(resumeTick) {
         nowMillis = System.currentTimeMillis()
@@ -1330,53 +1238,6 @@ private fun TodoPluginRoot(
                     },
                 )
 
-                if (settings.githubSyncEnabled) {
-                    val syncAngle = if (isSyncing) {
-                        val inf = rememberInfiniteTransition(label = "syncSpin")
-                        inf.animateFloat(
-                            initialValue = 0f,
-                            targetValue = 360f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(900, easing = LinearEasing),
-                                repeatMode = RepeatMode.Restart,
-                            ),
-                            label = "syncAngle",
-                        ).value
-                    } else {
-                        0f
-                    }
-                    val ext = ToolboxTheme.colors
-                    val syncShape = RoundedCornerShape(10.dp)
-                    Surface(
-                        shape = syncShape,
-                        color = ext.surfaceSubtle,
-                        border = BorderStroke(0.5.dp, ext.border),
-                        shadowElevation = 0.dp,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(syncShape)
-                            .clickable(enabled = !isSyncing) {
-                                TodoHaptics.tap(view)
-                                scope.launch {
-                                    val res = plugin.githubSyncManager.syncNow()
-                                    val msg = res.getOrElse { it.message ?: "同步失败" }
-                                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Sync,
-                                contentDescription = if (isSyncing) "同步中" else "同步",
-                                tint = if (isSyncing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .size(19.dp)
-                                    .graphicsLayer { rotationZ = syncAngle },
-                            )
-                        }
-                    }
-                }
 
                 ToolboxSettingsButton(
                     onClick = {
@@ -1469,16 +1330,15 @@ private fun TodoPluginRoot(
                             send = ::handleSendPlanToToday,
                         )
 
-                        MainTab.MEALS -> MealsScreenContent(
+                        MainTab.MEALS -> androidx.compose.runtime.CompositionLocalProvider(com.self.phonetodo.ui.meals.LocalDot provides plugin.mealRepository) {
+                            MealsScreenContent(
                             mealData = mealData,
                             settings = settings,
                             todayKey = todayKey,
                             selectedDateKey = selectedMealDate,
                             onSelectDateKey = { selectedMealDate = it },
                             isSyncing = isMealSyncing,
-                            hasGithubToken = useOldMeals,
                             driveEnabled = drive?.active("meals") == true,
-                            lastSyncStatus = lastMealSyncStatus,
                             bottomPadding = pageBottomPadding,
                             resolveImageFile = { plugin.mealRepository.imageFileFor(it) },
                             onCaptureCamera = { mealType -> launchMealCamera(mealType, selectedMealDate) },
@@ -1491,15 +1351,15 @@ private fun TodoPluginRoot(
                             },
                             onSetMealReminder = ::setMealReminderTime,
                             onOpenSettings = { showMealSettingsSheet = true },
-                            onSyncNow = { dateKey ->
-                                if (!useOldMeals) host.openToolboxSettings()
-                                else scope.launch {
-                                    val res = plugin.mealSyncManager.syncPendingAndRefresh(dateKey)
-                                    val msg = res.getOrElse { it.message ?: "同步失败" }
-                                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                            onSyncNow = {
+                                if (drive?.active("meals") != true) host.openToolboxSettings()
+                                else if (!isMealSyncing) scope.launch {
+                                    isMealSyncing = true
+                                    try { drive.sync() } finally { isMealSyncing = false }
                                 }
                             },
                         )
+                        }
 
                         MainTab.REFLECTIONS -> com.self.phonetodo.ui.journal.ReflectionsScreen(
                             repository = plugin.journalRepository,
@@ -1728,12 +1588,10 @@ private fun TodoPluginRoot(
                         )
 
                         OverlayPage.SETTINGS, OverlayPage.NONE -> SettingsScreen(
-                            githubPaused = drive?.owns("todo") == true || drive?.owns("habits") == true,
                             openCloud = host::openToolboxSettings,
                             state = SettingsUiState(
                                 settings = settings,
                                 todoData = todoData,
-                                hasSavedGithubToken = plugin.settingsRepository.hasGithubToken(),
                                 isMonitorRunning = isMonitorRunning,
                             ),
                             actions = SettingsActions(
@@ -1751,11 +1609,6 @@ private fun TodoPluginRoot(
                                         plugin.unlockBannerController.onPhoneUnlocked(forcePreview = true)
                                     }
                                 },
-                                onGithubConnectAndSync = { repo, token ->
-                                    plugin.githubSyncManager.connectAndSync(repo, token)
-                                },
-                                onGithubSyncNow = { plugin.githubSyncManager.syncNow() },
-                                onGithubDisconnect = { plugin.githubSyncManager.disconnect() },
                                 onSendTestNotification = { strong ->
                                     NotificationHelper.sendTestNotification(activity, strong = strong)
                                 },
@@ -2078,28 +1931,12 @@ private fun TodoPluginRoot(
 
         if (showMealSettingsSheet) {
             MealSettingsSheet(
+                dotSettings = {
+                    com.self.phonetodo.ui.meals.DotSettings(plugin.mealRepository,drive?.owner("meals")) { drive?.edited() }
+                },
                 settings = settings,
-                hasGithubToken = plugin.settingsRepository.hasGithubToken(),
-                savedWebhookUrl = mealWebhookCache,
-                driveManaged = driveMeals,
                 openCloud = host::openToolboxSettings,
                 onSetMealReminder = ::setMealReminderTime,
-                onSaveSyncConfig = { rawRepo, rawWebhook ->
-                    val normalizedRepo = GithubSyncManager.normalizeRepo(rawRepo)
-                        ?: return@MealSettingsSheet Result.failure(
-                            IllegalArgumentException("仓库格式应为 用户名/仓库名（例如 haaharden/health-meals）"),
-                        )
-                    val validWebhook = MealEngine.validateWebhookUrl(rawWebhook)
-                        .getOrElse { return@MealSettingsSheet Result.failure(it) }
-                    plugin.settingsRepository.update { it.copy(mealSyncRepo = normalizedRepo, mealRepoConfigured = true) }
-                    plugin.settingsRepository.saveMealWebhookUrl(validWebhook)
-                    mealWebhookCache = validWebhook
-                    Toast.makeText(activity, "已保存饮食同步配置", Toast.LENGTH_SHORT).show()
-                    if (plugin.settingsRepository.hasGithubToken()) {
-                        plugin.triggerMealSyncAsync(selectedMealDate)
-                    }
-                    Result.success("已保存")
-                },
                 onDismiss = { showMealSettingsSheet = false },
             )
         }

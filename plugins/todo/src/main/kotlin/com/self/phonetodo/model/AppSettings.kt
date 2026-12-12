@@ -49,24 +49,19 @@ data class AppSettings(
     val memoTidyThreshold: Int = 20,
     val memoTidyMaxDays: Int = 7,
     val memoLastRemindedDay: String = "",
-    // GitHub private repository sync settings ("owner/repo")
-    val githubSyncEnabled: Boolean = false,
+    // The previous repository location is used only for explicit migration.
     val githubSyncRepo: String = "",
     val focusTracker: FocusTracker = FocusTracker(),
     val reflectionReminderTime: String? = null,
     val reflectionRemindedOn: String? = null,
     val habitRemindedOn: Map<String, String> = emptyMap(),
-    // Meal reminder & private GitHub meal sync settings (backward compatible with legacy settings.json)
+    // Local meal reminders
     val mealBreakfastTime: String? = "08:00",
     val mealLunchTime: String? = "12:00",
     val mealDinnerTime: String? = "18:30",
     val mealRemindedOn: Map<String, String> = emptyMap(),
-    val mealRepoConfigured: Boolean = false,
     val mealSyncRepo: String = "haaharden/health-meals",
-    val mealWebhookUrl: String = "",
     val customPointsMigrated: Boolean = false,
-    val lastSyncAt: Long? = null,
-    val lastSyncStatus: String = "未配置同步",
 ) {
     fun mealReminderTime(type: MealType): String? = when (type) {
         MealType.BREAKFAST -> mealBreakfastTime

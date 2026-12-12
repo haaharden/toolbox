@@ -4,9 +4,8 @@ import android.content.Context
 import com.self.phonetodo.domain.MealEngine
 import com.self.phonetodo.model.MealAnalysis
 import com.self.phonetodo.model.MealData
-import com.self.phonetodo.model.MealMetaPayload
 import com.self.phonetodo.model.MealRecord
-import com.self.phonetodo.model.MealSyncStatus
+import com.self.phonetodo.model.DotJob
 import com.self.phonetodo.model.MealType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,11 +15,6 @@ import java.io.File
 import java.time.ZoneId
 import java.util.UUID
 
-/**
- * Crash-safe local persistence & offline upload queue for meal photos and `health-coach` analyses.
- * Stored exclusively under `filesDir/phone-todo-data/meals/` so it never touches `data.json`
- * or `contract/` sync fixtures.
- */
 class MealRepository internal constructor(private val mealsDir: File) {
     constructor(context: Context) : this(File(File(context.filesDir, "phone-todo-data"), "meals"))
 
@@ -40,18 +34,7 @@ class MealRepository internal constructor(private val mealsDir: File) {
     @Volatile
     var onDataMutated: ((MealRecord?, Boolean) -> Unit)? = null
 
-    private fun loadInitial(): MealData {
-        val loaded = store.load() ?: MealData()
-        // Any record interrupted mid-upload before process death returns to PENDING_UPLOAD automatically.
-        val recovered = loaded.records.map { record ->
-            if (record.syncStatus == MealSyncStatus.UPLOADING) {
-                record.copy(syncStatus = MealSyncStatus.PENDING_UPLOAD)
-            } else {
-                record
-            }
-        }
-        return if (recovered == loaded.records) loaded else loaded.copy(records = recovered)
-    }
+    private fun loadInitial(): MealData = store.load() ?: MealData()
 
     internal fun cached(hash: String): File {
         require(hash.matches(Regex("[0-9a-f]{64}")))
@@ -70,6 +53,7 @@ class MealRepository internal constructor(private val mealsDir: File) {
 
     fun imageFileFor(record: MealRecord): File? {
         if (record.localImageName.isBlank()) return null
+        require(record.localImageName.matches(Regex("[a-zA-Z0-9_-]+[.]jpg")))
         val file = File(imagesDir, record.localImageName)
         return file.takeIf { it.isFile }
     }
@@ -97,20 +81,15 @@ class MealRepository internal constructor(private val mealsDir: File) {
             capturedAt = capturedAt,
             fileStem = stem,
             localImageName = localImageName,
-            imagePath = MealEngine.imageRemotePath(dateKey, stem),
-            metaPath = MealEngine.metaRemotePath(dateKey, stem),
-            analysisPath = MealEngine.analysisRemotePath(dateKey, stem),
+            zone = zone.id,
             note = note.trim(),
-            syncStatus = MealSyncStatus.PENDING_UPLOAD,
-            imageUploaded = false,
-            metaUploaded = false,
-            webhookNotified = false,
-            lastSyncError = null,
             analysis = null,
             updatedAt = capturedAt,
         )
         synchronized(lock) {
-            val next = _data.value.copy(records = _data.value.records + record)
+            val old = _data.value
+            val job = old.dotOwner?.takeIf { it == activeOwner() }?.let { DotJob(it,UUID.randomUUID().toString()) }
+            val next = old.copy(records = old.records + record, jobs = if (job == null) old.jobs else old.jobs + (id to job))
             store.write(next)
             _data.value = next
         }
@@ -130,12 +109,13 @@ class MealRepository internal constructor(private val mealsDir: File) {
             if (current.note == trimmed) return current
             val nextRecord = current.copy(
                 note = trimmed,
-                metaUploaded = false,
-                syncStatus = MealSyncStatus.PENDING_UPLOAD,
-                lastSyncError = null,
+                uploaded = false,
+                analysis = current.analysis?.takeIf { it.inputVersion == null || it.confirmed },
                 updatedAt = maxOf(now, current.updatedAt + 1),
             )
             val next = _data.value.copy(
+                jobs = _data.value.jobs.mapValues { (key,job) -> if (key != mealId || job.revoked) job else
+                    job.copy(status="待上传",candidates=emptyList(),generation=UUID.randomUUID().toString()) },
                 records = _data.value.records.map { if (it.id == mealId) nextRecord else it },
             )
             store.write(next)
@@ -169,124 +149,57 @@ class MealRepository internal constructor(private val mealsDir: File) {
         return deleted
     }
 
-    fun markUploading(mealId: String) {
+    var activeOwner: () -> String? = { null }
+    internal fun changeDot(transform: (MealData) -> MealData) {
         synchronized(lock) {
-            val current = _data.value.records.firstOrNull { it.id == mealId && it.deletedAt == null }
-                ?: return
-            val nextRecord = current.copy(
-                syncStatus = MealSyncStatus.UPLOADING,
-                lastSyncError = null,
-            )
-            val next = _data.value.copy(
-                records = _data.value.records.map { if (it.id == mealId) nextRecord else it },
-            )
-            _data.value = next
-        }
-    }
-
-    fun markUploadProgress(
-        mealId: String,
-        imageUploaded: Boolean,
-        metaUploaded: Boolean,
-        webhookNotified: Boolean,
-        status: MealSyncStatus,
-        error: String? = null,
-    ) {
-        synchronized(lock) {
-            val current = _data.value.records.firstOrNull { it.id == mealId && it.deletedAt == null }
-                ?: return
-            val nextRecord = current.copy(
-                imageUploaded = imageUploaded,
-                metaUploaded = metaUploaded,
-                webhookNotified = webhookNotified,
-                syncStatus = status,
-                lastSyncError = error,
-            )
-            val next = _data.value.copy(
-                records = _data.value.records.map { if (it.id == mealId) nextRecord else it },
-            )
+            val next = transform(_data.value)
+            if (next == _data.value) return
             store.write(next)
             _data.value = next
         }
     }
-
-    fun applyAnalysis(mealId: String, analysis: MealAnalysis): Boolean {
-        synchronized(lock) {
-            val current = _data.value.records.firstOrNull { it.id == mealId && it.deletedAt == null }
-                ?: return false
-            if (current.analysis == analysis) return false
-            val nextRecord = current.copy(analysis = analysis)
-            val next = _data.value.copy(
-                records = _data.value.records.map { if (it.id == mealId) nextRecord else it },
-            )
-            store.write(next)
-            _data.value = next
-            return true
+    fun consent(owner: String?) {
+        require(owner == null || owner == activeOwner())
+        changeDot { d -> d.copy(dotOwner = owner, jobs = d.jobs.mapValues { (_,j) ->
+            if (owner == j.owner) j else j.copy(revoked = true,status = "已撤回")
+        }, handoff = emptyList()) }
+    }
+    fun importResult(id: String, raw: String) {
+        require(raw.length <= 16000)
+        val cells = json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonArray
+        changeDot { data ->
+            val job = data.jobs.getValue(id)
+            require(job.owner == activeOwner() && data.dotOwner == job.owner && job.status != "待上传")
+            val record = data.records.single { it.id == id }
+            val result = requireNotNull(com.self.phonetodo.sync.DotProtocol.result(cells,job,record,System.currentTimeMillis()))
+            data.copy(jobs = data.jobs + (id to job.copy(status="待确认", candidates=(job.candidates+result).distinctBy { it.copy(analyzedAt=0) }.take(5))))
         }
     }
-
-    fun applyAnalysisByPath(analysisPath: String, analysis: MealAnalysis): Boolean {
-        synchronized(lock) {
-            val current = _data.value.records.firstOrNull {
-                it.deletedAt == null && (it.analysisPath == analysisPath || (analysis.mealId.isNotBlank() && it.id == analysis.mealId))
-            } ?: return false
-            if (current.analysis == analysis) return false
-            val nextRecord = current.copy(analysis = analysis)
-            val next = _data.value.copy(
-                records = _data.value.records.map { if (it.id == current.id) nextRecord else it },
-            )
-            store.write(next)
-            _data.value = next
-            return true
-        }
-    }
-
-    /**
-     * Hydrates a remote meal metadata record (for viewing historical dates across devices)
-     * without clobbering any locally-captured or deleted record.
-     */
-    fun upsertRemoteMeta(meta: MealMetaPayload, fileStem: String, analysis: MealAnalysis? = null) {
-        synchronized(lock) {
-            val existing = _data.value.records.firstOrNull { it.id == meta.id }
-            if (existing != null) {
-                if (existing.deletedAt == null && analysis != null && existing.analysis != analysis) {
-                    val patched = existing.copy(analysis = analysis)
-                    val next = _data.value.copy(
-                        records = _data.value.records.map { if (it.id == existing.id) patched else it },
-                    )
-                    store.write(next)
-                    _data.value = next
+    fun decide(id: String, action: String, candidate: MealAnalysis? = null, correction: String = "") {
+        changeDot { d ->
+            val job = d.jobs[id] ?: return@changeDot d
+            val meal = d.records.single { it.id == id && it.deletedAt == null }
+            require(job.owner == activeOwner())
+            val next = when (action) {
+                "cancel" -> job.copy(revoked = true,status = "已撤回")
+                "retry" -> { require(d.dotOwner == job.owner); job.copy(generation = UUID.randomUUID().toString(),revoked = false,status = "待上传", candidates = emptyList()) }
+                "confirm" -> {
+                    require(!job.revoked && candidate in job.candidates && job.owner == d.dotOwner &&
+                        job.version == com.self.phonetodo.sync.DotProtocol.version(meal,job))
+                    job.copy(status = "已分析", revoked = true)
                 }
-                return
+                else -> error("无效操作")
             }
-            val record = MealRecord(
-                id = meta.id,
-                dateKey = meta.dateKey,
-                mealType = meta.mealType,
-                capturedAt = meta.capturedAt,
-                fileStem = fileStem,
-                localImageName = "",
-                imagePath = meta.imagePath.ifBlank { MealEngine.imageRemotePath(meta.dateKey, fileStem) },
-                metaPath = MealEngine.metaRemotePath(meta.dateKey, fileStem),
-                analysisPath = MealEngine.analysisRemotePath(meta.dateKey, fileStem),
-                note = meta.note,
-                syncStatus = MealSyncStatus.UPLOADED,
-                imageUploaded = true,
-                metaUploaded = true,
-                webhookNotified = true,
-                analysis = analysis,
-                updatedAt = meta.capturedAt,
-            )
-            val next = _data.value.copy(records = _data.value.records + record)
-            store.write(next)
-            _data.value = next
+            val records = if (action != "confirm") d.records else d.records.map { r ->
+                if (r != meal) return@map r
+                val chosen = requireNotNull(candidate)
+                val summary = correction.trim().take(500).ifBlank { chosen.summary }
+                val analysis = if (summary == chosen.summary) chosen.copy(confirmed=true) else chosen.copy(
+                    confirmed=true, summary=summary, foods=summary.split('、').take(20),
+                    detailMarkdown="图片初步识别　" + chosen.summary + "\n" + chosen.detailMarkdown)
+                r.copy(updatedAt=maxOf(r.updatedAt + 1,System.currentTimeMillis()),analysis=analysis)
+            }
+            d.copy(jobs = d.jobs + (id to next), records = records)
         }
     }
-
-    fun pendingUploadRecords(): List<MealRecord> =
-        _data.value.activeRecords()
-            .filter { !it.imageUploaded || !it.metaUploaded || it.syncStatus == MealSyncStatus.PENDING_UPLOAD || it.syncStatus == MealSyncStatus.FAILED }
-            .sortedBy { it.capturedAt }
-
-    fun hasPendingUploads(): Boolean = pendingUploadRecords().isNotEmpty()
 }

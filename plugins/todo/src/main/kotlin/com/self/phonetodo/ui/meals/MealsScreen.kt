@@ -98,7 +98,6 @@ import com.self.phonetodo.model.AppSettings
 import com.self.phonetodo.model.MealAnalysis
 import com.self.phonetodo.model.MealData
 import com.self.phonetodo.model.MealRecord
-import com.self.phonetodo.model.MealSyncStatus
 import com.self.phonetodo.model.MealType
 import com.self.phonetodo.ui.components.CompactTimePill
 import com.self.phonetodo.ui.components.DaySelector
@@ -126,8 +125,6 @@ internal fun MealsScreenContent(
     selectedDateKey: String,
     onSelectDateKey: (String) -> Unit,
     isSyncing: Boolean,
-    hasGithubToken: Boolean,
-    lastSyncStatus: String,
     driveEnabled: Boolean = false,
     bottomPadding: Dp = 104.dp,
     resolveImageFile: (MealRecord) -> File? = { null },
@@ -156,11 +153,6 @@ internal fun MealsScreenContent(
         dayRecords.groupBy { it.resolvedMealType() }
     }
     val snacks = recordsByType[MealType.SNACK].orEmpty()
-    val pendingCount = remember(mealData) {
-        mealData.activeRecords().count {
-            !it.imageUploaded || !it.metaUploaded || it.syncStatus == MealSyncStatus.PENDING_UPLOAD || it.syncStatus == MealSyncStatus.FAILED
-        }
-    }
 
     var editingNoteRecord by remember { mutableStateOf<MealRecord?>(null) }
     var pendingDeleteRecord by remember { mutableStateOf<MealRecord?>(null) }
@@ -195,10 +187,7 @@ internal fun MealsScreenContent(
                 val summaryText = when {
                     isSyncing -> "正在同步饮食记录…"
                     driveEnabled -> "Google Drive · 三餐已记 $recordedMainCount/3"
-                    !hasGithubToken -> "仅本机 · 三餐已记 $recordedMainCount/3"
-                    pendingCount > 0 -> "待上传 $pendingCount 条 · $recordedMainCount/3 餐"
-                    lastSyncStatus.isNotBlank() && recordedMainCount == 0 -> lastSyncStatus
-                    else -> "三餐已记 $recordedMainCount/3"
+                    else -> "仅本机 · 三餐已记 $recordedMainCount/3"
                 }
 
                 Row(
@@ -219,9 +208,7 @@ internal fun MealsScreenContent(
                         ) {
                             val dotColor = when {
                                 driveEnabled -> colors.primary
-                                !hasGithubToken -> colors.onSurfaceVariant
-                                pendingCount > 0 -> studio.terracotta
-                                else -> studio.success
+                                else -> colors.onSurfaceVariant
                             }
                             Box(
                                 modifier = Modifier
@@ -736,16 +723,6 @@ private fun MealRecordBody(
                     }
                 }
 
-                // Error hint if upload failed
-                if (record.syncStatus == MealSyncStatus.FAILED && !record.lastSyncError.isNullOrBlank()) {
-                    Text(
-                        text = record.lastSyncError,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = studio.danger,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
 
                 // Optional short note
                 Row(
@@ -800,7 +777,7 @@ private fun MealRecordBody(
             }
         }
 
-        // Health-coach analysis block
+        LocalDot.current?.let { DotCard(it,record) }
         record.analysis?.let { analysis ->
             MealAnalysisCard(analysis = analysis)
         }
@@ -823,11 +800,7 @@ private fun MealStatusBadge(
     )
 
     val spec = when {
-        record.syncStatus == MealSyncStatus.UPLOADING ->
-            BadgeSpec(Icons.Rounded.CloudUpload, "上传中…", studio.terracotta)
-        record.syncStatus == MealSyncStatus.FAILED ->
-            BadgeSpec(Icons.Rounded.CloudOff, "上传失败 · 点击重试", studio.danger, clickable = true)
-        record.syncStatus == MealSyncStatus.PENDING_UPLOAD ->
+        !record.uploaded ->
             BadgeSpec(Icons.Rounded.CloudUpload, "已保存", colors.onSurfaceVariant, clickable = true)
         record.analysis != null ->
             BadgeSpec(Icons.Rounded.CheckCircleOutline, "已分析", studio.success)
@@ -878,7 +851,8 @@ private fun MealAnalysisCard(analysis: MealAnalysis) {
     val riskColor = when (analysis.riskLevel.trim().lowercase(Locale.ROOT)) {
         "high" -> studio.danger
         "medium", "moderate" -> studio.warning
-        else -> studio.success
+        "low" -> studio.success
+        else -> colors.onSurfaceVariant
     }
 
     Surface(
@@ -910,7 +884,7 @@ private fun MealAnalysisCard(analysis: MealAnalysis) {
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = "健康分析",
+                        text = if (analysis.confirmed) "本人确认 · 图片估计" else "健康分析",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
@@ -1064,35 +1038,15 @@ private fun CompactActionChip(
 
 @Composable
 internal fun MealSettingsSheet(
+    dotSettings: @Composable () -> Unit = {},
     settings: AppSettings,
-    hasGithubToken: Boolean,
-    savedWebhookUrl: String,
-    driveManaged: Boolean,
     openCloud: () -> Unit,
     onSetMealReminder: (MealType, String?) -> Unit,
-    onSaveSyncConfig: (repo: String, webhookUrl: String) -> Result<String>,
     onDismiss: () -> Unit,
 ) {
     val view = LocalView.current
     val colors = MaterialTheme.colorScheme
     val studio = MaterialTheme.studioColors
-
-    var legacy by remember { mutableStateOf(false) }
-    var repoInput by remember(settings.mealSyncRepo) { mutableStateOf(settings.mealSyncRepo) }
-    var webhookInput by remember(savedWebhookUrl) { mutableStateOf(savedWebhookUrl) }
-    var webhookVisible by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    fun submitSyncConfig(ctrl: EditorSheetController) {
-        if (ctrl.isClosing) return
-        TodoHaptics.confirm(view)
-        val res = onSaveSyncConfig(repoInput, webhookInput)
-        res.onSuccess {
-            ctrl.closeWithAnimation(onDismiss)
-        }.onFailure { err ->
-            errorMessage = err.message ?: "配置无效"
-        }
-    }
 
     EditorSheetContainer(
         topInsetPadding = 48.dp,
@@ -1188,89 +1142,10 @@ internal fun MealSettingsSheet(
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
 
                 Button(onClick = { ctrl.closeWithAnimation { onDismiss(); openCloud() } }) { Text("全局云同步 · Google Drive") }
-                Text("在全局设置开启饮食与照片，换机可恢复照片和已有分析。不会自动调用分析服务。", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { legacy = !legacy }) { Text(if (legacy) "收起旧版配置" else "旧版 GitHub 与分析服务") }
-                if (legacy) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "旧版 GitHub 同步",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                    )
-                    Text(
-                        text = if (driveManaged) {
-                            "已暂停向旧仓库写入。可在全局云同步中只读补导入旧记录和照片。"
-                        } else if (hasGithubToken) {
-                            "保存旧版配置将复用待办的 GitHub 凭据，并允许自动上传照片、元数据和调用已配置的分析服务。"
-                        } else {
-                            "如需迁移已有记录，可在待办设置中重新连接旧仓库。"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-
-                    OutlinedTextField(
-                        value = repoInput,
-                        onValueChange = {
-                            repoInput = it
-                            errorMessage = null
-                        },
-                        label = { Text("饮食同步私有库 (owner/repo)") },
-                        placeholder = { Text(MealEngine.DEFAULT_MEAL_SYNC_REPO) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = warmStudioTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    OutlinedTextField(
-                        value = webhookInput,
-                        onValueChange = {
-                            webhookInput = it
-                            errorMessage = null
-                        },
-                        label = { Text("Orca health-coach Webhook（可选）") },
-                        placeholder = { Text("https://...（加密保存，传完照片自动唤醒分析）") },
-                        singleLine = true,
-                        visualTransformation = if (webhookVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submitSyncConfig(ctrl) }),
-                        trailingIcon = {
-                            IconButton(onClick = { webhookVisible = !webhookVisible }) {
-                                Icon(
-                                    imageVector = if (webhookVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (webhookVisible) "隐藏地址" else "显示地址",
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = warmStudioTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                dotSettings()
             }
         },
-        footerContent = { ctrl ->
-            if (!errorMessage.isNullOrBlank()) {
-                Text(
-                    text = errorMessage!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = studio.danger,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-            if (legacy) Button(
-                enabled = !ctrl.isClosing,
-                onClick = { submitSyncConfig(ctrl) },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Text("保存同步配置", fontWeight = FontWeight.SemiBold)
-            }
-        },
+        footerContent = {},
     )
 }
 

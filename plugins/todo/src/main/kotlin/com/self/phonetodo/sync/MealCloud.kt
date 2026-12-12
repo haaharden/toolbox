@@ -10,7 +10,7 @@ import kotlinx.serialization.json.*
 private val photoCodec = Json { encodeDefaults = true }
 @Serializable internal data class Photo(
     val id: String, val dateKey: String, val mealType: String, val capturedAt: Long, val fileStem: String,
-    val hash: String?, val note: String, val analysis: MealAnalysis?, val updatedAt: Long, val deletedAt: Long?,
+    val hash: String?, val note: String, val analysis: MealAnalysis?, val updatedAt: Long, val deletedAt: Long?, val zone: String = "未知",
 ) {
     fun record(): MealRecord {
         require(MealEngine.sanitizeId(id) == id && fileStem.matches(Regex("[a-zA-Z0-9_-]+")))
@@ -18,9 +18,7 @@ private val photoCodec = Json { encodeDefaults = true }
         require(analysis == null || (analysis.version == 1 && (analysis.mealId.isEmpty() || analysis.mealId == id)))
         require(deletedAt != null || hash?.matches(Regex("[a-f0-9]{64}")) == true)
         return MealRecord(id, dateKey, mealType, capturedAt, fileStem,
-            if (deletedAt == null) "$hash.jpg" else "", MealEngine.imageRemotePath(dateKey, fileStem),
-            MealEngine.metaRemotePath(dateKey, fileStem), MealEngine.analysisRemotePath(dateKey, fileStem),
-            note, MealSyncStatus.UPLOADED, true, true, true, null, analysis, updatedAt, deletedAt)
+            if (deletedAt == null) "$hash.jpg" else "", zone, note, true, analysis, updatedAt, deletedAt)
     }
 }
 private fun MealRepository.keep(bytes: ByteArray): String {
@@ -70,23 +68,45 @@ internal class MealCloud(store: () -> MealRepository, private val legacyPhotos: 
     override fun snapshot(): JsonObject {
         return encode(repo.data.value.records.map { r ->
             val hash = if (r.deletedAt != null) null else repo.imageFileFor(r)?.let { repo.keep(it.readBytes()) }
-            Photo(r.id, r.dateKey, r.mealType, r.capturedAt, r.fileStem, hash, r.note, r.analysis, r.updatedAt, r.deletedAt)
+            Photo(r.id, r.dateKey, r.mealType, r.capturedAt, r.fileStem, hash, r.note, r.analysis, r.updatedAt, r.deletedAt,r.zone)
         })
+    }
+    override fun details(data: JsonObject) = decode(data).groupBy { it.dateKey }.map { (day,rows) ->
+        CloudDetail(listOf("饮食",day.take(7)),"meal.$day","$day.txt",
+            "按餐次 ID 读取，未记录不等于未进餐。旧资料可能缺少时区。\n" + rows.filter { it.deletedAt == null }
+                .joinToString("\n") { photoCodec.encodeToJsonElement(it).toString() })
+    }
+    override fun exchange(files: CloudFiles) {
+        files.handoff?.let { DotExchange(repo,it).run() }
     }
     override fun describe(data: JsonObject) = "${decode(data).count { it.deletedAt == null }} 条饮食记录与照片"
     override fun reconcile(local: JsonObject, heads: List<JsonObject>, first: Boolean, files: CloudFiles, restore: JsonObject?): JsonObject {
-        val include = files.importMode == ImportMode.INCLUDE || (first && files.importMode == ImportMode.AUTO)
+        val include = files.importMode == ImportMode.INCLUDE
         val legacy = try {
             if (include && restore == null) legacyPhotos(files) else emptyList()
         } catch (e: MigrationIssue) { throw e } catch (_: Exception) {
             files.checkActive()
             throw MigrationIssue("旧饮食库未读完。请核对 GitHub 仓库、读取权限和照片文件后重试，或先仅合并本机与 Drive。")
         }
+        if (first || include || restore != null) {
+            for (photo in (decode(local) + legacy).distinctBy { it.hash }) {
+                if (photo.deletedAt != null || photo.hash == null) continue
+                files.checkActive()
+                val bytes = repo.cached(photo.hash).readBytes()
+                require(cloudHash(bytes) == photo.hash)
+                files.protect("b-" + photo.hash,bytes)
+            }
+            if (include && restore == null) {
+                if (legacy.isEmpty()) throw MigrationIssue("未找到可读的旧餐次，请核对旧库后重试。")
+                files.archive("github",encode(legacy))
+            }
+        }
         val rows = if (restore != null) decode(restore) else decode(local) + legacy + heads.flatMap(::decode)
         val names = files.names()
         return encode(rows.groupBy { it.id }.values.map { versions ->
             val latest = versions.maxWith(compareBy<Photo>({ it.updatedAt }, { it.deletedAt != null }, { it.toString() }))
-            val best = latest.copy(analysis = versions.mapNotNull { it.analysis }.maxWithOrNull(compareBy({ it.analyzedAt }, { it.toString() })),
+            val best = latest.copy(analysis = versions.filter { it.note == latest.note && it.hash == latest.hash }.mapNotNull { it.analysis }
+                .maxWithOrNull(compareBy({ it.confirmed },{ it.analyzedAt },{ it.toString() })),
                 hash = if (latest.deletedAt != null) null else latest.hash ?: versions.mapNotNull { it.hash }.maxOrNull())
             if (best.deletedAt == null && best.hash == null) throw MigrationIssue("本机照片缺失。请找回原图或从旧饮食库补导入，再重试。")
             best.record()
@@ -94,8 +114,9 @@ internal class MealCloud(store: () -> MealRepository, private val legacyPhotos: 
                 files.checkActive()
                 val cached = repo.cached(key)
                 try {
-                    if (!cached.isFile || cloudHash(cached.readBytes()) != key) require(repo.keep(files.read("b-$key")) == key)
+                    if (!cached.isFile || cloudHash(cached.readBytes()) != key) require(repo.keep(files.recover("b-$key") ?: files.read("b-$key")) == key)
                     else if ((first || include) && "b-$key" in names) files.read("b-$key")
+                    if (first || include || restore != null) files.protect("b-$key",cached.readBytes())
                     if ("b-$key" !in names) files.put("b-$key", cached.readBytes())
                 } catch (_: Exception) {
                     files.checkActive()
@@ -108,7 +129,7 @@ internal class MealCloud(store: () -> MealRepository, private val legacyPhotos: 
     override fun apply(before: JsonObject, result: JsonObject, checkActive: () -> Unit): JsonObject {
         val current = repo.data.value
         check(before == snapshot())
-        val next = MealData(records = decode(result).map { it.record() })
+        val next = current.copy(records = decode(result).map { it.record() })
         checkActive()
         repo.driveReplace(current, next)
         return result

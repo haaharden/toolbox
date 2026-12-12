@@ -74,8 +74,8 @@ class ParityAndDurabilityTests {
         recovery(
             "settings.json",
             ::SettingsRepository,
-            { r, text -> r.update { it.copy(lastSyncStatus = text) } },
-            { it.settings.value.lastSyncStatus },
+            { r, text -> r.update { it.copy(memoLastRemindedDay = text) } },
+            { it.settings.value.memoLastRemindedDay },
         )
     }
 

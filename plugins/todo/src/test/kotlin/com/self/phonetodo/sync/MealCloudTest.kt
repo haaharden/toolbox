@@ -19,24 +19,21 @@ class MealCloudTest {
         val folder = storage.newFolder()
         val repo = MealRepository(storage.newFolder())
         val settings = SettingsRepository(folder)
-        settings.update { it.copy(githubSyncEnabled = true, githubSyncRepo = "fixture/old") }
+        settings.update { it.copy(githubSyncRepo = "fixture/old") }
         val manager = MealSyncManager(repo, SettingsRepository(folder))
-        assertFalse(manager.hasLegacySource())
-        val meal = repo.addCapturedMeal(MealType.LUNCH, byteArrayOf(1, 2, 3))
-        assertFalse(manager.hasLegacySource())
-        val original = repo.data.value
-        repo.driveReplace(original, original.copy(records = listOf(meal.copy(imageUploaded = true))))
-        assertTrue(manager.hasLegacySource())
-        repo.driveReplace(repo.data.value, original)
-        settings.update { it.copy(mealRepoConfigured = true) }
-        assertTrue(MealSyncManager(repo, SettingsRepository(folder)).hasLegacySource())
-        settings.update { it.copy(mealRepoConfigured = false, mealSyncRepo = "fixture/custom") }
-        assertTrue(MealSyncManager(repo, SettingsRepository(folder)).hasLegacySource())
+        val files = object : CloudFiles {
+            override fun names() = emptySet<String>()
+            override fun read(name: String): ByteArray = error("unexpected download")
+            override fun put(name: String, bytes: ByteArray) = error("unexpected upload")
+            override fun checkActive() {}
+        }
+        val cloud = MealCloud({repo},manager::legacy)
+        assertEquals(cloud.snapshot(),cloud.reconcile(cloud.snapshot(),emptyList(),true,files,null))
     }
     @Test fun migrateReadOnlyVerifyPhotoRetryAndRestoreOnCleanPhone() {
         val photos = mutableMapOf<String, ByteArray>()
         var uploads = 0
-        var mode = ImportMode.AUTO
+        var mode = ImportMode.INCLUDE
         val files = object : CloudFiles {
             override val importMode get() = mode
             override fun names() = photos.keys
@@ -52,9 +49,6 @@ class MealCloudTest {
         val meta = MealMetaPayload(id = "abc", dateKey = "2026-01-01", mealType = "breakfast", capturedAt = 1L, imagePath = "$folder/$old.jpg")
         val transport = object : MealSyncManager.MealTransport {
             override fun verifyPrivateRepo(repo: String, token: String) {}
-            override fun getFileSha(repo: String, token: String, path: String): String? = error("write")
-            override fun putBinaryFile(repo: String, token: String, path: String, bytes: ByteArray, message: String, sha: String?) = error("write")
-            override fun postWebhook(url: String, payloadJson: String) = error("AI")
             override fun listDirectory(repo: String, token: String, dirPath: String) =
                 (if (dirPath == "meals") listOf("2026-01-01") else listOf("$old.jpg", "$old.json", "$old.analysis.json")).map {
                     MealSyncManager.RemoteDirEntry(it, "$dirPath/$it", "fixture")

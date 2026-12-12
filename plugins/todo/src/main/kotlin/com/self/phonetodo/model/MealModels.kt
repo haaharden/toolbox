@@ -25,17 +25,6 @@ enum class MealType(
 }
 
 @Serializable
-enum class MealSyncStatus {
-    PENDING_UPLOAD,
-    UPLOADING,
-    UPLOADED,
-    FAILED,
-}
-
-/**
- * Matches `meals/YYYY-MM-DD/<mealType>-<HHmm>-<id>.analysis.json` produced by `health-coach`.
- */
-@Serializable
 data class MealAnalysis(
     val version: Int = 1,
     val mealId: String = "",
@@ -44,9 +33,11 @@ data class MealAnalysis(
     val analyzedAt: Long = 0L,
     val summary: String = "",
     val foods: List<String> = emptyList(),
-    val riskLevel: String = "low",
+    val riskLevel: String = "unknown",
     val siboNotes: String = "",
     val detailMarkdown: String = "",
+    val confirmed: Boolean = false,
+    val inputVersion: String? = null,
 )
 
 /**
@@ -64,19 +55,11 @@ data class MealMetaPayload(
     val source: String = "toolbox-mobile",
 )
 
-/**
- * Webhook payload POSTed after both image and metadata `.json` succeed on GitHub.
- */
 @Serializable
-data class MealWebhookPayload(
-    val event: String = "meal_uploaded",
-    val repo: String,
-    val mealId: String,
-    val dateKey: String,
-    val mealType: String,
-    val metaPath: String,
-    val imagePath: String,
-    val capturedAt: Long,
+data class DotJob(
+    val owner: String, val generation: String, val task: String = "", val version: String = "",
+    val status: String = "待上传", val checked: Long = 0L, val sent: Long = 0L,
+    val candidates: List<MealAnalysis> = emptyList(), val revoked: Boolean = false,
 )
 
 @Serializable
@@ -87,15 +70,9 @@ data class MealRecord(
     val capturedAt: Long,
     val fileStem: String,
     val localImageName: String = "",
-    val imagePath: String,
-    val metaPath: String,
-    val analysisPath: String,
+    val zone: String = "未知",
     val note: String = "",
-    val syncStatus: MealSyncStatus = MealSyncStatus.PENDING_UPLOAD,
-    val imageUploaded: Boolean = false,
-    val metaUploaded: Boolean = false,
-    val webhookNotified: Boolean = false,
-    val lastSyncError: String? = null,
+    val uploaded: Boolean = false,
     val analysis: MealAnalysis? = null,
     val updatedAt: Long = capturedAt,
     val deletedAt: Long? = null,
@@ -107,6 +84,9 @@ data class MealRecord(
 data class MealData(
     val version: Int = 1,
     val records: List<MealRecord> = emptyList(),
+    val dotOwner: String? = null,
+    val jobs: Map<String,DotJob> = emptyMap(),
+    val handoff: List<String> = emptyList(),
 ) {
     fun activeRecords(): List<MealRecord> = records.filter { it.deletedAt == null }
 
