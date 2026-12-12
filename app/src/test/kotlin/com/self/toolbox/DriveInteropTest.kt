@@ -54,37 +54,72 @@ class DriveInteropTest {
             chain.proceed(chain.request().newBuilder().url(url).build())
         }.build()
         val drive = Drive("synthetic", client) {}
-        drive.identify()
+        val owner = drive.identify()
         fun <T> store(type: Class<T>): T = type.getDeclaredConstructor(File::class.java).newInstance(root)
         val reward = store(RewardRepository::class.java)
         val tasks = TodoRepository::class.java.getDeclaredConstructor(File::class.java, RewardRepository::class.java).newInstance(root, reward)
         val thoughts = store(ThoughtRepository::class.java)
         val data = TodoStores(tasks, store(JournalRepository::class.java), thoughts, reward)
         val step = System.getenv("TOOLBOX_TEST_STEP")
-        if (step == "edit" || step == "verify") {
-            val phone = File(root, if (step == "edit") "source" else "replacement").apply { mkdirs() }
+        if (step == "edit") {
+            val reader = drive.collection("ToolboxReader-v1-",DriveIndex())
+            val record = json(reader.read(reader.names().single { it.startsWith("r-") }))
+            val body = reader.read("b-" + record.str("id")).decodeToString()
+            assertTrue(body.contains("const tide=3"))
+            val image = java.util.Base64.getDecoder().decode(body.substringAfter("base64,").substringBefore(")"))
+            assertEquals(64, ImageIO.read(image.inputStream()).width)
+            val next = JsonObject(record + mapOf("device" to JsonPrimitive("android-test"),
+                "stamp" to JsonPrimitive(record.str("stamp").toLong()+1), "position" to buildJsonObject {
+                    put("paragraph",2); put("offset",1); put("spine","潮位"); put("anchor","pre-1")
+                })).toString().toByteArray()
+            reader.put("r-" + com.self.toolbox.pluginapi.cloudHash(next),next)
+            val handoff = requireNotNull(reader.handoff)
+            val cells = handoff.readRows(handoff.sheet("reader.inbox","阅读收件"))
+            assertEquals(2,cells.size)
+            assertEquals("观察潮位",cells[0].jsonArray.last().jsonPrimitive.content)
+        }
+        if (step in listOf("edit", "reconnect", "verify")) {
+            val phone = File(root, if (step != "verify") "source" else "replacement").apply { mkdirs() }
             fun <T> open(type: Class<T>, dir: String): T = type.getDeclaredConstructor(File::class.java)
                 .newInstance(File(phone, dir).apply { mkdirs() })
             // Internal constructors let tests exercise the real storage without an Android Context.
             val meal = open(MealRepository::class.java, "photos")
+            meal.activeOwner = { owner }
             val mealScope = Class.forName("com.self.phonetodo.sync.MealCloud").constructors.single().newInstance(
                 { meal }, { _: CloudFiles -> emptyList<Any>() }) as CloudScope
             if (step == "edit") {
+                meal.consent(owner)
                 val bytes = ByteArrayOutputStream().apply {
                     ImageIO.write(BufferedImage(17, 13, BufferedImage.TYPE_INT_RGB), "jpg", this)
                 }.toByteArray()
                 meal.addCapturedMeal(MealType.DINNER, bytes, note = "换机晚餐")
-            } else {
+            } else if (step == "verify") {
                 assertTrue(meal.data.value.records.isEmpty())
             }
             val replica = Replica(File(phone, "cloud"), mealScope)
             replica.protect()
             replica.run(drive)
             replica.run(drive)
+            val archive = File(phone,"cloud/meals-backup")
+            val manifest = requireNotNull(archive.listFiles()?.single { it.name.startsWith("manifest-") })
+            assertEquals("manifest-" + com.self.toolbox.pluginapi.cloudHash(manifest.readBytes()) + ".json",manifest.name)
+            val entries = json(manifest.readBytes())
+            assertTrue(entries.keys.any { it.startsWith("source/b-") })
+            entries.forEach { (key,size) ->
+                val stored = File(archive,key).readBytes()
+                assertEquals(size.jsonPrimitive.int,stored.size)
+                assertEquals(key.takeLast(64), com.self.toolbox.pluginapi.cloudHash(stored))
+            }
             val fresh = open(MealRepository::class.java, "photos")
             val row = fresh.data.value.records.single()
             assertEquals("换机晚餐", row.note)
             assertEquals(17, ImageIO.read(fresh.imageFileFor(row)).width)
+            if (step == "reconnect") {
+                val job = fresh.data.value.jobs.getValue(row.id)
+                assertEquals("待确认", job.status)
+                assertEquals("样例餐", job.candidates.single().summary)
+            }
+            if (step == "verify") assertTrue(fresh.data.value.jobs.isEmpty())
         }
         val todo = Replica(File(root, "cloud"), TodoCloud({ data }, false))
         val habits = Replica(File(root, "cloud"), TodoCloud({ data }, true))
