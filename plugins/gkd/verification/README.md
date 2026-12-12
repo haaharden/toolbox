@@ -1,5 +1,7 @@
 # GKD 同页对照
 
+以下为历史上的抽取规则对照。当前内置规则、原始订阅、默认安装和升级测试见[真实服务回放说明](replay/README.md)。
+
 ## 版本和样本
 
 参照 GKD Android v1.13.2，提交 `301e7e0a2aeb6ede954dcb93dbf53e56ae45a57d`。安装官方 APK，SHA-256 为 `1f66ec8f832dafcb32f97c501aad964398a335862691752fa29a15fa91d724e2`。[官方发布](https://github.com/gkd-kit/gkd/releases/tag/v1.13.2)
